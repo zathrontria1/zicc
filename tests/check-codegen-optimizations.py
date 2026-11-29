@@ -22,20 +22,20 @@ const uint8_t far_bytes[4] = {10, 20, 30, 40};
 struct Vec { int16_t x; int16_t y; int16_t vx; int16_t vy; };
 struct BytePair { uint8_t hp; uint8_t timer; uint16_t flags; };
 
-uint8_t sat8_assign(uint8_t *dst, uint8_t a, uint8_t b) {
+__noinline uint8_t sat8_assign(uint8_t *dst, uint8_t a, uint8_t b) {
     *dst = a > b ? a - b : 0;
     return *dst;
 }
-uint8_t sat8_1(uint8_t a, uint8_t b) { return a >= b ? (uint8_t)(a - b) : 0; }
-uint8_t sat8_2(uint8_t a, uint8_t b) { return b < a ? (uint8_t)(a - b) : 0; }
-uint8_t sat8_3(uint8_t a, uint8_t b) { return b <= a ? (uint8_t)(a - b) : 0; }
-uint8_t sat8_4(uint8_t a, uint8_t b) { return a <= b ? 0 : (uint8_t)(a - b); }
-uint8_t sat8_5(uint8_t a, uint8_t b) { return a < b ? 0 : (uint8_t)(a - b); }
-uint8_t sat8_6(uint8_t a, uint8_t b) { return b >= a ? 0 : (uint8_t)(a - b); }
-uint8_t sat8_7(uint8_t a, uint8_t b) { return b > a ? 0 : (uint8_t)(a - b); }
+__noinline uint8_t sat8_1(uint8_t a, uint8_t b) { return a >= b ? (uint8_t)(a - b) : 0; }
+__noinline uint8_t sat8_2(uint8_t a, uint8_t b) { return b < a ? (uint8_t)(a - b) : 0; }
+__noinline uint8_t sat8_3(uint8_t a, uint8_t b) { return b <= a ? (uint8_t)(a - b) : 0; }
+__noinline uint8_t sat8_4(uint8_t a, uint8_t b) { return a <= b ? 0 : (uint8_t)(a - b); }
+__noinline uint8_t sat8_5(uint8_t a, uint8_t b) { return a < b ? 0 : (uint8_t)(a - b); }
+__noinline uint8_t sat8_6(uint8_t a, uint8_t b) { return b >= a ? 0 : (uint8_t)(a - b); }
+__noinline uint8_t sat8_7(uint8_t a, uint8_t b) { return b > a ? 0 : (uint8_t)(a - b); }
 
-uint16_t sat16_0(uint16_t a, uint16_t b) { return a > b ? a - b : 0; }
-uint16_t sat16_1(uint16_t a, uint16_t b) { return a <= b ? 0 : a - b; }
+__noinline uint16_t sat16_0(uint16_t a, uint16_t b) { return a > b ? a - b : 0; }
+__noinline uint16_t sat16_1(uint16_t a, uint16_t b) { return a <= b ? 0 : a - b; }
 
 uint16_t range_and(uint16_t flag, uint16_t x) {
     return flag && x >= 2 && x <= 7;
@@ -45,7 +45,7 @@ uint16_t range_or(uint16_t flag, uint16_t x) {
     return flag || x < 2 || x > 7;
 }
 
-uint16_t choose_const_add(uint16_t c) {
+__noinline uint16_t choose_const_add(uint16_t c) {
     return 0x180 + (c ? 2 : 0);
 }
 
@@ -67,9 +67,31 @@ static uint16_t ipa_leaf(uint16_t x, uint16_t k) { return x + k; }
 static uint16_t ipa_mid(uint16_t x, uint16_t k) { return ipa_leaf(x, k); }
 uint16_t ipa_outer(uint16_t x) { return ipa_mid(x, 7); }
 
-uint8_t ext_cast_index(uint16_t i) {
+__noinline uint8_t ext_cast_index(uint16_t i) {
     const uint8_t *p = (const uint8_t *)ext_words;
     return p[i];
+}
+
+__noinline uint8_t bounded_cast_index(uint16_t i) {
+    const uint8_t *p = (const uint8_t *)ext_words;
+    return p[i & 15];
+}
+
+static volatile unsigned observations;
+__noinline unsigned counted_sub(unsigned a, unsigned b) {
+    return a > b ? (++observations, a - b) : 0;
+}
+
+__noinline unsigned offset_choice(unsigned flag, unsigned input) {
+    unsigned choice = flag ? 2 : input;
+
+    return 1u - choice;
+}
+
+__noinline unsigned shared_choice(unsigned flag) {
+    unsigned choice = flag ? 2 : 5;
+
+    return (choice + 7u) ^ choice;
 }
 
 uint32_t far_addr_val(void) {
@@ -118,6 +140,11 @@ int main(void) {
     if (bp.hp != 42 || bp.timer != 60) return 16;
     if (tail_caller(10) != 13) return 17;
     if (rmw_step_old() != 10 || global_step_word != 11) return 18;
+    if (counted_sub(2, 2) || counted_sub(0, 1) || observations ||
+        counted_sub(65535, 0) != 65535 || observations != 1) return 19;
+    if (bounded_cast_index(16) != 0x34 || bounded_cast_index(17) != 0x12) return 20;
+    if (offset_choice(1, 17) != 65535u || offset_choice(0, 17) != 65520u ||
+        shared_choice(1) != 11 || shared_choice(0) != 9) return 21;
     return 0;
 }
 '''
@@ -136,7 +163,9 @@ def main():
     _, rom, labels = support.compile_case('codegen_opt', SOURCE)
     asm = (OUT / 'codegen_opt.s').read_text(encoding='ascii')
 
-    # Saturating subtraction should use branchless/short sbc + bcs + lda #0
+    support.emulate(rom, labels, 0)
+
+    # Reuse the borrow flag from the subtraction
     for name in ('_sat8_assign', '_sat16_0', '_sat16_1'):
         body = fn_body(asm, name)
         assert 'sbc ' in body and 'bcs ' in body, f'{name} did not use saturating sbc/bcs:\n{body}'
@@ -147,7 +176,11 @@ def main():
 
     # Incomplete extern array cast uses indexed addressing
     ext = fn_body(asm, '_ext_cast_index')
-    assert 'a:.loword(_ext_words+$0000),x' in ext, f'ext_cast_index not indexed:\n{ext}'
+    direct = r'lda a:\.loword\(_ext_words(?:\+\$0000)?\),x'
+    bounded = fn_body(asm, '_bounded_cast_index')
+    assert re.search(direct, bounded), bounded
+    wrapped = r'adc #\.loword\(_ext_words\)\n    tax\n(?:    sep #\$20\n\.a8\n)?    lda a:\$0000,x'
+    assert re.search(direct, ext) or re.search(wrapped, ext), ext
 
     # RMW step uses inc on memory
     rmw = fn_body(asm, '_rmw_step_old')
@@ -157,8 +190,6 @@ def main():
     lbool = fn_body(asm, '_local_bool_test')
     assert '#$00FF' not in lbool, f'local_bool_test emitted redundant mask:\n{lbool}'
 
-    # Build and run in Mesen
-    support.emulate(rom, labels, 0)
     print('PASS codegen-optimizations')
 
 

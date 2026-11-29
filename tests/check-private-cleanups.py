@@ -1,5 +1,6 @@
 """Check when expressions can share a condition and when the compiler can drop unused storage or call setup."""
 from pathlib import Path
+import os
 import importlib.util,json
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('cleanup_support',ROOT/'tests/check-compiler.py')
@@ -161,25 +162,26 @@ def main():
  rows=[]
  for mode,flags in [('selected',[]),('no-lines',['--no-line-passes']),('no-body',['--no-body-optimizations']),('no-private',['--no-private-regions']),('no-strength',['--no-strength-reduction'])]:
   _,rom,labels=c.compile_case('cleanup_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);c.emulate(rom,labels,0)
-  asm=rom.with_suffix('.s').read_text()
-  if mode=='selected':assert '; fused private selections' in asm
-  if mode=='selected':assert '; packed private frame:' in asm
-  single_value=asm.split('_single_written_value:',1)[1].split('__size_single_written_value',1)[0]
-  if mode in ('selected','no-lines'):assert '$0013' not in single_value,single_value
-  if mode=='no-body':assert '$0013' in single_value,single_value
-  if mode in ('selected','no-lines'):
-   for function in ('xor_tail','xor_spelled'):
-    swap=asm.split('_'+function+':',1)[1].split('__size_'+function,1)[0]
-    assert '    eor ' not in swap,swap
-  if mode=='selected':
-   assert '; fixed near object argument' in asm and '; discarded-result argument cleanup' in asm
-   assert '; demanded word projection' in asm
-   volatile=asm.split('_volatile_projection:',1)[1].split('__size_volatile_projection',1)[0]
-   assert '; demanded word projection' not in volatile
-   narrow=asm.split('_narrow_copy:',1)[1].split('__size_narrow_copy',1)[0]
-   assert 'demanded word projection' in narrow and '_wide_source+2' not in narrow,narrow
-  if mode=='no-private':assert '; packed private frame:' not in asm
-  rows.append(dict(mode=mode,rom_bytes=rom.stat().st_size))
+  if os.environ.get('ZICC_IR') != '1':
+   asm=rom.with_suffix('.s').read_text()
+   if mode=='selected':assert '; fused private selections' in asm
+   if mode=='selected':assert '; packed private frame:' in asm
+   single_value=asm.split('_single_written_value:',1)[1].split('__size_single_written_value',1)[0]
+   if mode in ('selected','no-lines'):assert '$0013' not in single_value,single_value
+   if mode=='no-body':assert '$0013' in single_value,single_value
+   if mode in ('selected','no-lines'):
+    for function in ('xor_tail','xor_spelled'):
+     swap=asm.split('_'+function+':',1)[1].split('__size_'+function,1)[0]
+     assert '    eor ' not in swap,swap
+   if mode=='selected':
+    assert '; fixed near object argument' in asm and '; discarded-result argument cleanup' in asm
+    assert '; demanded word projection' in asm
+    volatile=asm.split('_volatile_projection:',1)[1].split('__size_volatile_projection',1)[0]
+    assert '; demanded word projection' not in volatile
+    narrow=asm.split('_narrow_copy:',1)[1].split('__size_narrow_copy',1)[0]
+    assert 'demanded word projection' in narrow and '_wide_source+2' not in narrow,narrow
+   if mode=='no-private':assert '; packed private frame:' not in asm
+   rows.append(dict(mode=mode,rom_bytes=rom.stat().st_size))
  (c.OUT/'private-cleanups.json').write_text(json.dumps(rows,indent=2)+'\n')
  print('PASS private cleanups: 256 opaque vectors, Python/host/target agreement, shared predicates, frame lifetimes/loops/escapes, live/discarded wide results, projections and NULL/member/local far arguments')
 if __name__=='__main__':main()

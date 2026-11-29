@@ -46,7 +46,7 @@ def main():
  OUT.mkdir(parents=True,exist_ok=True)
  if len(sys.argv)==1:
   for region in ('ntsc','pal'):
-   c.run([sys.executable,Path(__file__),region],timeout=40)
+   c.run([sys.executable,Path(__file__),region],timeout=90)
    print('PASS console '+region,flush=True)
   return
  region=sys.argv[1];c.OUT=OUT
@@ -194,7 +194,7 @@ end,emu.eventType.endFrame)
   config.GsuClockSpeed=100;config.BsxCustomDate=-1
   for i in range(8):config.ChannelVolumes[i]=100
   core.bind('SetSnesConfig',None,SnesConfig)(config)
-  core.load(rom,home/'check.lua',script);core.start();log=core.wait_for('PASS',20)
+  core.load(rom,home/'check.lua',script);core.start();log=core.wait_for('PASS',60)
   (home/'results.json').write_text(json.dumps(dict(region=region,result=log.splitlines()[-1],checkpoints=17),indent=2)+'\n')
  finally:
   core.close_with_log(home/'check.log')

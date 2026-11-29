@@ -199,7 +199,6 @@ typedef struct {
     unsigned numeric_limit;
     unsigned numeric_scale;
     unsigned numeric_offset;
-    unsigned interrupt_scratch;
     const char *helpers[64];
     unsigned helper_count;
     unsigned loop_start[64];
@@ -226,9 +225,6 @@ typedef struct {
     Symbol *scalar_first;
     int scalar_leaf;
     int scalar_spill;
-    int near_strcmp;
-    int need_smul8;
-    int need_pack_coeff;
     Symbol *scan_cursor;
     int scan_failed;
     unsigned short frame_map[384];
@@ -266,43 +262,7 @@ static void cg_reset_program(Parser *p)
     cg.parser = p;
 }
 
-static void cg_checkpoint_save(CodegenCheckpoint *cp)
-{
-    cp->cg = cg;
-    cp->divmod = divmod_state;
-    cp->lftr = lftr_state;
-    cp->bound = bound_state;
-    cp->dp = dp_state;
-}
-
-// Restore a saved checkpoint while keeping the grown assembly buffer intact
-static void cg_checkpoint_restore(const CodegenCheckpoint *cp, size_t start)
-{
-    char *assembly = cg.assembly;
-    size_t capacity = cg.capacity;
-
-    cg = cp->cg;
-    cg.assembly = assembly;
-    cg.capacity = capacity;
-    cg.length = start;
-
-    if (cg.assembly) {
-        cg.assembly[start] = 0;
-    }
-
-    divmod_state = cp->divmod;
-    lftr_state = cp->lftr;
-    bound_state = cp->bound;
-    dp_state = cp->dp;
-}
-
-static void cg_checkpoint_restore_length(const CodegenCheckpoint *cp)
-{
-    cg_checkpoint_restore(cp, cp->cg.length);
-}
-
 static int integer_constant(Expr *e, uint32_t *value);
-static int parameter_incoming_live(Symbol *v);
 
 /* The caller's automatic objects stay live while a callee runs. Once
  * their addresses can be observed, even a zero-argument call may read them
@@ -345,8 +305,6 @@ static int frame_address_expression(Expr *e)
     return 0;
 }
 
-static const char frame_address_marker[] = "; caller frame address visible\n";
-
 static int frame_address_visible(Statement *s)
 {
     for (; s; s = s->next) {
@@ -366,26 +324,10 @@ static int body_private(Symbol *v);
 static int body_equal(Expr *a, Expr *b);
 static int body_address_pure(Expr *e);
 static int body_has_deref(Expr *e);
-static int mapped_word_home(Symbol *v);
-static int structured_byte_loop(Statement *s);
-static int fixed_byte_copy_loop(Statement *s);
-static int counted_byte_copy_loop(Statement *s);
-static int fixed_byte_sum_loop(Statement *s);
-static int runtime_byte_sum_loop(Statement *s);
-static int strided_byte_store_loop(Statement *s);
-static int packed_byte_mask_loop(Statement *s);
 static void known_prepare(Function *f);
 static unsigned scalar_writes(Statement *s, Symbol *v);
 static int dot_reserved_symbol(const Symbol *v);
 static void region_home_liveness(Function *f, Statement *s, unsigned offset, int *in, int *out);
-static DotProduct *dot_match_expr(Expr *e);
-static int dot_indexed_byte(Expr *e, Symbol **base_out, Expr **idx_out, unsigned *off_out,
-                            unsigned *scale_out, int *far_out);
-static int dot_preserves_x(Expr *e);
-static void dot_emit_loop_setup(Statement *s);
-static int dot_emit_expr(Expr *e);
-static void zicc_smul8_name(char *name, size_t size);
-static void zicc_pack_coeff_name(char *name, size_t size);
 
 static void require_frame_home(Symbol *s)
 {
@@ -449,29 +391,6 @@ static void code(const char *format, ...)
     vsnprintf(cg.assembly + cg.length, cg.capacity - cg.length, format, copy);
     va_end(copy);
     cg.length += (size_t)n;
-}
-
-static void inline_marker(Statement *s)
-{
-    if (!s->inline_callee)
-        return;
-
-    unsigned id = ++cg.inline_label;
-    code("; inlined call: %s %s\n.export __inlined_%s_%u_%s\n__inlined_%s_%u_%s:\n",
-         cg.function->symbol->asm_name, s->inline_callee->asm_name, cg.parser->unit, id,
-         s->inline_callee->asm_name, cg.parser->unit, id, s->inline_callee->asm_name);
-}
-
-static int statement_inline_markers(Statement *s)
-{
-    for (; s; s = s->next) {
-        if (s->inline_callee || statement_inline_markers(s->body) ||
-            statement_inline_markers(s->alternate) || statement_inline_markers(s->initial)) {
-            return 1;
-        }
-    }
-
-    return 0;
 }
 
 /* Operand text for the general path's frame byte at offset. Every Y-relative
@@ -552,155 +471,4 @@ static const char *frame_operand(unsigned offset)
     offset = frame_offset(offset);
     snprintf(text, sizeof buffers[0], "a:$%04X,y", offset);
     return text;
-}
-
-static int affine_pointer(Expr *e, int in_x);
-
-/* The build driver supplies cross-bank public entries before relaxation */
-static void call_entry(const char *name)
-{
-    const char *p = cg.parser->long_calls;
-    int far = cg.parser->long_return || !strcmp(name, "_main");
-    size_t n = strlen(name);
-
-    if (cg.parser->source_lto && name[0] == '_') {
-        Function *f;
-
-        for (f = cg.parser->functions; f; f = f->next) {
-            if (!strcmp(f->symbol->asm_name, name + 1) && !f->symbol->inline_omit &&
-                (!f->symbol->inline_hint || f->symbol->internal || f->symbol->inline_external)) {
-                p = NULL;
-                break;
-            }
-        }
-    }
-
-    while (p && *p) {
-        const char *end = strchr(p, ',');
-        size_t length = end ? (size_t)(end - p) : strlen(p);
-
-        if (length == n && !strncmp(p, name, n))
-            far = 1;
-
-        p = end ? end + 1 : NULL;
-    }
-
-    if (far)
-        code("    jsl %s\n", name);
-    else
-        code("    jsr .loword(%s)\n", name);
-}
-
-static void helper(const char *name)
-{
-    if (cg.function && cg.function->symbol->interrupt) {
-        /* Word bits are relative to the scratch base. Helper contracts are audited against
-         * the assembly modules by tests/check-interrupt-scratch.py. */
-        static const struct {
-            const char *name;
-
-            unsigned writes;
-            const char *entry;
-        } safe[] = {{"__ucmp16", 0},
-                    {"__scmp16", 0},
-                    {"__ucmp32", 0},
-                    {"__scmp32", 0},
-                    {"__shl32", 3},
-                    {"__ushr32", 3},
-                    {"__sshr32", 3},
-                    {"__ucmp64", 0},
-                    {"__scmp64", 0},
-                    {"__shl64", 0x000f},
-                    {"__ushr64", 0x000f},
-                    {"__sshr64", 0x000f},
-                    {"__mul64", 0x0fff, "__mul64_soft"},
-                    {"__uquot64", 0x1f0f, "__udiv64_soft"},
-                    {"__umod64", 0x1f0f, "__umod64_soft"},
-                    {"__sdiv64", 0x1fff, "__sdiv64_soft"},
-                    {"__smod64", 0x1fff, "__smod64_soft"},
-                    {"__dcmp", 0},
-                    {"__dcmp_signal", 0},
-                    {"__dneg", 0x0008},
-                    {"__dadd", 0x3fff},
-                    {"__dsub", 0x3fff},
-                    {"__dmul", 0x1fff, "__dmul_soft"},
-                    {"__ddiv", 0x7fff, "__ddiv_soft"},
-                    {"__fext32_64", 0x01ff},
-                    {"__ftrunc64_32", 0x0ff3},
-                    {"__sfloat64_32", 0x00ff},
-                    {"__ufloat64_32", 0x00ff},
-                    {"__sfloat64_64", 0x003f},
-                    {"__ufloat64_64", 0x003f},
-                    {"__sfloat32_64", 0x007f},
-                    {"__ufloat32_64", 0x007f},
-                    {"__fix64_32", 0x0073},
-                    {"__ufix64_32", 0x0073},
-                    {"__fix64_64", 0x001f},
-                    {"__ufix64_64", 0x001f}};
-
-        unsigned i;
-
-        for (i = 0; i < sizeof safe / sizeof *safe; ++i) {
-            if (!strcmp(name, safe[i].name))
-                break;
-        }
-
-        if (i == sizeof safe / sizeof *safe)
-            error_at(here(cg.parser), "interrupt handler requires unsafe arithmetic helper '%s'",
-                     name);
-
-        cg.interrupt_scratch |= safe[i].writes;
-
-        if (safe[i].entry)
-            name = safe[i].entry;
-    }
-
-    unsigned i;
-    cg.arithmetic = 1;
-
-    for (i = 0; i < cg.helper_count; ++i) {
-        if (!strcmp(cg.helpers[i], name))
-            break;
-    }
-
-    if (i == cg.helper_count)
-        cg.helpers[cg.helper_count++] = name;
-
-    call_entry(name);
-}
-
-static const char *code_segment(void)
-{
-    return cg.function && cg.function->symbol->interrupt == INT_NMI ? "NMI_USER" : "CODE";
-}
-
-static void label(unsigned id)
-{
-    code("cg_%s_%u = *\n", cg.parser->unit, id);
-}
-
-static void jump(unsigned id)
-{
-    code("    jmp .loword(cg_%s_%u)\n", cg.parser->unit, id);
-}
-
-static void push_value(Type t)
-{
-    if (reg_width(t) == 4)
-        code("    phx\n");
-
-    code("    pha\n");
-
-    if (cg.stack_leaf)
-        cg.stack_bias += reg_width(t);
-}
-
-static void pop_value(Type t)
-{
-    code("    pla\n");
-
-    if (reg_width(t) == 4)
-        code("    plx\n");
-    if (cg.stack_leaf)
-        cg.stack_bias -= reg_width(t);
 }

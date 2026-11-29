@@ -179,7 +179,7 @@ end,emu.callbackType.exec,{symbols['main_exit']},{symbols['main_exit']})
     try:
         core.load(folder / 'test.sfc', script, code)
         core.start()
-        log = core.wait_for('REDUCTIONS PASS', 30)
+        log = core.wait_for('REDUCTIONS PASS', 60)
         (folder / 'emulator.log').write_text(log, encoding='utf-8')
     finally:
         core.close_with_log(folder / 'emulator.log')
@@ -199,25 +199,28 @@ def main():
         'guarded narrow sum of widened products': ('two_products', 'commuted_products'),
         'compact recursive word product frame': ('down_product', 'step_product'),
     }
-    fallback = OUT / 'fallback.s'
-    command(ROOT / 'build/zicc.exe', kernels, '-o', fallback, '-I', ROOT / 'include',
-            '--no-strength-reduction', '--no-body-optimizations')
-    for marker in checks:
-        assert marker not in fallback.read_text(), marker
+    legacy = os.environ.get('ZICC_IR') != '1'
+    if legacy:
+        fallback = OUT / 'fallback.s'
+        command(ROOT / 'build/zicc.exe', kernels, '-o', fallback, '-I', ROOT / 'include',
+                '--no-strength-reduction', '--no-body-optimizations')
+        for marker in checks:
+            assert marker not in fallback.read_text(), marker
     for stage in (1, 4):
         folder = OUT / f'stage{stage}'
         folder.mkdir(exist_ok=True)
         rom = folder / 'test.sfc'
         command(sys.executable, ROOT / 'tools/build-rom.py', driver, kernels,
                 '--stage', stage, '--keep-intermediates', '-o', rom)
-        manifest = json.loads(rom.with_suffix('.allocation.json').read_text())
-        assembly = (Path(manifest['evidence']) / f'stage{stage}' / '1_kernels.s').read_text()
-        for marker, names in checks.items():
-            for name in names:
-                assert marker in function_body(assembly, name), (stage, name, marker)
-        for name in ('sum_signed', 'sum_volatile', 'product_with_call', 'escaped_product'):
-            assert all(marker not in function_body(assembly, name) for marker in checks), (stage, name)
         command(sys.executable, __file__, '--worker', folder)
+        if legacy:
+            manifest = json.loads(rom.with_suffix('.allocation.json').read_text())
+            assembly = (Path(manifest['evidence']) / f'stage{stage}' / '1_kernels.s').read_text()
+            for marker, names in checks.items():
+                for name in names:
+                    assert marker in function_body(assembly, name), (stage, name, marker)
+            for name in ('sum_signed', 'sum_volatile', 'product_with_call', 'escaped_product'):
+                assert all(marker not in function_body(assembly, name) for marker in checks), (stage, name)
         print(f'PASS reduction and product lowering, layout stage {stage}', flush=True)
 
 

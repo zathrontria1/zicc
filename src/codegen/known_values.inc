@@ -1332,12 +1332,12 @@ static int known_structured_switch(Statement *s)
                 leaf = leaf->body;
             }
 
-            if (leaf && leaf->kind == ST_BLOCK && !leaf->inline_callee) {
+            if (leaf && leaf->kind == ST_BLOCK) {
                 if (!known_structured_switch(leaf->body))
                     return 0;
             } else if (statement_has_case(leaf))
                 return 0;
-        } else if (s->kind == ST_BLOCK && !s->inline_callee) {
+        } else if (s->kind == ST_BLOCK) {
             if (!known_structured_switch(s->body))
                 return 0;
         } else if (s->kind != ST_SWITCH &&
@@ -1355,14 +1355,14 @@ static void known_flow_switch(KnownFlow *sw, Statement *s)
 {
     int alive = 1;
 
-    if (s && s->kind == ST_BLOCK && !s->inline_callee)
+    if (s && s->kind == ST_BLOCK)
         s = s->body;
 
     for (; s; s = s->next) {
         if (s->kind == ST_CASE) {
             known_reset_facts(sw);
             alive = known_flow_one(sw, s->body);
-        } else if (s->kind == ST_BLOCK && !s->inline_callee) {
+        } else if (s->kind == ST_BLOCK) {
             if (alive)
                 known_flow_switch(sw, s->body);
             else if (known_structured_switch(s->body))
@@ -1606,24 +1606,6 @@ static void known_prepare(Function *f)
         flow->private[i] = (unsigned char)(priv && known_integer(s->type));
         flow->near_ptr[i] =
             (unsigned char)(priv && s->type.pointers && !far_pointer(value_type(s->type)));
-    }
-
-    if (f->ipa_internal) {
-        for (i = 0; i < (unsigned)f->symbol->param_count && i < 16; ++i) {
-            Symbol *formal;
-
-            if (!f->ipa_known_valid[i])
-                continue;
-
-            formal = leaf_parameter(f, i);
-
-            if (!formal || object_volatile(formal->type) || scalar_writes(f->body, formal) ||
-                !flow->private[body_symbol(formal)])
-                continue;
-
-            flow->values[body_symbol(formal)] =
-                known_bits(known_cast(f->ipa_known[i], formal->type), formal->type);
-        }
     }
 
     known_flow(flow, f->body);

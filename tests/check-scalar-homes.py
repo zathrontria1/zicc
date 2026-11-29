@@ -85,7 +85,8 @@ def main():
  OUT.mkdir(parents=True, exist_ok=True);support.OUT=OUT;result={};original=support.run
  extra=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o']
  for name,source in CASES.items():
-  cfile,rom,labels=support.compile_case(name,source,extra_objects=extra)
+  flags = ['--no-inline'] if name == 'shape' else []
+  cfile,rom,labels=support.compile_case(name,source,extra_objects=extra,flags=flags)
   exe=OUT/(name+'-host.exe');support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(OUT/(name+'-host.obj')),'/Fe'+str(exe),cfile]);assert subprocess.run([str(exe)]).returncode==0,name
   result[name]=support.emulate(rom,labels,0)
   if name in GUARDED_SELECTED:
@@ -104,7 +105,7 @@ def main():
   if args.baseline:
    try:
     support.run=baseline
-    _,br,bl=support.compile_case(name+'-baseline',source,extra_objects=extra);support.emulate(br,bl,0)
+    _,br,bl=support.compile_case(name+'-baseline',source,extra_objects=extra,flags=flags);support.emulate(br,bl,0)
    finally:support.run=original
  _,rom,labels=support.compile_case('mixed-conversion','int main(void){long x=1L;x+=1.0f;return x==2L?0:1;}',extra_objects=[*extra,ROOT/'build/libc.a'])
  result['mixed-conversion']=support.emulate(rom,labels,0)
@@ -114,7 +115,10 @@ def main():
  # Either half's constant can be forwarded while preserving the carry between ADCs
  low=r'(?:'+home+r'|#\$[0-9A-F]{4})'
  high=r'(?:'+home+r'|#\$0000)'
- assert re.search(r'adc '+low+r'\n    sta '+home+r'\n    txa\n    adc '+high,part),part
+ staged = r'adc '+low+r'\n    sta '+home+r'\n    txa\n    adc '+high
+ direct = (r'clc\n    lda 3,s\n    adc #\$FFFF\n    sta a:\.loword\(_g\)\n'
+           r'    lda 5,s\n    adc #\$0000\n    sta a:\.loword\(_g\+\$0002\)')
+ assert re.search(staged, part) or re.search(direct, part), part
  (OUT/'results.json').write_text(json.dumps(dict(cases=result,baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest() if args.baseline else None,compiler_sha256=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest()),indent=2))
  print(f'PASS: {len(CASES)} MSVC/Mesen cases; optional baseline; scalar homes and {len(GUARDED_SELECTED)} guarded-update shape/boundary/fallback cases')
 if __name__=='__main__':main()

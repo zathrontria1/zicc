@@ -1,8 +1,8 @@
 """Derive the direct-page scratch words each exported integer helper may write.
 
 Follows fall-through, branches, jmp and jsr inside runtime/integers/*.s from each
-exported entry. Bit n of a mask is the word at scratch offset 2n. Prints the C table that
-src/codegen/dp_homes.inc embeds (helper_clobbers); --check compares it with the source."""
+exported entry. Bit n of a mask is the word at scratch offset 2n. Use --check to
+compare the integer-helper masks against the table in src/ir/mir_core.c."""
 import re, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,9 +89,19 @@ def table():
 
 if __name__ == '__main__':
     if '--check' in sys.argv:
-        src = (ROOT/'src/codegen/dp_homes.inc').read_text()
-        m = re.search(r'/\* helper-clobbers begin \*/\n(.*?)\s*/\* helper-clobbers end \*/', src, re.S)
-        ok = m and m[1].strip() == table().strip()
-        print('helper clobber table', 'matches' if ok else 'DIFFERS from', 'runtime/integers/*.s')
-        sys.exit(0 if ok else 1)
+        source = (ROOT / 'src/ir/mir_core.c').read_text()
+        entries = re.search(r'arithmetic_helpers\[\] = \{(.*?)\n\};', source, re.S)
+        if not entries:
+            sys.exit('Arithmetic helper table missing from src/ir/mir_core.c')
+
+        declared = {
+            name: int(writes, 16)
+            for name, writes in re.findall(r'\{"(\w+)",\s*(0x[0-9a-fA-F]+),', entries[1])
+        }
+        mismatches = sorted(name for name, writes in masks().items() if declared.get(name) != writes)
+        if mismatches:
+            sys.exit('Integer helper clobber masks differ for ' + ', '.join(mismatches))
+
+        print('helper clobber table matches runtime/integers/*.s')
+        sys.exit(0)
     print(table(), end='')

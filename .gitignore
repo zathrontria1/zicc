@@ -1,6 +1,9 @@
 /build/
 /bin/
 /plan/
+/DRAGON_IR_ANALYSIS.md
+/IR_MIGRATION_PLAN.md
+/IR_MIGRATION_PLAN_HISTORY.md
 logs/
 __pycache__/
 

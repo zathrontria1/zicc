@@ -1,5 +1,6 @@
 """SNES startup accepts int/void main while preserving its entry-only ABI."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 
@@ -46,6 +47,19 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
                            str(path.with_suffix('.s'))], capture_output=True, text=True)
     assert result.returncode and 'startup-only entry ABI' in result.stderr, result.stderr
     print('PASS void main fallthrough/return execution, stack/DBR and invalid entry declarations')
+
+    path = OUT / 'ir_only_main.c'
+    path.write_text('int main(void){return 0;}')
+    command = [str(ROOT / 'build/zicc.exe'), str(path), '-o', str(path.with_suffix('.s'))]
+    env = dict(os.environ, ZICC_IR='0', ZICC_IR_FALLBACK='1')
+    result = subprocess.run([*command, '--ir-stats'], env=env, capture_output=True, text=True)
+    assert result.returncode == 0 and 'ir stats main:' in result.stderr, result.stderr
+
+    for option in ('--legacy-codegen', '--ir-fallback'):
+        result = subprocess.run([*command, option], capture_output=True, text=True)
+        assert result.returncode and f'unknown or incomplete option: {option}' in result.stderr, result.stderr
+
+    print('PASS compiler uses IR and rejects retired backend switches')
 
 
 if __name__ == '__main__':

@@ -45,11 +45,13 @@ SOURCE=r'''
 int decimal__match(const char * __far,const char * __far);
 extern const char match_rom_s[128],match_rom_w[128];
 void loop_interrupt_enable(void);void loop_interrupt_disable(void);
-unsigned case_id,nmis,irqs,irq_status;unsigned long interrupt_mix;
+unsigned case_id,irq_status;
+volatile unsigned nmis,irqs;
+volatile unsigned long interrupt_mix;
 __interrupt(nmi) void match_nmi(void){++nmis;interrupt_mix=(interrupt_mix<<(nmis&7))+0x10001UL;}
-__interrupt(irq) void match_irq(void){unsigned before=nmis;irq_status=*(unsigned char * __far)0x4211UL;
+__interrupt(irq) void match_irq(void){unsigned before=nmis;irq_status=*(volatile unsigned char * __far)0x4211UL;
  ++irqs;interrupt_mix=(interrupt_mix<<(irqs&7))+0x10001UL;if(irqs==1)while(nmis==before){}
- *(unsigned char * __far)0x4200UL=0;}
+ *(volatile unsigned char * __far)0x4200UL=0;}
 const char * __far source(unsigned k){if(k==1)return match_rom_s;if(k==2)return (char * __far)0;
  if(k==3)return (char * __far)0xfffffeUL;if(k==4)return (char * __far)0x7effffUL;return (char * __far)0x7e8000UL;}
 const char * __far word(unsigned k){if(k==1)return match_rom_w;if(k==2)return (char * __far)0x7e8000UL;
@@ -124,8 +126,19 @@ emu.addMemoryCallback(function()
  end
 end,emu.callbackType.exec,{sy['decimal__match']},{sy['decimal__match']})
 '''
+    # The IR may read a masked byte as a word, so its second byte belongs to the same read
+    if os.environ.get('ZICC_IR') == '1' and mode == 'reference':
+        script += """local wide_low=nil
+local function high_byte(a)
+ if (emu.getState()['cpu.ps'] & 0x20) ~= 0 then wide_low=nil;return false end
+ if wide_low and ((wide_low+1)&0xffffff)==a then wide_low=nil;return true end
+ wide_low=a;return false
+end
+"""
+    else:
+        script += 'local function high_byte(a)return false end\n'
     ranges=((0x7e8000,0x7fffff),(sy['match_rom_s'],sy['match_rom_s']+127),(sy['match_rom_w'],sy['match_rom_w']+127),(0xfffffe,0xffffff),(0,1))
-    for low,high in ranges:script+=f'emu.addMemoryCallback(function()if record and depth==0 then record.reads=record.reads+1 end end,emu.callbackType.read,{low},{high})\n'
+    for low,high in ranges:script+=f'emu.addMemoryCallback(function(a)if record and depth==0 and not high_byte(a) then record.reads=record.reads+1 end end,emu.callbackType.read,{low},{high})\n'
     for name in ('match_irq','match_nmi'):
         script+=f'''emu.addMemoryCallback(function()
  entries=entries+1;depth=depth+1;if depth>1 then nested=nested+1 end;if record then live=live+1 end

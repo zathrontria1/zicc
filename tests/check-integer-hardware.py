@@ -55,6 +55,138 @@ def vectors():
     return result
 
 
+def signed_coefficient_source():
+    coefficients = (-255, -128, -1, 0, 1, 127, 128, 255)
+    small = (-1, 0, 1, -1, 0, 1, -1, 1)
+    samples = [(x, y, -y) for x in (-128, -127, -1, 0, 1, 126, 127, -2)
+               for y in (-1, 0, 1, -1)]
+    expected = [[x * c + y * small[index] + z * small[(index + 1) % 8]
+                 for x, y, z in samples] for index, c in enumerate(coefficients)]
+    expected_pair = [[x * small[(index + 1) % 8] + z * c
+                      for x, _, z in samples] for index, c in enumerate(coefficients)]
+
+    def row(values):
+        return '{' + ', '.join(map(str, values)) + '}'
+
+    return f'''
+#include <stdint.h>
+
+#define MATH_WORD(address) (*(volatile uint16_t * __far)(address))
+
+struct Sample {{
+    int8_t x;
+    int8_t y;
+    int8_t z;
+}};
+
+static const int16_t coefficients[8] = {row(coefficients)};
+static const int16_t small[8] = {row(small)};
+static const struct Sample samples[32] = {{
+    {', '.join(map(row, samples))}
+}};
+static const int16_t expected[8][32] = {{
+    {', '.join(map(row, expected))}
+}};
+static const int16_t expected_pair[8][32] = {{
+    {', '.join(map(row, expected_pair))}
+}};
+static int16_t result[32];
+static int16_t pair[32];
+static uint16_t observed[32];
+static volatile uint8_t opaque_selector;
+
+static __noinline uint16_t read_math_result(void)
+{{
+    return MATH_WORD(0x4216);
+}}
+
+static __noinline void compute_safe(uint8_t selector)
+{{
+    int16_t c = coefficients[selector & 7];
+    int16_t d = small[selector & 7];
+    int16_t e = small[(selector + 1) & 7];
+
+    for (int i = 0; i < 32; ++i) {{
+        result[i] = samples[i].x * c + samples[i].y * d + samples[i].z * e;
+        pair[i] = samples[i].x * e + samples[i].z * c;
+    }}
+}}
+
+static __noinline void compute_with_mmio(uint8_t selector)
+{{
+    int16_t c = coefficients[selector & 7];
+    int16_t d = small[selector & 7];
+    int16_t e = small[(selector + 1) & 7];
+
+    for (int i = 0; i < 32; ++i) {{
+        observed[i] = MATH_WORD(0x4216);
+        result[i] = samples[i].x * c + samples[i].y * d + samples[i].z * e;
+    }}
+}}
+
+static __noinline void compute_with_call(uint8_t selector)
+{{
+    int16_t c = coefficients[selector & 7];
+    int16_t d = small[selector & 7];
+    int16_t e = small[(selector + 1) & 7];
+
+    for (int i = 0; i < 32; ++i) {{
+        observed[i] = read_math_result();
+        result[i] = samples[i].x * c + samples[i].y * d + samples[i].z * e;
+    }}
+}}
+
+int main(void)
+{{
+    for (uint8_t selector = 0; selector < 8; ++selector) {{
+        compute_safe(selector);
+
+        for (int i = 0; i < 32; ++i) {{
+            if (result[i] != expected[selector][i] || pair[i] != expected_pair[selector][i]) {{
+                return 1;
+            }}
+        }}
+    }}
+
+    opaque_selector = 0;
+    MATH_WORD(0x4202) = 0x0713;
+    compute_with_mmio(opaque_selector);
+
+    if (observed[0] != 133 || result[0] != expected[0][0]) {{
+        return 2;
+    }}
+
+    opaque_selector = 7;
+    MATH_WORD(0x4202) = 0x0713;
+    compute_with_call(opaque_selector);
+
+    if (observed[0] != 133 || result[0] != expected[7][0]) {{
+        return 3;
+    }}
+
+    return 0;
+}}
+'''
+
+
+
+def check_signed_coefficient_bias():
+    objects = (ROOT / 'build/arithmetic.o', ROOT / 'build/integers.o')
+    source, rom, labels = support.compile_case(
+        'signed_coefficient_bias', signed_coefficient_source(), extra_objects=objects)
+    dump = support.run([ROOT / 'build/zicc.exe', source, '-o', OUT / 'signed_coefficient_dump.s',
+                        '--ir-dump=zir']).stderr
+
+    for function, use_hardware_bias in (('compute_safe', True), ('compute_with_mmio', False),
+                                        ('compute_with_call', False)):
+        body = re.search(rf'(?m)^func @[^\r\n]*{function}\b[^\n]*\n([\s\S]*?)(?=^func |\Z)', dump)
+        assert body and 'packed_mul' in body[1], function
+        assert ('pack_mul_coeff' in body[1]) == use_hardware_bias, function
+
+    support.emulate(rom, labels, expected_return=0, embedded=True)
+    print('PASS 512 signed coefficient results and two pre-loop multiplier-state observations')
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     support.OUT = OUT
@@ -161,6 +293,9 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
                   master_clocks=int(re.search(r'CLOCKS (\d+)', log)[1]))
     (OUT / 'hardware-results.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(re.search(r'PASS[^\r\n]*', log)[0])
+
+    if os.environ.get('ZICC_IR') == '1':
+        check_signed_coefficient_bias()
 
 
 if __name__ == '__main__':

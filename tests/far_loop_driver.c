@@ -8,6 +8,10 @@ int signed_mixed(const signed char * __far a,const unsigned char * __far b);
 unsigned fill_far(unsigned char * __far p,unsigned n);
 unsigned long reduce_far(const struct Record * __far p,int n);
 unsigned long shared_far(const struct Record * __far p,int i);
+unsigned long scaled_far_address(const char * __far base, long index, unsigned size);
+char * __far return_far_pointer(char *p);
+unsigned long save_far_pointer(char *p, volatile unsigned long *out);
+long far_address_difference(const char * __far base, long offset, unsigned *low);
 unsigned scan_far(const char * __far p);
 unsigned bounded_copy(char * __far d,const char * __far s,unsigned n);
 int reordered_copy(const char * __far s,char *d);
@@ -25,6 +29,35 @@ void merge_bounded_switch(unsigned font_offset,unsigned tile_offset,unsigned shi
 extern unsigned fixed_tiles[8];
 char source[600],destination[600],other[600];
 unsigned words[4];
+extern __loram volatile unsigned char low_bytes[4];
+unsigned load_low_offset(unsigned doubled);
+unsigned load_wrapped_low_offset(unsigned offset);
+
+static int check_low_ram_address(void)
+{
+    volatile unsigned char * __far last = (volatile unsigned char * __far)0x7e1fffUL;
+    volatile unsigned char * __far first = (volatile unsigned char * __far)0x7e2000UL;
+    volatile unsigned char * __far wrapped = (volatile unsigned char * __far)0x7e0080UL;
+    volatile unsigned char * __far next_bank = (volatile unsigned char * __far)0x7f0080UL;
+    unsigned base = (unsigned)low_bytes;
+
+    *last = 0x31;
+    *first = 0x42;
+    *wrapped = 0x53;
+    *next_bank = 0x64;
+
+    if (load_low_offset((0x1fffu - base) * 2u) != 0x31 ||
+        load_low_offset((0x2000u - base) * 2u) != 0x42) {
+        return 39;
+    }
+
+    if (load_wrapped_low_offset(0x0080u - base) != 0x53) {
+        return 40;
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     unsigned i;
@@ -90,40 +123,68 @@ int main(void)
        wrapper_words[2]!=0x2080||wrapper_words[3]!=0x20ff)return 30;
     merge_fixed_rows(2,2,0);
     if(fixed_tiles[0]||fixed_tiles[1]!=0x5678||fixed_tiles[2]!=0x9abc||fixed_tiles[3])return 31;
-    {
-        /* Adding the offset to the fixed base wraps to $0080 in DBR */
-        unsigned * __far spill=(unsigned * __far)0x7e0080UL;
-        unsigned * __far spill_other=(unsigned * __far)0x7f0080UL;
-        spill[0]=1;spill[1]=2;spill[2]=3;spill[3]=4;spill_other[0]=0x4567;
-        merge_fixed_rows(0,0x0080-(unsigned)fixed_tiles,1);
-        if(spill[0]!=0x091b||spill[1]!=0x2b3e||spill[2]||spill[3]||
-           spill_other[0]!=0x4567)return 32;
-        for(i=0;i<5;++i){
-            unsigned shift=i<3?i:i==3?65535:3;
-            unsigned bits=i==4?1:i+1;
-            unsigned first=i==4?0x5678:0x1234,last=i==4?0x9abc:0x5678;
-            unsigned merged_mask=(0xffu>>bits)*257;
-            unsigned spill_mask=(0xffu>>(8-bits))*257;
-            fixed_tiles[0]=spill[0]=1;fixed_tiles[1]=spill[1]=2;
-            fixed_tiles[2]=spill[2]=3;fixed_tiles[3]=spill[3]=4;
-            if(merge_fixed_switch(0,0,shift,1)!=last||
-               merge_fixed_switch(0,0x0080-(unsigned)fixed_tiles,shift,1)!=last)return 33;
-            if(spill[0]!=(((first>>bits)&merged_mask)|1)||
-               spill[1]!=(((last>>bits)&merged_mask)|2)||
-               spill[2]!=(unsigned)((first&spill_mask)<<(8-bits))||
-               spill[3]!=(unsigned)((last&spill_mask)<<(8-bits))||
-               spill_other[0]!=0x4567)return 34;
-            if(fixed_tiles[0]!=spill[0]||fixed_tiles[1]!=spill[1]||
-               fixed_tiles[2]!=spill[2]||fixed_tiles[3]!=spill[3])return 35;
-        }
-        if(merge_fixed_switch(0,0x0080-(unsigned)fixed_tiles,3,0)!=0x4567||
-           spill[0]!=0x2b3d||spill[1]!=0x4d5e||spill[2]||spill[3])return 36;
+
+    // Offsets stay inside fixed_tiles: walking out of the object is undefined under the C object rule
+    for (i = 0; i < 5; ++i) {
+        unsigned shift = i < 3 ? i : i == 3 ? 65535 : 3;
+        unsigned bits = i == 4 ? 1 : i + 1;
+        unsigned first = i == 4 ? 0x5678 : 0x1234;
+        unsigned last = i == 4 ? 0x9abc : 0x5678;
+        unsigned merged_mask = (0xffu >> bits) * 257;
+        unsigned spill_mask = (0xffu >> (8 - bits)) * 257;
+
+        fixed_tiles[0] = 1;
+        fixed_tiles[1] = 2;
+        fixed_tiles[2] = 3;
+        fixed_tiles[3] = 4;
+
+        if (merge_fixed_switch(0, 0, shift, 1) != last)
+            return 33;
+
+        if (fixed_tiles[0] != (((first >> bits) & merged_mask) | 1) ||
+            fixed_tiles[1] != (((last >> bits) & merged_mask) | 2) ||
+            fixed_tiles[2] != (unsigned)((first & spill_mask) << (8 - bits)) ||
+            fixed_tiles[3] != (unsigned)((last & spill_mask) << (8 - bits)))
+            return 34;
     }
+
+    if (merge_fixed_switch(0, 0, 3, 0) != 0x4567 || fixed_tiles[0] != 0x2b3d || fixed_tiles[3])
+        return 36;
+
     fixed_tiles[5]=0x4567;fixed_tiles[6]=fixed_tiles[7]=0;
     merge_bounded_switch(2,65535,0,1);
     merge_bounded_switch(2,65535,1,0);
     if(fixed_tiles[6]||fixed_tiles[7])return 37;
     merge_bounded_switch(2,65535,1,1);
     if(fixed_tiles[5]!=0x4567||fixed_tiles[6]!=0x2b3c||fixed_tiles[7]!=0x4d5e)return 38;
-    return 0;
+    if (scaled_far_address((const char * __far)0x7EFFFDUL, 32767L, 3) != 0x807FFAUL ||
+        scaled_far_address((const char * __far)0x7EFFFDUL, -32768L, 6) != 0x7BFFFDUL ||
+        scaled_far_address((const char * __far)0x7EFFFDUL, 65535L, 12) != 0x8AFFF1UL ||
+        scaled_far_address((const char * __far)0x7EFFFDUL, -65537L, 24) != 0x66FFE5UL ||
+        scaled_far_address((const char * __far)0x7EFFFDUL, 524289L, 24) != 0x3F0015UL ||
+        scaled_far_address((const char * __far)0x7EFFFDUL, -2818049L, 3) != 0xFDFFFAUL) {
+        return 41;
+    }
+
+    {
+        volatile unsigned long saved = 0x12345678UL;
+
+        if (return_far_pointer((char *)0) != (char * __far)0 ||
+            (unsigned long)return_far_pointer((char *)0xFFFFu) != 0x7EFFFFUL ||
+            save_far_pointer((char *)0x8000u, &saved) != 0x7E8000UL || saved != 0x7E8000UL ||
+            save_far_pointer((char *)0, &saved) != 0UL || saved != 0UL) {
+            return 42;
+        }
+    }
+
+    {
+        unsigned low;
+
+        if (far_address_difference((const char * __far)0xFFFFFEUL, 4L, &low) != -16777212L || low != 4 ||
+            far_address_difference((const char * __far)1UL, -3L, &low) != 16777213L || low != 65533u) {
+            return 43;
+        }
+    }
+
+    return check_low_ram_address();
 }

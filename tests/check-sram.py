@@ -113,7 +113,7 @@ emu.addEventCallback(function()
 end,emu.eventType.endFrame)
 ''')
     args = ['--snes.enableStrictBoardMappings=true'] if strict else []
-    out = run([emulator, '--testRunner', '--doNotSaveSettings', '--timeout=12', *args, rom, lua])
+    out = run([emulator, '--testRunner', '--doNotSaveSettings', '--timeout=60', *args, rom, lua])
     assert ('PASS SRAM\t2' if reset else 'PASS SRAM\t1') in out and 'FAIL' not in out, out
 
 

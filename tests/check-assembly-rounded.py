@@ -31,12 +31,14 @@ add([1]*200,32767);add([],16000,n=-1)
 SOURCE=f'''
 void decimal__rounded(int,char *,int *,int *);
 void loop_interrupt_enable(void);void loop_interrupt_disable(void);
-unsigned case_id,nmis,irqs,irq_status;unsigned long interrupt_mix;
+unsigned case_id,irq_status;
+volatile unsigned nmis,irqs;
+volatile unsigned long interrupt_mix;
 int keep,*length_ptr,*exp_ptr;char *out;
 __interrupt(nmi) void rounded_nmi(void){{++nmis;interrupt_mix=(interrupt_mix<<(nmis&7))+0x10001UL;}}
-__interrupt(irq) void rounded_irq(void){{unsigned before=nmis;irq_status=*(unsigned char * __far)0x4211UL;
+__interrupt(irq) void rounded_irq(void){{unsigned before=nmis;irq_status=*(volatile unsigned char * __far)0x4211UL;
  ++irqs;interrupt_mix=(interrupt_mix<<(irqs&7))+0x10001UL;
- while(nmis==before){{}}*(unsigned char * __far)0x4200UL=0;}}
+ while(nmis==before){{}}*(volatile unsigned char * __far)0x4200UL=0;}}
 __noinline void case_ready(void){{}}
 int main(void){{for(case_id=0;case_id<{len(CASES)};++case_id){{case_ready();
  if(case_id>={IRQ_START})loop_interrupt_enable();
@@ -45,7 +47,7 @@ int main(void){{for(case_id=0;case_id<{len(CASES)};++case_id){{case_ready();
  }}if(irqs!={len(CASES)-IRQ_START}||!nmis)return 1;return 0;}}
 '''
 
-def model(v,base,naddr,scaleaddr,optimized):
+def model(v,base,naddr,scaleaddr,optimized,legacy_reference,ir_reference=False):
     p,length,exp=0x4000,0x3500,0x3502
     if v['alias']==1:p=(base+1)&65535
     elif v['alias']==2:exp=length
@@ -58,9 +60,10 @@ def model(v,base,naddr,scaleaddr,optimized):
     memory.update({base+i:b for i,b in enumerate(v['data']+bytes(200-len(v['data'])))})
     initial_word(naddr,v['n']);initial_word(scaleaddr,v['scale'])
     initial=dict(memory);reads=[];writes=[]
-    def read(a,word_byte=False):
+    def read(a,word_byte=False,wide=False):
         if base<=a<base+200:reads.append(a)
-        if not optimized and not word_byte and base<=a+1<base+200:reads.append(a+1)
+        if (legacy_reference and not word_byte or wide) and base <= a+1 < base+200:
+            reads.append(a+1)
         return memory[a]
     def write(a,b):memory[a]=b&255;writes.append((a,b&255))
     def word(a):return read(a,True)|(read(a+1,True)<<8)
@@ -73,12 +76,13 @@ def model(v,base,naddr,scaleaddr,optimized):
     else:
         index=n-keep-1
         if keep<n:
-            next_digit=read(base+index) if index>=0 else 0;sticky=0
+            # The IR loads the next and parity digits as masked words, like legacy
+            next_digit=read(base+index,wide=ir_reference) if index>=0 else 0;sticky=0
             if not optimized or next_digit==5:
                 for i in range(index):
                     sticky |= read(base+i)
                     if optimized and sticky:break
-            rounding=next_digit>5 or next_digit==5 and (sticky or keep>0 and read(base+n-keep)&1)
+            rounding=next_digit>5 or next_digit==5 and (sticky or keep>0 and read(base+n-keep,wide=ir_reference)&1)
         if keep==0:
             write(p,49 if rounding else 48);putword(length,1)
         else:
@@ -96,11 +100,11 @@ def model(v,base,naddr,scaleaddr,optimized):
         if rounding:
             value=word(exp);value=value if value<32768 else value-65536
             assert value<32767,v
-            if optimized:putword(exp,value+1)
+            if optimized:
+                putword(exp,value+1)
             else:
-                # The C selector now uses native INC word. 65816 RMW stores
-                # high then low; the hand-written routine retains STA order
-                # Assert this exact bus trace, not an unordered write set
+                # Both C backends use word INC, which writes the high byte first
+                # The assembly routine above uses STA, which writes the low byte first
                 write(exp+1,(value+1)>>8);write(exp,value+1)
     return dict(p=p,length=length,exp=exp,initial=initial,reads=reads,writes=writes,
                 output=bytes(memory[a] for a in range(p-1,p+count+1)),
@@ -145,8 +149,11 @@ def worker(mode,region):
     sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
     base,naddr,scaleaddr=[sy['decimal__'+name]&0x1ffff for name in ('dec_digits','dec_n','dec_scale')]
     vectors=[]
+    legacy_reference = mode == 'reference' and os.environ.get('ZICC_IR') != '1'
+    ir_reference = mode == 'reference' and os.environ.get('ZICC_IR') == '1'
+
     for v in CASES:
-        m=model(v,base,naddr,scaleaddr,mode=='assembly')
+        m=model(v,base,naddr,scaleaddr,mode=='assembly',legacy_reference,ir_reference)
         # Memory callbacks use CPU addresses; explicit reads/writes use WRAM offsets
         vectors.append('{keep='+str(v['keep']&65535)+',p='+str(m['p'])+',length='+str(m['length'])+',exp='+str(m['exp'])+
             ',seed={'+','.join('{'+str(a)+','+str(b)+'}' for a,b in m['initial'].items())+'}'+

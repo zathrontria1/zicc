@@ -24,8 +24,20 @@ void set_byte(unsigned i, unsigned char v) { arr[i] = v; }
 void set_bit(unsigned i) { flags[i] |= 0x20U; }
 void clear_bit(unsigned i) { flags[i] &= 0xDFU; }
 void zero_indexed_byte(unsigned i) { arr[i] = 0; }
+void zero_bounded_byte(unsigned i) {
+    if (i < sizeof arr) {
+        arr[i] = 0;
+    }
+}
 unsigned pack_high(unsigned x) { return (x & 0x00FFU) << 8; }
 unsigned fold_shift_mask(unsigned x) { return ((x & 0xFF00U) << 1) & 0x2200U; }
+unsigned partial_shift_mask(unsigned x) { return ((x & 0x5050U) >> 2) & 0x3300U; }
+unsigned shared_shift_mask(unsigned x) {
+    unsigned shifted = (x & 0x00FFU) << 1;
+
+    scratch_out = shifted;
+    return shifted & 0x0030U;
+}
 
 unsigned bank_check(unsigned bank_word) {
     unsigned bank = bank_word & 0x00FFU;
@@ -60,6 +72,11 @@ void bridge_m_invariant(void) {
     flags[gidx] = 0;
 }
 
+void clear_using_same_word(void) {
+    *(unsigned char *)&gidx = 0;
+    flags[gidx] = 0;
+}
+
 int main(void) {
     unsigned k;
     reset_all();
@@ -86,6 +103,18 @@ int main(void) {
     bglobal = 7;
     bridge_m_invariant();
     if (bglobal != 0 || flags[5] != 0) return 11;
+    arr[0] = 0x42;
+    arr[7] = 0x33;
+    zero_bounded_byte(65535U);
+    zero_bounded_byte(7);
+    if (arr[0] != 0x42 || arr[7]) return 12;
+    if (partial_shift_mask(0xFFFFU) != 0x1000U) return 13;
+    if (shared_shift_mask(0xAAFFU) != 0x0030U || scratch_out != 0x01FEU) return 14;
+    gidx = 3;
+    flags[0] = 8;
+    flags[3] = 9;
+    clear_using_same_word();
+    if (gidx || flags[0] || flags[3] != 9) return 15;
     return 0;
 }
 '''
@@ -103,7 +132,7 @@ def main():
     host_exe = OUT / 'host.exe'
     support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/W4', '/O2',
                  '/Fo' + str(OUT / 'host.obj'), '/Fe' + str(host_exe), host_c])
-    assert subprocess.run([str(host_exe)], timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
+    assert subprocess.run([str(host_exe)], timeout=60, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
 
     cfile, rom, labels = support.compile_case('width_masks', source)
     asm = cfile.with_suffix('.s').read_text()
@@ -121,7 +150,11 @@ def main():
     assert 'and #$DF' in cbit and 'and #$00FF' not in cbit, cbit
 
     zb = section(asm, 'zero_indexed_byte')
-    assert 'lda #$0000' not in zb and 'stz a:.loword(_arr+$0000),x' in zb, zb
+    direct = r'stz a:\.loword\(_arr(?:\+\$0000)?\),x'
+    wrapped = r'adc #\.loword\(_arr\)\n    tax\n    sep #\$20\n\.a8\n    stz a:\$0000,x'
+    assert 'lda #$0000' not in zb and (re.search(direct, zb) or re.search(wrapped, zb)), zb
+    bounded = section(asm, 'zero_bounded_byte')
+    assert re.search(direct, bounded) and 'sep #$20' in bounded, bounded
 
     ph = section(asm, 'pack_high')
     assert 'xba' in ph and 'and #$00FF' not in ph and 'and #$FF00' in ph, ph

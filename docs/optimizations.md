@@ -1,5 +1,9 @@
 # Implemented compiler optimizations
 
+Some examples document the retired emitter. References to removed `src/codegen/*.inc` files
+refer to revision `fa08aad`. The [compiler architecture](technical/architecture.md)
+describes the current IR pipeline.
+
 When zicc sees `(9 + 3) * 4`, it can put `48` straight into the ROM. The
 SNES gets the same answer and skips the arithmetic. That's one example of an
 optimization. The examples below show when zicc can take a shortcut and
@@ -325,7 +329,7 @@ powers of two for both 16-bit and 32-bit integers. Signed division needs
 extra work when the input can be negative. For example, C requires
 `-7 / 4 == -1` and `-7 % 4 == -3`. The signed path handles the sign before
 returning the result, including when the divisor is negative.
-[Implementation](../src/codegen/word_shifts.inc).
+Implementation (`word_shifts.inc`).
 
 ### Looking up a bounded expression
 
@@ -338,7 +342,7 @@ This applies to supported word arithmetic with a variable shift, one input
 bounded within 0 through 15, and no calls, writes, or volatile reads. Every
 possible shift must be valid. If every possible input gives the same answer,
 the compiler emits that constant directly. For other variable word shifts,
-it can shift a word in a counted loop. [Selection rules](../src/codegen/word_shifts.inc)
+it can shift a word in a counted loop. Selection rules (`word_shifts.inc`)
 and [tested expressions](../tests/check-word-expressions.py).
 
 ### Quotient/remainder reuse
@@ -364,7 +368,7 @@ The first division must run on every path to the reuse. Writes to an input,
 unknown pointer writes, and calls invalidate the saved pair. In a suitable
 loop with an unsigned byte divisor, zicc can read both outputs of the SNES
 hardware divider. A divisor range that straddles 255 can use a runtime test
-and fall back to the word helper. [Implementation](../src/codegen/divmod.inc)
+and fall back to the word helper. Implementation (`divmod.inc`)
 and [paired division checks](../tests/check-divmod.py).
 
 ### Direct word comparisons and branch flags
@@ -407,7 +411,7 @@ For a one-bit choice such as `(flags & 0x0100U) ? 1 : 0`, zicc can move that
 bit into position with `xba` and use `and #1`. The reverse choice adds
 `eor #1`. This path recognizes word masks 1, 2, 4, 256, 512, 1024 and 32768,
 requires opposite literal results of 0 and 1, and evaluates the input once.
-[Bit selection](../src/codegen/selections.inc).
+Bit selection (`selections.inc`).
 
 ### Shifts and products on eight-byte integers
 
@@ -679,6 +683,26 @@ Conditions: supported small displacement and near-pointer representation;
 16-bit wrap must not become a far bank carry.
 [Details](technical/structured-codegen.md).
 
+### Offsets inside a declared object
+
+A load or store through an address built from a declared near object must land
+inside that object, as C requires, so strict IR folds the constant part into
+the symbol operand instead of adding it to X.
+
+```c
+return *((uint8_t *)actors + offset + 20);
+```
+```asm
+; X = offset
+lda a:.loword(_actors+$0014),x
+```
+
+Conditions: a near data object of known size, a constant part inside the
+object, an index of at most 16 bits, and an unsigned or non-negative index when
+the constant part is positive. Pointers of unknown origin, MMIO, interrupt
+handlers and constants taken out of a wrapping index sum such as
+`a[(uint16_t)(k + 1000)]` keep the wrapping address form.
+
 ### Scalar home and native memory updates
 
 Update a direct home without general destination-address/result staging.
@@ -872,7 +896,7 @@ the two near addresses in X and Y, write each in source order, then advance
 both by the same byte stride. This path checks the unsigned bound, requires
 a private index with no uses after the loop, and skips both stores when the
 initial index is already at or above the bound.
-[Paired stores](../src/codegen/affine_loops.inc).
+Paired stores (`affine_loops.inc`).
 
 ### Retaining loop indices in X/Y
 
@@ -1079,7 +1103,7 @@ The source and destination must fit inside known objects, the byte ranges
 must be disjoint, and the count must fit the full-unroll limit. For a fill
 such as `bytes[i] = 0x5a`, the compiler can load `#$5A5A` once and write
 it to each pair of bytes. The fill also requires known bounds and
-nonvolatile byte storage. [Copy rules](../src/codegen/byte_loop_regions.inc)
+nonvolatile byte storage. Copy rules (`byte_loop_regions.inc`)
 and [fill rules](../src/codegen/index_retention.inc).
 
 ### Combining independent loops
@@ -1096,9 +1120,9 @@ Here all four arrays are distinct. The compiler proves that interleaving the
 two bodies preserves every observed value. If the second loop reads a value
 the first loop writes on a later trip, the two traversals must stay separate.
 Matching tests inside combined loops can also share a branch when the first
-body cannot change the test. A small private helper may be inlined to bring
-both loops into the same function. [Fusion rules](../src/codegen/loop_fusion.inc)
-and [positive and negative tests](../tests/check-structured-byte-loops.py).
+body cannot change the test. ZIR tries fusion on a temporary expansion of a small
+private helper to see whether inlining it exposes a shared traversal.
+[Fusion rules](../src/ir/ir_loops.c) and [cross-call checks](../tests/check-inlining.py).
 
 ### Far byte loops and shared indexed far bases
 
@@ -1191,7 +1215,7 @@ A bounded loop that tests `(1U << i) == key` can start a mask at
 current mask directly. The index must be private, increase by one, and stay
 in a proven range where the seed shifted by the largest index fits in a
 word. The original stopping condition still runs.
-[Shift recurrence](../src/codegen/value_recurrence.inc).
+Shift recurrence (`value_recurrence.inc`).
 
 ### Combining repeated counter updates
 
@@ -1269,7 +1293,7 @@ parameters, constant hit and miss results, and a limited sequence of calls on
 the hit path. If the array has at least eight records, the stride is at most
 eight bytes, and the code fits the size budget, it can test two candidates
 per iteration. A final single-record check honors the actual end pointer.
-[Implementation](../src/codegen/range_scans.inc) and [scan tests](../tests/check-banked-rom.py).
+Implementation (`range_scans.inc`) and [scan tests](../tests/check-banked-rom.py).
 
 ### Counted structure-product reductions
 
@@ -1354,7 +1378,7 @@ Two other checks can avoid a stack frame on a common return path.
   come from a nonvolatile global and be copied to a private local. Both
   failure paths must return the same constant.
 
-[Guard implementations](../src/codegen/guarded_updates.inc) and [sample functions](../tests/check-banked-rom.py).
+Guard implementations (`guarded_updates.inc`) and [sample functions](../tests/check-banked-rom.py).
 
 ### Omitted parameter homes and incoming-stack reservations
 
@@ -1783,8 +1807,8 @@ read. Normal functions get the full set of eligible checks. A native interrupt
 handler gets a smaller set for byte-width regions and repeated store constants.
 A function that uses the eight-byte result workspace takes the separate exit
 path described below. These choices also apply to eligible FastROM builds.
-[Assembly reader](../src/codegen/assembly_lines.inc),
-[pass selection](../src/codegen/line_passes.inc).
+Assembly reader (`assembly_lines.inc`),
+pass selection (`line_passes.inc`).
 
 ### Reading all calls to a private function
 
@@ -1807,14 +1831,14 @@ call before it emits the private function. It can substitute a shared integer
 constant, use a fixed object address, or narrow a far parameter when every
 call supplies a suitable near address. It also combines known argument ranges.
 
-When every argument expression is free of side effects and volatile reads,
-zicc can drop unused arguments and move the most useful remaining word
-arguments into X and A. It changes both the caller and the callee. An exported
+ZIR evaluates argument expressions in their usual order, then drops unused
+values and moves the most useful remaining word arguments into X and A.
+It changes both the caller and the callee. An exported
 function or a function whose address escapes keeps its calling interface.
 Variadic, old-style, interrupt and aggregate-ABI functions also keep it.
-Runtime-object builds use only the range information from this pass.
-[Private call analysis](../src/codegen/static_ipa.inc),
-[compiler test](../tests/check-body-codegen.py).
+[Private argument analysis](../src/ir/ir_private_arguments.c),
+[private ABI packing](../src/ir/ir_private_abi.c),
+[compiler test](../tests/check-private-abi.py).
 
 ### Computing a small result at build time
 
@@ -1888,7 +1912,7 @@ When a private signed word is only compared in a loop, zicc can flip its sign
 bit when the value first arrives. The resulting unsigned words sort in signed
 order. Copies between these private loop values can keep that representation.
 An arithmetic use, an escaping address or inline assembly can prevent this
-change. [Flag and word operations](../src/codegen/line_passes.inc),
+change. Flag and word operations (`line_passes.inc`),
 [signed loop comparisons](../src/codegen/body_opt.inc).
 
 ### Moving a choice out of a loop
@@ -1956,8 +1980,8 @@ register through a loop, use an indexed array element directly in an
 arithmetic instruction, and remove an index known to be zero from an
 address. Unknown memory effects, calls, width changes and ambiguous branch
 targets stop reuse where they could affect the result.
-[Register facts across branches](../src/codegen/accumulator_cfg.inc),
-[assembly and register passes](../src/codegen/line_passes.inc).
+Register facts across branches (`accumulator_cfg.inc`),
+assembly and register passes (`line_passes.inc`).
 
 ### Using the stack slot that already holds an argument
 
@@ -1976,8 +2000,8 @@ function can also read incoming words in place, push
 only the registers its frame needs, or keep an incoming pointer in Y while
 using stack offsets for the other slots. Register saves can move to the call
 that needs them. A literal return value can load after stack cleanup so it
-does not need saving and restoring. [Frame and call passes](../src/codegen/frame_regions.inc),
-[late assembly passes](../src/codegen/line_passes.inc).
+does not need saving and restoring. Frame and call passes (`frame_regions.inc`),
+late assembly passes (`line_passes.inc`).
 
 For repeated far reads, zicc can keep a copy of a frame pointer in two unused
 direct-page words. Only paths that have already prepared that pointer can
@@ -1986,8 +2010,8 @@ A leaf with a suitable far argument on the stack can temporarily set the
 direct-page register D to S and read the byte through that argument. For a
 repeated access it may instead move the pointer to unused direct-page space.
 Both routes account for stack movement and preserve the required registers.
-[Pointer reuse](../src/codegen/private_regions.inc),
-[direct-page allocation](../src/codegen/dp_homes.inc).
+Pointer reuse (`private_regions.inc`),
+direct-page allocation (`dp_homes.inc`).
 
 A call inside the function does not always rule out fast storage. zicc
 checks which scratch words that callee may overwrite and which locals are
@@ -1995,8 +2019,8 @@ still needed after the call. Two private locals with disjoint lifetimes can
 share a physical stack slot. Eligible four-byte values need two adjacent
 slots. Private-store cleanup tracks the bytes that are still needed, so
 writing a low byte alone cannot remove a high byte that will be read later.
-[Frame packing](../src/codegen/frame_packing.inc),
-[private byte lifetimes](../src/codegen/private_values.inc).
+Frame packing (`frame_packing.inc`),
+private byte lifetimes (`private_values.inc`).
 
 ### Doing useful work while hardware divides
 
@@ -2012,7 +2036,7 @@ are read. zicc checks the whole delay sequence before making the swap.
 Other matched patterns can compute a private masked value in the delay
 slots, load only the low byte needed for the divisor, or store the quotient
 before loading the remainder. The hardware still gets its full wait.
-[Divider scheduling](../src/codegen/line_passes.inc).
+Divider scheduling (`line_passes.inc`).
 
 Some leaf functions make several fixed hardware-register accesses in a row.
 For the supported mirror addresses, zicc counts the cost of temporarily
@@ -2020,7 +2044,7 @@ changing D or the data bank register DBR, including the cost to restore them.
 It can choose shorter direct-page or absolute operands when both time and
 space improve. The register addresses, access widths and access order stay
 the same. Calls, other accesses that depend on D or DBR, and branches that
-could observe changed flags limit this choice. [Hardware addressing](../src/codegen/line_passes.inc).
+could observe changed flags limit this choice. Hardware addressing (`line_passes.inc`).
 
 ### Removing work on a path that ends the program
 
@@ -2043,7 +2067,7 @@ workspace that ordinary dead-store cleanup could otherwise discard.
 The final passes also recognize two nearby writes that raise the same
 sticky floating-point inexact flag. They keep the first raise and can skip
 the second when nothing between them clears the bit or needs the lost flags.
-[Termination and exception handling](../src/codegen/line_passes.inc).
+Termination and exception handling (`line_passes.inc`).
 
 For a dated inventory of switches, source files and verification coverage, see
 the [implementation reference](technical/optimization-catalog.md).

@@ -44,13 +44,15 @@ SOURCE=f'''
 char *decimal__render(char *,const char * __far,int,int,int,int,int);
 char * __far dec_format(unsigned long);
 void render_interrupt_enable(void);void loop_interrupt_disable(void);
-unsigned case_id,nmis,irqs,irq_status;unsigned long interrupt_mix;
+unsigned case_id,irq_status;
+volatile unsigned nmis,irqs;
+volatile unsigned long interrupt_mix;
 unsigned phase,format_case;unsigned long value_bits;char * __far actual_text;
 char *out,*expected_end;const char * __far digits;int count,exp,spec,precision,alt;
 __interrupt(nmi) void render_nmi(void){{++nmis;interrupt_mix=(interrupt_mix<<(nmis&7))+0x10001UL;}}
-__interrupt(irq) void render_irq(void){{unsigned before=nmis;irq_status=*(unsigned char * __far)0x4211UL;
+__interrupt(irq) void render_irq(void){{unsigned before=nmis;irq_status=*(volatile unsigned char * __far)0x4211UL;
  ++irqs;interrupt_mix=(interrupt_mix<<(irqs&7))+0x10001UL;
- while(nmis==before){{}}*(unsigned char * __far)0x4200UL=0;}}
+ while(nmis==before){{}}*(volatile unsigned char * __far)0x4200UL=0;}}
 __noinline void case_ready(void){{}}
 __noinline void format_ready(void){{}}
 int main(void){{for(case_id=0;case_id<{len(CASES)};++case_id){{case_ready();
@@ -157,6 +159,17 @@ def worker(mode,region):
         fields.pop('irq');fields.pop('kind')
         vectors.append('{'+','.join('["'+k+'"]='+str(x) for k,x in fields.items())+',data='+lua_bytes(v['digits'])+',output='+lua_bytes(output)+',reads={'+','.join(str(a) for a in reads)+'}}')
     script='local function assert(ok,message) if not ok then emu.breakExecution();error(message or "assertion")end end\nlocal vectors={'+','.join(vectors)+'}\n'
+    # The IR may read a masked byte as a word, so its second byte belongs to the same read
+    if os.environ.get('ZICC_IR') == '1' and mode == 'reference':
+        script += """local wide_low=nil
+local function high_byte(a)
+ if (emu.getState()['cpu.ps'] & 0x20) ~= 0 then wide_low=nil;return false end
+ if wide_low and ((wide_low+1)&0xffffff)==a then wide_low=nil;return true end
+ wide_low=a;return false
+end
+"""
+    else:
+        script += 'local function high_byte(a)return false end\n'
     script+=f'''
 local record=nil;local registered=false;local timings={{}};local calls,returns=0,0
 local format_record=nil;local format_calls,format_returns=0,0
@@ -201,7 +214,7 @@ emu.addMemoryCallback(function()
  end
 end,emu.callbackType.exec,{sy['decimal__render']},{sy['decimal__render']})
 local function read(a)
- if record and depth==0 then local r=record;local v=vectors[r.id];r.reads=r.reads+1
+ if record and depth==0 and not high_byte(a) then local r=record;local v=vectors[r.id];r.reads=r.reads+1
   assert(v.reads[r.reads]==a,'digit read case '..r.id..' #'..r.reads..' address '..a)
  end
 end

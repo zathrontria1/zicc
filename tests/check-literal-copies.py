@@ -120,11 +120,17 @@ def main():
         c.compile_case(name,case,extra_objects=[helper,ROOT/'build/libc.a',ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
         assembly=stem.with_suffix('.s').read_text()
         body=lambda n:assembly.split('_'+n+':\n',1)[1].split('__size_'+n,1)[0]
-        assert 'jsr .loword(_strcpy)' in body('dynamic_copy')
+        dynamic = body('dynamic_copy')
+        assert re.search(r'^    (?:jsr|jmp) \.loword\(_strcpy\)$', dynamic, re.M), dynamic
         if mode=='optimized':
-            assert 'literal strcpy: mvn 31 bytes' in body('literal_copy')
-            assert 'literal strcpy: inline 3 bytes' in body('tiny_copy')
-        else:assert 'literal strcpy:' not in assembly
+            large = body('literal_copy')
+            tiny = body('tiny_copy')
+            assert re.search(r'mvn #\.bankbyte\(str_\w+\), #\$7E', large) and '#$001E' in large, large
+            assert 'jsr .loword(_strcpy)' in large, large
+            assert tiny.count('lda f:str_') == 3 and 'jsr .loword(_strcpy)' not in tiny, tiny
+        else:
+            for function in ('literal_copy', 'tiny_copy'):
+                assert 'jsr .loword(_strcpy)' in body(function) and 'mvn ' not in body(function)
         if banked:
             sy=symbols(stem);target='literal_copy' if layout=='large-edge' else 'tiny_copy'
             literal=re.search(r'(str_\w+_\d+)',body(target))[1]
@@ -144,12 +150,13 @@ def main():
         report[name+'-rom-sha256']=hashlib.sha256(stem.with_suffix('.sfc').read_bytes()).hexdigest()
     c.run=original
     custom='''unsigned calls;char b[8];
-char *strcpy(char *d,const char * __far s){++calls;d[0]='Z';d[1]=0;return d;}
+__noinline char *strcpy(char *d,const char * __far s){++calls;d[0]='Z';d[1]=0;return d;}
 int main(void){return strcpy(b,"hello")!=b||calls!=1||b[0]!='Z'||b[1]!=0;}
 '''
     _,rom,labels=c.compile_case('custom-definition',custom,
         extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
-    assert 'literal strcpy:' not in (OUT/'custom-definition.s').read_text()
+    custom_main = (OUT/'custom-definition.s').read_text().split('_main:\n', 1)[1].split('__size_main', 1)[0]
+    assert 'jsr .loword(_strcpy)' in custom_main and 'mvn ' not in custom_main, custom_main
     report['custom-definition']=c.emulate(rom,labels,0)
     report['compiler-sha256']=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest()
     (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')

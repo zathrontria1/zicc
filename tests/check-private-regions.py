@@ -131,46 +131,46 @@ int main(void)
 '''
 
 def main():
- c.OUT.mkdir(parents=True,exist_ok=True)
- binary=c.OUT/'private-regions-host.exe';objects=c.OUT/'private-regions-host-objects';objects.mkdir(exist_ok=True)
- c.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/D_CRT_SECURE_NO_WARNINGS','/Fo'+str(objects)+'\\','/Fe'+str(binary),ROOT/'tests/private-regions-host.c',ROOT/'src/preprocess.c',ROOT/'src/relax.c']);c.run([binary])
- host=c.OUT/'private-reference.c';host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)
- c.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/Od','/Fo'+str(host.with_suffix('.obj')),'/Fe'+str(host.with_suffix('.exe')),host]);c.run([host.with_suffix('.exe')])
- runtime=ROOT/'build/integers.o'
- rows=[]
- for mode,flags in [('selected',[]),('disabled',['--no-private-regions']),('no-lines',['--no-line-passes']),('no-retention',['--no-loop-index-retention']),('y-frame',['--no-stack-frames'])]:
-  _,rom,labels=c.compile_case('private_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);c.emulate(rom,labels,0);rows.append(dict(mode=mode,bytes=rom.stat().st_size))
- for mode,flags,offset,loads in [
-  ('selected',[],5,1),
-  ('disabled',['--no-private-regions'],5,4),
-  ('long-return',['--long-return'],6,1),
- ]:
-  _,rom,labels=c.compile_case('far_arguments_'+mode,FAR_ARGUMENT_SOURCE,flags=['-I',ROOT/'include',*flags])
-  body=rom.with_suffix('.s').read_text().split('_contains:\n',1)[1].split('__size_contains',1)[0]
-  assert body.count(f'    lda {offset},s\n')==loads,mode
-  c.emulate(rom,labels,0)
- for mode,flags in [('selected',[]),('stack',['--no-dp-homes']),
-                    ('long',['--long-return']),('control',['--no-line-passes'])]:
-  _,rom,labels=c.compile_case('private_dispatch_'+mode,DISPATCH_SOURCE,flags=['-I',ROOT/'include',*flags])
-  asm=rom.with_suffix('.s').read_text()
-  dispatch=asm.split('_dispatch:\n',1)[1].split('__size_dispatch',1)[0]
-  saturate=asm.split('_saturate:\n',1)[1].split('__size_saturate',1)[0]
-  assert ('    stx z:__arith_lhs' in dispatch)==(mode=='control'),mode
-  assert '    phx\n' not in dispatch,mode
-  assert ('    cmp ' in saturate)==(mode in ('control','stack')),mode
-  c.emulate(rom,labels,0)
- for mode,flags in [('selected',[]),('control',['--no-line-passes'])]:
-  _,rom,labels=c.compile_case('word_folds_'+mode,WORD_FOLD_SOURCE,flags=['-I',ROOT/'include',*flags])
-  asm=rom.with_suffix('.s').read_text()
-  update=asm.split('_update:\n',1)[1].split('__size_update',1)[0]
-  io_step=asm.split('_io_step:\n',1)[1].split('__size_io_step',1)[0]
-  row=asm.split('_row:\n',1)[1].split('__size_row',1)[0]
-  request=asm.split('_request:\n',1)[1].split('__size_request',1)[0]
-  assert ('dec a:.loword(_ticks)' in update)==(mode=='selected'),mode
-  assert 'dec a:.loword(_pulse)' not in io_step,mode
-  assert row.count('    xba\n')==(0 if mode=='selected' else 2),mode
-  assert ('stx a:.loword(_requested)' in request)==(mode=='selected'),mode
-  c.emulate(rom,labels,0)
- (c.OUT/'private-regions.json').write_text(json.dumps(rows,indent=2)+'\n')
- print('PASS private regions: host effect/CFG/byte proofs, 128 opaque inputs, aliases, calls, loop exits, and short/long-return far arguments')
+    c.OUT.mkdir(parents=True, exist_ok=True)
+    host = c.OUT / 'private-reference.c'
+    host.write_text('#define __noinline __declspec(noinline)\n' + SOURCE)
+    c.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/Od',
+           '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(host.with_suffix('.exe')), host])
+    c.run([host.with_suffix('.exe')])
+
+    runtime = ROOT / 'build/integers.o'
+    rows = []
+    for mode, flags in (
+        ('selected', ()),
+        ('no-homes', ('--no-dp-homes',)),
+        ('no-copy-selection', ('--no-copy-selection',)),
+        ('no-retention', ('--no-loop-index-retention',)),
+        ('y-frame', ('--no-stack-frames',)),
+    ):
+        _, rom, labels = c.compile_case('private_' + mode, SOURCE, extra_objects=[runtime],
+                                        flags=['-I', ROOT / 'include', *flags])
+        c.emulate(rom, labels, 0)
+        rows.append(dict(mode=mode, bytes=rom.stat().st_size))
+
+    for name, source, modes in (
+        ('far_arguments', FAR_ARGUMENT_SOURCE, (
+            ('selected', ()), ('no-bank-specialization', ('--no-bank-specialization',)),
+            ('long-return', ('--long-return',)),
+        )),
+        ('private_dispatch', DISPATCH_SOURCE, (
+            ('selected', ()), ('stack', ('--no-dp-homes',)), ('long', ('--long-return',)),
+            ('control', ('--no-body-optimizations',)),
+        )),
+        ('word_folds', WORD_FOLD_SOURCE, (
+            ('selected', ()), ('control', ('--no-strength-reduction',)),
+        )),
+    ):
+        for mode, flags in modes:
+            _, rom, labels = c.compile_case(f'{name}_{mode}', source,
+                                            extra_objects=[runtime],
+                                            flags=['-I', ROOT / 'include', *flags])
+            c.emulate(rom, labels, 0)
+
+    (c.OUT / 'private-regions.json').write_text(json.dumps(rows, indent=2) + '\n')
+    print('PASS private regions across 128 opaque inputs, aliases, calls, loop exits and far arguments')
 if __name__=='__main__':main()

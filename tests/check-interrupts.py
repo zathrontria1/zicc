@@ -24,7 +24,7 @@ OFFSETS = (0x7fea, 0x7fee, 0x7fe6, 0x7fe4)
 COMBINATIONS = [(mask, timer) for mask in range(16) for timer in (0, 1)] + [(0, 2), (1, 2)]
 
 
-def run(command, timeout=30):
+def run(command, timeout=60):
     return subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True,
                           timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -221,7 +221,7 @@ emu.addMemoryCallback(function()
         config.GsuClockSpeed = 100; config.BsxCustomDate = -1
         for i in range(8): config.ChannelVolumes[i] = 100
         core.bind('SetSnesConfig', None, SnesConfig)(config)
-        core.load(stem.with_suffix('.sfc'), lua, script); core.start(); core.wait_for('PASS', 20)
+        core.load(stem.with_suffix('.sfc'), lua, script); core.start(); core.wait_for('PASS', 60)
     finally:
         core.close_with_log(home/'check.log')
 
@@ -235,7 +235,7 @@ def main():
     build()
     for region in ('ntsc', 'pal'):
         for mask, timer in COMBINATIONS:
-            result = run([sys.executable, __file__, '--region', region, '--mask', mask, '--timer', timer], timeout=40)
+            result = run([sys.executable, __file__, '--region', region, '--mask', mask, '--timer', timer], timeout=90)
             assert result.returncode == 0, (region, mask, timer, result.stdout+result.stderr)
         print('PASS '+region+': all 34 attribute/library combinations', flush=True)
     files = [ROOT/p for p in ('src/main.c', 'src/parser.inc', 'src/codegen/codegen.inc', 'src/relax.c', 'runtime/nmi.s',

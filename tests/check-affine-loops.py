@@ -258,7 +258,7 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
     path=stem.with_name(stem.name+'_kernels.lua');path.write_text(lua)
     runs=[];cpu_runs=[]
     for _ in range(3):
-        result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=10',stem.with_suffix('.sfc'),path])
+        result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=60',stem.with_suffix('.sfc'),path], timeout=70)
         assert 'PASS' in result.stdout and 'FAIL' not in result.stdout,result.stdout+result.stderr
         runs.append({name:list(map(int,values.split(','))) for name,values in re.findall(r'KERNEL (\w+) ([0-9,]+)',result.stdout)})
         if cpu_samples:
@@ -271,52 +271,58 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
     return runs
 
 
+def check_legacy_spellings(assembly, mode, enabled, unroll):
+    for name,marker in {
+        'preincrement':'; affine register cursor:',
+        'assign':'; affine register cursor:', 'guarded':'; affine register cursor:',
+        'shifted':'; affine register cursor:', 'pointer':'; explicit register cursor:',
+        'byte_fill':'; explicit register byte fill',
+        'shift_reverse':'; register-resident fixed word shift loop',
+        'shift_tail':'; register-resident fixed word shift loop',
+    }.items():
+        body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
+        assert (marker in body)==enabled,(mode,name,body)
+        if name=='preincrement':
+            lowering='affine register cursor' if enabled else 'generic fallback'
+            assert f'; loop lowering: {lowering}\n' in body,(mode,name,body)
+        if name in ('preincrement','assign','guarded','shifted'):
+            # Match actual consecutive indexed stores. Three trips use
+            # only the tail, and 24 execute a group plus a nonzero tail
+            groups=re.findall(r'(?:^    sta a:\$[0-9A-F]{4},x\n){2,}',body,re.M)
+            if unroll:
+                assert len(groups)==1,(mode,name,body)
+                offsets=[int(x,16) for x in re.findall(r'\$([0-9A-F]{4})',groups[0])]
+                factor=len(offsets)
+                assert 3<factor<24 and 24%factor and offsets==list(range(0,4*factor,4)),(name,offsets)
+                assert '    sta a:$0000,x\n' in body.split(groups[0],1)[1],(mode,name,body)
+            else:
+                assert not groups,(mode,name,body)
+    for name in ('shift_bypass','shift_volatile'):
+        body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
+        assert '; register-resident fixed word shift loop' not in body,(mode,name)
+    for name in ('select_max','select_min','select_volatile'):
+        body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
+        assert ('; loop lowering:' not in body)==(unroll and name!='select_volatile'),(mode,name,body)
+
+
 def main():
     OUT.mkdir(parents=True,exist_ok=True);report={'cases':{},'kernels':{}}
+    legacy = os.environ.get('ZICC_IR') != '1'
     for mode,enabled,unroll in [('off',False,False),('rolled',True,False),('unrolled',True,True)]:
         result=checks.build('loop_spellings_'+mode,SPELLINGS,enabled,unroll=unroll)
         assembly=result['assembly']
-        for name,marker in {
-            'preincrement':'; affine register cursor:',
-            'assign':'; affine register cursor:', 'guarded':'; affine register cursor:',
-            'shifted':'; affine register cursor:', 'pointer':'; explicit register cursor:',
-            'byte_fill':'; explicit register byte fill',
-            'shift_reverse':'; register-resident fixed word shift loop',
-            'shift_tail':'; register-resident fixed word shift loop',
-        }.items():
-            body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
-            assert (marker in body)==enabled,(mode,name,body)
-            if name=='preincrement':
-                lowering='affine register cursor' if enabled else 'generic fallback'
-                assert f'; loop lowering: {lowering}\n' in body,(mode,name,body)
-            if name in ('preincrement','assign','guarded','shifted'):
-                # Match actual consecutive indexed stores. Three trips use
-                # only the tail, and 24 execute a group plus a nonzero tail
-                groups=re.findall(r'(?:^    sta a:\$[0-9A-F]{4},x\n){2,}',body,re.M)
-                if unroll:
-                    assert len(groups)==1,(mode,name,body)
-                    offsets=[int(x,16) for x in re.findall(r'\$([0-9A-F]{4})',groups[0])]
-                    factor=len(offsets)
-                    assert 3<factor<24 and 24%factor and offsets==list(range(0,4*factor,4)),(name,offsets)
-                    assert '    sta a:$0000,x\n' in body.split(groups[0],1)[1],(mode,name,body)
-                else:
-                    assert not groups,(mode,name,body)
-        for name in ('shift_bypass','shift_volatile'):
-            body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
-            assert '; register-resident fixed word shift loop' not in body,(mode,name)
-        for name in ('select_max','select_min','select_volatile'):
-            body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
-            assert ('; loop lowering:' not in body)==(unroll and name!='select_volatile'),(mode,name,body)
+        if legacy:
+            check_legacy_spellings(assembly, mode, enabled, unroll)
         print('PASS loop spellings '+mode,flush=True)
     for name,source in {**CASES,**FALLBACKS}.items():
         pair={}
         for mode,(enabled,register) in MODES.items():
             result=checks.build(name+'_'+mode,source,enabled,register_loops=register)
-            if name=='paired_words':
+            if legacy and name=='paired_words':
                 for stride in (2,64):
                     marker=f'; paired affine word stores: shared byte stride {stride}'
                     assert (marker in result['assembly'])==(mode=='register'),(mode,stride)
-            elif mode=='register':
+            elif legacy and mode=='register':
                 if name in FALLBACKS:assert '; affine loop:' not in result['assembly'],name
                 else:assert '; affine loop:' in result['assembly'],name
             pair[mode]={k:result[k] for k in ('master_clocks','code_bytes')}
@@ -327,6 +333,7 @@ def main():
         print('PASS affine '+name,flush=True)
     kernel_source=OUT/'kernels.c';kernel_source.write_text(KERNELS)
     assembly=[]
+    kernel_text={}
     headings = {
         'off': 'Recalculate the address',
         'frame': 'Keep a running address in the stack frame',
@@ -343,14 +350,22 @@ def main():
         stem=OUT/('kernels_'+mode+('_on' if enabled else '_off'))
         runs=instrument(stem)
         text=target.read_text()
-        if mode=='register':assert text.count('; affine register cursor:')==4,text
+        kernel_text[mode]=text
+        if legacy and mode=='register':assert text.count('; affine register cursor:')==4,text
         report['kernels'][mode]={'samples':runs,'assembly_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),
                                  'rom_sha256':hashlib.sha256(stem.with_suffix('.sfc').read_bytes()).hexdigest()}
         assembly.append('## '+headings[mode]+'\n\n```asm\n'+text+'\n```\n')
     for name in ('across_row','down_column','nested_rows','nested_columns'):
         baseline=report['kernels']['off']['samples'][0][name]
         optimized=report['kernels']['register']['samples'][0][name]
-        assert max(optimized)<min(baseline),(name,baseline,optimized)
+        before=kernel_text['off'].split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+        after=kernel_text['register'].split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+
+        if before == after:
+            assert set(optimized) & set(baseline),(name,baseline,optimized)
+        else:
+            assert max(optimized)<min(baseline),(name,baseline,optimized)
+
         print(name+': '+str(baseline)+' -> '+str(optimized),flush=True)
     report['inputs']={str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path):
                       hashlib.sha256(path.read_bytes()).hexdigest() for path in

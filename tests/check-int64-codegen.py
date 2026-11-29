@@ -227,6 +227,10 @@ int exact_wide_float_casts(void){
            binary32_to_unsigned_wide(0x1.8p63f)==0xc000000000000000ULL &&
            binary32_to_unsigned_wide(-0.0f)==0;
 }
+float rounding_sensitive_wide_call(void)
+{
+    return wide_to_binary32(16777217LL);
+}
 int self_difference(int value){return value-value;}
 unsigned long long self_xor(unsigned long long value){return value^value;}
 int volatile_difference(volatile int *value){return *value-*value;}
@@ -527,6 +531,8 @@ void pointer_kernel(void){
 }
 '''
 DRIVER=r'''
+#include <fenv.h>
+
 unsigned sum_data[24];
 volatile unsigned long long sum_zero,sum_short,sum_many,sum_live,sum_early,sum_wide_body,sum_wide_index;
 volatile unsigned long long sum_discard;
@@ -612,6 +618,7 @@ void dead_literal_void(void),live_literal_void(void);
 void live_opaque_void(void);
 void discarded_literal_calls(void),live_wide_void(void);
 int exact_wide_float_casts(void);
+float rounding_sensitive_wide_call(void);
 int integral_zero_product(int);
 unsigned long branch_long_masks(unsigned long);
 unsigned long long shifted_literal(void),shift_fixed_homes(unsigned long,long,unsigned long);
@@ -746,6 +753,27 @@ int main(void){if(nested_mixed_checks())return 8;mixed_checks();kernel(13,-7,-21
        !live_guard_conversion()||dead_long_ticks!=39||dead_qualified_loop())return 34;
     dead_literal_void();
     if(dead_long_ticks!=39||!exact_wide_float_casts())return 35;
+    if (fesetround(FE_TONEAREST) || feclearexcept(FE_ALL_EXCEPT)) {
+        return 56;
+    }
+
+    if (rounding_sensitive_wide_call() != 16777216.0f ||
+        fetestexcept(FE_ALL_EXCEPT) != FE_INEXACT) {
+        return 57;
+    }
+
+    if (fesetround(FE_UPWARD) || feclearexcept(FE_ALL_EXCEPT)) {
+        return 58;
+    }
+
+    if (rounding_sensitive_wide_call() != 16777218.0f ||
+        fetestexcept(FE_ALL_EXCEPT) != FE_INEXACT) {
+        return 59;
+    }
+
+    if (fesetround(FE_TONEAREST) || feclearexcept(FE_ALL_EXCEPT)) {
+        return 60;
+    }
     live_literal_void();
     if(dead_long_ticks!=52)return 36;
     live_opaque_void();
@@ -809,11 +837,7 @@ int main(void){if(nested_mixed_checks())return 8;mixed_checks();kernel(13,-7,-21
 '''
 
 
-def main():
-    src=c.OUT/'kernel.c';src.write_text(KERNEL)
-    asm=c.OUT/'kernel.s';obj=c.OUT/'kernel.o'
-    c.run([ROOT/'build/zicc.exe',src,'-o',asm])
-    text=asm.read_text()
+def check_legacy_assembly(text):
     for function in ('mixed_sum','mixed_live'):
         body=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
         loop=body.split('; register cursor sum_data[j] in X, displacement 0\n',1)[1]
@@ -938,6 +962,42 @@ def main():
     for function in ('widened_complement','widened_difference','widened_bool','widened_signed_limit','widened_unsigned_limit'):
         body=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
         assert ('word zero test of widened arithmetic' in body)==(not function.endswith('_limit')),body
+
+
+def check_zir_wide_calls(text):
+    def body(name):
+        return text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+
+    def transfers(assembly):
+        return [line for line in assembly.splitlines()
+                if re.match(r'^    (?:jsr|jsl|jmp|jml) ', line)]
+
+    compare = body('inline_wide_compare')
+    assert '; inlined call: inline_wide_compare kernel__wide_compare_leaf' in compare, compare
+    assert any('_wide_compare_called' in line for line in transfers(compare)), compare
+
+    for name in ('optimize_wide_literal_call', 'exact_wide_float_casts', 'widened_magnitude',
+                 'literal_wide_halves', 'widen_pure', 'widen_with_effect',
+                 'compose_literal_calls', 'wide_effect_equal'):
+        assembly = body(name)
+        assert not transfers(assembly), assembly
+
+    discarded_calls = transfers(body('dead_long_update'))
+    assert any('_dead_long_effect' in line for line in discarded_calls), discarded_calls
+    assert not any('_dead_long_pure' in line for line in discarded_calls), discarded_calls
+
+
+def main():
+    src = c.OUT / 'kernel.c'
+    src.write_text(KERNEL)
+    asm = c.OUT / 'kernel.s'
+    obj = c.OUT / 'kernel.o'
+    c.run([ROOT / 'build/zicc.exe', src, '-o', asm])
+    if os.environ.get('ZICC_IR') != '1':
+        check_legacy_assembly(asm.read_text())
+    else:
+        check_zir_wide_calls(asm.read_text())
+
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',obj,asm])
     workspace=c.OUT/'workspace.s'
     workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'

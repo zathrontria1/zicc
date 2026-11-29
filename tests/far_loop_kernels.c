@@ -194,3 +194,125 @@ void merge_bounded_switch(unsigned font_offset,unsigned tile_offset,unsigned shi
         break;
     }
 }
+
+__noinline unsigned last_stream_pair(const volatile unsigned char * __far left,
+                                     const volatile unsigned char * __far right,
+                                     unsigned long count)
+{
+    unsigned char a, b;
+
+    for (;;) {
+        a = *left;
+        b = *right;
+
+        if (--count == 0) {
+            break;
+        }
+
+        ++left;
+        ++right;
+    }
+
+    return ((unsigned)a << 8) | b;
+}
+
+__loram volatile unsigned char low_bytes[4];
+
+unsigned load_low_offset(unsigned doubled)
+{
+    return low_bytes[doubled >> 1];
+}
+
+unsigned load_wrapped_low_offset(unsigned offset)
+{
+    return low_bytes[offset];
+}
+
+unsigned long stream_counters(const char * __far p, unsigned up, unsigned down)
+{
+    while (*p) {
+        ++p;
+        ++up;
+        --down;
+    }
+
+    return ((unsigned long)up << 16) | down;
+}
+
+void store_far_offset(volatile unsigned char * __far p, unsigned offset, unsigned char value)
+{
+    p[offset] = value;
+}
+
+__noinline unsigned next_far_sum(const volatile unsigned char * __far p)
+{
+    unsigned count = 0;
+    unsigned total = 0;
+
+    while (*p) {
+        ++p;
+        total += *p;
+        ++count;
+    }
+
+    return total ^ count;
+}
+
+__noinline const volatile unsigned char * __far far_stream_end(const volatile unsigned char * __far p)
+{
+    while (*p) {
+        ++p;
+    }
+
+    return p;
+}
+
+__noinline const volatile unsigned char * __far far_bounded_end(const volatile unsigned char * __far p,
+                                                                unsigned limit)
+{
+    while (limit && *p) {
+        ++p;
+        --limit;
+    }
+
+    return p;
+}
+
+typedef unsigned char Far3[3];
+struct Far12 { unsigned char data[12]; };
+struct Far24 { unsigned char data[24]; };
+
+unsigned long scaled_far_address(const char * __far base, long index, unsigned size)
+{
+    switch (size) {
+    case 3:
+        return (unsigned long)((const Far3 * __far)base + index);
+    case 6:
+        return (unsigned long)((const struct Record * __far)base + index);
+    case 12:
+        return (unsigned long)((const struct Far12 * __far)base + index);
+    default:
+        return (unsigned long)((const struct Far24 * __far)base + index);
+    }
+}
+
+char * __far return_far_pointer(char *p)
+{
+    return (char * __far)p;
+}
+
+unsigned long save_far_pointer(char *p, volatile unsigned long *out)
+{
+    unsigned long value = (unsigned long)(char * __far)p;
+
+    *out = value;
+    return value;
+}
+
+long far_address_difference(const char * __far base, long offset, unsigned *low)
+{
+    const char * __far end = base + offset;
+
+    *low = (unsigned)(end - base);
+    return end - base;
+}

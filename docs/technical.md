@@ -399,7 +399,7 @@ made a choice helps when comparing a C file with the assembly in a built ROM.
    ROM builder later chooses call forms and memory placement across files.
    The allocation report points to the assembly that actually went into the ROM.
 
-See the [instruction selector](../src/codegen/codegen.inc),
+See the [instruction selector](../src/ir/mir_isel.c),
 [branch layout code](../src/relax.c) and [optimization examples](optimizations.md).
 
 ## Loop and branch optimization

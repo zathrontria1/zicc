@@ -95,7 +95,7 @@ end,emu.callbackType.exec,{sy['refine_after']},{sy['refine_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(CASES)},'refine call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
         # The two halfway-underflow cases dominate this ROM's cycle budget
-        c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=30)
+        c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=60)
     print(f'PASS: {len(CASES)} exact decimal refinements, stages 1/3/4')
 
 if __name__ == '__main__':

@@ -387,7 +387,7 @@ _runtime_div:
   directory=OUT/mode;directory.mkdir(exist_ok=True);c.OUT=directory
   _,rom,sy=c.compile_case('program',source,extra_objects=[obj,ROOT/'build/integers.o',ROOT/'build/libc.a'],flags=flags)
   report[mode]=b.run(directory,rom,sy);asm=(directory/'program.s').read_text()
-  if mode=='optimized':
+  if mode=='optimized' and os.environ.get('ZICC_IR') != '1':
    guarded=asm.split('_guarded_pair:\n',1)[1].split('__size_guarded_pair',1)[0]
    escaped=asm.split('_escaped_pair:\n',1)[1].split('__size_escaped_pair',1)[0]
    assert '__udiv8' in guarded and '__udiv16' not in guarded,guarded

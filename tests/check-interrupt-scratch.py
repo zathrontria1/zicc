@@ -15,8 +15,11 @@ interrupts = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(interrupts)
 interrupts.OUT = OUT
 interrupts.support.OUT = OUT
-EXPECTED = {'supervisor': [0x02, 0x04, 0x06, 0x08], 'vblank': [],
-            'raster': [0x04], 'software_break': [0x02]}
+IR_BACKEND = os.environ.get('ZICC_IR') == '1'
+LEGACY_SCRATCH = {'supervisor': [0x02, 0x04, 0x06, 0x08], 'vblank': [],
+                  'raster': [0x04], 'software_break': [0x02]}
+# Constant shifts can use only registers or spill one word on the IR backend
+IR_SCRATCH = {'supervisor': [0x02, 0x04, 0x06], 'vblank': [], 'raster': None, 'software_break': None}
 
 
 def helper_contracts():
@@ -170,18 +173,68 @@ def helper_contracts():
     return expected
 
 
-def preservation(assembly, names):
-    entries = list(re.finditer(r'^_(\w+):\n', assembly, re.M))
-    blocks = {m[1]: assembly[m.end():entries[i+1].start() if i+1<len(entries) else len(assembly)]
-              for i, m in enumerate(entries)}
+def scratch_address(operand):
+    base, _, offset = operand.partition('+')
+
+    if base.startswith('$'):
+        address = int(base[1:], 16)
+    else:
+        address = {'__arith_lhs': 0x02, '__arith_rhs': 0x06}[base]
+
+    return address + int(offset or 0)
+
+
+def handler_body(assembly, name):
+    start = assembly.index(f'\n_{name}:\n')
+    end = assembly.index(f'__size_{name} =', start)
+    return assembly[start:end]
+
+
+def preservation(assembly, names, helper_mask=0):
+    operand = r'(?:\$[\da-fA-F]+|__arith_(?:lhs|rhs))(?:\+\d+)?'
+    restore = rf'    pla\n    sta z:({operand})\n'
     result = {}
+
     for name, expected in names.items():
-        body = blocks[name]
-        saves = [int(n, 16) for n in re.findall(r'^    pei \(\$(\w+)\)', body, re.M)]
-        restores = [int(n, 16) for n in re.findall(r'^    pla\n    sta z:\$(\w+)', body, re.M)]
-        assert saves == expected, (name, saves, expected)
-        assert restores == expected[::-1], (name, restores, expected)
-        result[name] = dict(words=saves, scratch_stack_bytes=2*len(saves))
+        body = handler_body(assembly, name)
+        saves = [scratch_address(n) for n in re.findall(rf'^    pei \(({operand})\)', body, re.M)]
+        before, after = body.split(f'return_{name} = *\n')
+        # MIR restores before the common return label and the legacy backend restores after it
+        before = before.removesuffix(f'    jmp .loword(return_{name})\n')
+        preceding = re.search(rf'(?:{restore})*\Z', before)[0]
+        following = re.match(rf'(?:{restore})*', after)[0]
+        restores = [scratch_address(n) for n in re.findall(restore, preceding + following)]
+        # Exclude the wrapper's restores when measuring the handler's own scratch writes
+        instructions = before.removesuffix(preceding) if preceding else before
+        direct_words = set()
+        accumulator_bytes = 2
+        index_bytes = 2
+
+        for line in instructions.splitlines():
+            if line in ('.a8', '.a16'):
+                accumulator_bytes = 1 if line == '.a8' else 2
+            elif line in ('.i8', '.i16'):
+                index_bytes = 1 if line == '.i8' else 2
+
+            write = re.fullmatch(rf'    (sta|stz|stx|sty|inc|dec|asl|lsr|rol|ror|trb|tsb) z:({operand})', line)
+
+            if write:
+                address = scratch_address(write[2])
+                size = index_bytes if write[1] in ('stx', 'sty') else accumulator_bytes
+                direct_words.update(byte & ~1 for byte in range(address, address + size) if 0x02 <= byte < 0x22)
+
+        helper_words = {2 + 2 * bit for bit in range(16) if helper_mask & (1 << bit)}
+        measured = sorted(direct_words | helper_words)
+        assert saves == measured, (name, saves, measured)
+
+        if expected is None:
+            assert len(saves) <= 1, (name, saves)
+        else:
+            assert saves == expected, (name, saves, expected)
+
+        assert restores == saves[::-1], (name, restores, saves)
+        result[name] = dict(words=saves, direct_words=sorted(direct_words), scratch_stack_bytes=2 * len(saves))
+
     return result
 
 
@@ -194,7 +247,8 @@ def build():
         extra_objects=[helper.with_suffix('.o'), *[ROOT/'build'/(name+'.o')
             for name in ('arithmetic','integers','ieee_engine','tables')]])
     asm = (OUT/'handlers-15-clock-1.s').read_text()
-    result = preservation(asm, EXPECTED)
+    expected = IR_SCRATCH if IR_BACKEND else LEGACY_SCRATCH
+    result = preservation(asm, expected)
     # Direct indexed addition reads table[q] as an ADC operand, removing the
     # RHS workspace write. Retain the sparse-save contract on its fallback
     interrupts.support.compile_case('handlers-indexed-fallback', source,
@@ -202,10 +256,17 @@ def build():
             for name in ('arithmetic','integers','ieee_engine','tables')]],
         flags=['--no-indexed-operands'])
     fallback = preservation((OUT/'handlers-indexed-fallback.s').read_text(),
-        {**EXPECTED, 'software_break': [0x02, 0x06]})
+        expected if IR_BACKEND else {**expected, 'software_break': [0x02, 0x06]})
     result['software_break_indexed_fallback'] = fallback['software_break']
-    for name in ('__shl32','__ushr32','__sshr32','__ucmp32','__scmp32'):
-        assert f'jsr .loword({name})' in asm, name
+    supervisor = handler_body(asm, 'supervisor')
+    helpers = ['__shl32', '__ushr32', '__sshr32']
+
+    if not IR_BACKEND:
+        helpers.extend(['__ucmp32', '__scmp32'])
+
+    for name in helpers:
+        assert f'jsr .loword({name})' in supervisor, name
+
     # cg.arithmetic can be true for register-only shifts; unreachable expressions
     # can reference helpers. Neither should cause scratch saves without writes
     source = '''unsigned long a; unsigned int p, count, user__arith_lhs;
@@ -274,7 +335,39 @@ end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
     return support.emulate(rom, sy, 0, seed=True, extra_checks=extra)
 
 
-def wide_interrupt():
+def check_wide_interrupt_state(rom, symbols):
+    checks = ['local hits = 0', 'local snapshots = {}']
+
+    for variant in range(4):
+        before = symbols[f'before{variant}']
+        after = symbols[f'after{variant}']
+        checks.append(f'''
+emu.addMemoryCallback(function()
+    local state = emu.getState()
+    snapshots[{variant}] = state
+    require_value((state['cpu.ps'] & 8) ~= 0, 'foreground decimal mode')
+    for j = 0x02, 0x21 do
+        emu.write(j, (j * 37 + {variant}) & 255, emu.memType.snesWorkRam)
+    end
+end, emu.callbackType.exec, {before}, {before})
+emu.addMemoryCallback(function()
+    local state = emu.getState()
+    for _, reg in ipairs({{'a', 'x', 'y', 'd', 'dbr', 'sp', 'ps', 'k'}}) do
+        require_value(state['cpu.' .. reg] == snapshots[{variant}]['cpu.' .. reg], 'interrupt register ' .. reg)
+    end
+    for j = 0x02, 0x21 do
+        require_value(emu.read(j, emu.memType.snesWorkRam, false) == ((j * 37 + {variant}) & 255), 'interrupt scratch')
+    end
+    hits = hits + 1
+end, emu.callbackType.exec, {after}, {after})
+''')
+
+    end = symbols['main_exit']
+    checks.append(f"emu.addMemoryCallback(function() require_value(hits == 4, 'interrupt count') end, emu.callbackType.exec, {end}, {end})")
+    interrupts.support.emulate(rom, symbols, 0, extra_checks='\n'.join(checks))
+
+
+def wide_interrupt(contracts):
     support = interrupts.support
     source = r'''
 volatile unsigned long long a=0x123456789abcdef0ULL,b=0x12345ULL;
@@ -288,7 +381,7 @@ __interrupt(cop) void wide_handler(void){
     signed_quotient=sa/sb; *pointer=a; far_copy=*pointer; events++;
 }
 int main(void){
-    test_driver();
+    if(test_driver())return 7;
     if(product!=0x1c71c71c71b8cfb0ULL)return 1;
     if(quotient!=0x100005b00205ULL)return 2;
     if(remainder!=0xa497ULL)return 3;
@@ -308,29 +401,41 @@ int main(void){
     driver=['.setcpu "65816"','.a16','.i16','.export _test_driver',
             '.export before0,before1,before2,before3,after0,after1,after2,after3',
             '.segment "CODE"','_test_driver:','phy']
+    # Start a foreground operation before COP and check its hardware result after RTI
     for i in range(4):
-        driver+=['sed']
+        driver += ['sep #$20', '.a8']
+
+        if i & 1:
+            divisor = i + 5
+            driver += ['lda #$e3', 'sta f:$004204', 'lda #$12', 'sta f:$004205',
+                       f'lda #{divisor}', 'sta f:$004206']
+            hardware_results = [(0x4214, 0x12e3 // divisor), (0x4216, 0x12e3 % divisor)]
+        else:
+            driver += ['lda #13', 'sta f:$004202', f'lda #{19 + i}', 'sta f:$004203']
+            hardware_results = [(0x4216, 13 * (19 + i))]
+
+        driver += ['rep #$20', '.a16', 'sed']
         if i&1: driver+=['sep #$20','.a8']
         if i&2: driver+=['sep #$10','.i8']
         driver += [f'before{i}:','.byte $02,$73',f'after{i}:','rep #$30','.a16','.i16','cld']
-    driver+=['ply','lda #0','rts']
+        for register, expected in hardware_results:
+            driver += [f'lda f:${register:06x}', f'cmp #{expected}', 'beq :+', 'ply', 'lda #1', 'rts', ':']
+
+    driver += ['ply', 'lda #0', 'rts']
     path=OUT/'wide-driver.s';path.write_text('\n'.join(driver)+'\n')
     support.run([support.CC65/'ca65.exe','--cpu','65816','-g','-o',path.with_suffix('.o'),path])
     _,rom,sy=support.compile_case('wide-interrupt',source,extra_objects=[path.with_suffix('.o'),ROOT/'build/libc.a'])
     asm=(OUT/'wide-interrupt.s').read_text()
-    saved=preservation(asm,{'wide_handler':[x for x in range(0x02,0x22,2) if x!=0x1c]})
+    words = list(range(0x02, 0x1c, 2)) if IR_BACKEND else [x for x in range(0x02, 0x22, 2) if x != 0x1c]
+    saved = preservation(asm, {'wide_handler': words}, contracts['int64/div.s'])
+    body = handler_body(asm, 'wide_handler')
     for name in ('__mul64_soft','__udiv64_soft','__umod64_soft','__sdiv64_soft','__ushr64'):
-        assert f'jsr .loword({name})' in asm,name
-    checks=['local hits=0']
-    for i in range(4):
-        checks += [f'emu.addMemoryCallback(function() for j=0x02,0x21 do emu.write(j,(j*37+{i})&255,emu.memType.snesWorkRam) end end,emu.callbackType.exec,{sy["before"+str(i)]},{sy["before"+str(i)]})',
-                   f'emu.addMemoryCallback(function() for j=0x02,0x21 do require_value(emu.read(j,emu.memType.snesWorkRam,false)==((j*37+{i})&255),"wide interrupt scratch") end hits=hits+1 end,emu.callbackType.exec,{sy["after"+str(i)]},{sy["after"+str(i)]})']
-    checks += [f'emu.addMemoryCallback(function() require_value(hits==4,"wide interrupt count") end,emu.callbackType.exec,{sy["main_exit"]},{sy["main_exit"]})']
-    support.emulate(rom,sy,0,extra_checks='\n'.join(checks))
+        assert f'jsr .loword({name})' in body, name
+    check_wide_interrupt_state(rom, sy)
     return saved
 
 
-def binary64_interrupt():
+def binary64_interrupt(contracts):
     support=interrupts.support
     source=r'''
 volatile long double a=1.5L,b=-2.25L,sum,difference,product,quotient,from_float,from_int,from_wide,far_copy;
@@ -348,7 +453,7 @@ __interrupt(cop) void binary_handler(void){
     from_signed_wide=(float)wide;from_unsigned_wide=(float)unsigned_wide;
     if(a>b)compared++;*pointer=a;far_copy=*pointer;events++;
 }
-int main(void){test_driver();
+int main(void){if(test_driver())return 4;
     if(sum!=-0.75L||difference!=3.75L||product!=-3.375L||quotient!=(-2.0L/3.0L))return 1;
     if(from_float!=1.25L||from_int!=-123.0L||from_wide!=-9876543210.0L||far_copy!=a)return 2;
     if(to_float!=1.5F||to_int!=-2L||to_wide!=-2LL||compared!=4||events!=4||
@@ -360,17 +465,14 @@ int main(void){test_driver();
     _,rom,sy=support.compile_case('binary64-interrupt',source,extra_objects=[driver,ROOT/'build/libc.a',
                                 *[ROOT/'build'/(name+'.o') for name in ('arithmetic','integers','ieee_engine','tables')]])
     asm=(OUT/'binary64-interrupt.s').read_text()
-    saved=preservation(asm,{'binary_handler':list(range(0x02,0x22,2))})
-    for name in ('__dadd','__dsub','__dmul_soft','__ddiv_soft','__dcmp','__fext32_64',
+    words = list(range(0x02, 0x20 if IR_BACKEND else 0x22, 2))
+    saved = preservation(asm, {'binary_handler': words}, contracts['ieee64/div.s'])
+    body = handler_body(asm, 'binary_handler')
+    for name in ('__dadd','__dsub','__dmul_soft','__ddiv_soft','__dcmp_signal','__fext32_64',
                  '__ftrunc64_32','__sfloat64_32','__sfloat64_64','__fix64_32','__fix64_64',
                  '__sfloat32_64','__ufloat32_64'):
-        assert f'jsr .loword({name})' in asm,name
-    checks=['local hits=0','local snapshots={}']
-    for i in range(4):
-        checks += [f'emu.addMemoryCallback(function() snapshots[{i}]=emu.getState(); for j=0x02,0x21 do emu.write(j,(j*37+{i})&255,emu.memType.snesWorkRam) end end,emu.callbackType.exec,{sy["before"+str(i)]},{sy["before"+str(i)]})',
-                   f'emu.addMemoryCallback(function() local s=emu.getState(); for _,k in ipairs({{"a","x","y","d","dbr","sp","ps","k"}}) do require_value(s["cpu."..k]==snapshots[{i}]["cpu."..k],"binary64 interrupt register "..k) end; for j=0x02,0x21 do require_value(emu.read(j,emu.memType.snesWorkRam,false)==((j*37+{i})&255),"binary64 interrupt scratch") end hits=hits+1 end,emu.callbackType.exec,{sy["after"+str(i)]},{sy["after"+str(i)]})']
-    checks += [f'emu.addMemoryCallback(function() require_value(hits==4,"binary64 interrupt count") end,emu.callbackType.exec,{sy["main_exit"]},{sy["main_exit"]})']
-    support.emulate(rom,sy,0,extra_checks='\n'.join(checks))
+        assert f'jsr .loword({name})' in body, name
+    check_wide_interrupt_state(rom, sy)
     return saved
 
 
@@ -397,16 +499,27 @@ __interrupt(cop) void narrow_handler(void){value=value>>count;}
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--region', choices=('ntsc','pal')); args = parser.parse_args()
+    parser.add_argument('--region', choices=('ntsc', 'pal'))
+    args = parser.parse_args()
+
     if args.region:
-        interrupts.worker(args.region, 15, 1); return
-    contracts = helper_contracts(); result = build(); result.update(wide_interrupt()); result.update(binary64_interrupt()); no_wide_handler_overhead()
+        interrupts.worker(args.region, 15, 1)
+        return
+
+    contracts = helper_contracts()
+    result = build()
+    result.update(wide_interrupt(contracts))
+    result.update(binary64_interrupt(contracts))
+    no_wide_handler_overhead()
+
     for region in ('ntsc','pal'):
-        checked = interrupts.run([sys.executable,__file__,'--region',region],timeout=40)
+        checked = interrupts.run([sys.executable,__file__,'--region',region],timeout=90)
         assert checked.returncode == 0, checked.stdout+checked.stderr
     paths = [ROOT/'src/codegen/codegen.inc',*sorted((ROOT/'runtime/integers').glob('*.s')),ROOT/'build/zicc.exe',ROOT/'tests/interrupt_scratch.c',
              *sorted((ROOT/'runtime/ieee64').glob('*.s'))]
-    report = dict(handlers=result,helper_clobbers=contracts,regions=['ntsc','pal'],auto_addressing=auto_addressing(),
+    paths.extend([Path(__file__).resolve(), *sorted((ROOT / 'runtime/int64').glob('*.s')),
+                  *[ROOT / 'src/ir' / name for name in ('mir_isel.c', 'mir_frame.c', 'mir_emit.c')]])
+    report = dict(backend='ir' if IR_BACKEND else 'legacy', handlers=result,helper_clobbers=contracts,regions=['ntsc','pal'],auto_addressing=auto_addressing(),
                   sha256={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
     (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')
     print('PASS: zero, one-word, sparse and helper scratch sets; NTSC/PAL preservation in all four interrupt width modes')

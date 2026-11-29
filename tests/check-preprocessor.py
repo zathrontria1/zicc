@@ -11,7 +11,7 @@ OUT = Path(os.environ.get('ZICC_LOGS_DIR', 'logs')).resolve() / 'preprocessor-ch
 
 def run(command):
     return subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True,
-                          text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+                          text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def body(text):

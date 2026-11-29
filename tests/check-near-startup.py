@@ -91,7 +91,7 @@ end,emu.callbackType.exec,{symbols['data_copied']},{symbols['data_copied']})
     try:
         core.load(rom, lua, script)
         core.start()
-        log = core.wait_for('NEAR_OK', 15)
+        log = core.wait_for('NEAR_OK', 60)
     finally:
         core.close_with_log(output / 'mesen.log')
     near_clocks, reset_clocks = map(int, re.search(r'NEAR_OK (\d+) (\d+)', log).groups())

@@ -215,7 +215,7 @@ end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
         config.DisableFrameSkipping=True;config.RamPowerOnState=1;config.GsuClockSpeed=100;config.BsxCustomDate=-1
         for i in range(8):config.ChannelVolumes[i]=100
         core.bind('SetSnesConfig',None,SnesConfig)(config)
-        core.load(stem.with_suffix('.sfc'),home/'check.lua',script);core.start();log=core.wait_for('PASS',30)
+        core.load(stem.with_suffix('.sfc'),home/'check.lua',script);core.start();log=core.wait_for('PASS',60)
         print(next(line for line in log.splitlines() if line.startswith('PASS ')))
     finally:core.close_with_log(home/'check.log')
 
@@ -225,5 +225,5 @@ if __name__=='__main__':
     else:
         build();report={}
         for region in ('ntsc','pal'):
-            report[region]=c.run([sys.executable,__file__,'--region',region],timeout=45).stdout;print(report[region].strip())
+            report[region]=c.run([sys.executable,__file__,'--region',region],timeout=90).stdout;print(report[region].strip())
         (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')

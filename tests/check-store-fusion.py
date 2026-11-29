@@ -1,5 +1,6 @@
 """Adjacent RAM byte stores: exact bytes, stable inputs and boundary guards."""
 from pathlib import Path
+import os
 import importlib.util,json,re
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('fusion_support',ROOT/'tests/check-compiler.py')
@@ -55,9 +56,25 @@ int main(void){unsigned i,j;uint16_t v;uint8_t lo,hi;salt=0;
 '''
 def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
 def field_extensions(assembly):
- subtract='    eor #$0008\n    sec\n    sbc #$0008\n'
+ transfers = r'(?:    (?:ta[xy]|t[xy]a)\n)*'
+ subtract = r'    eor #\$0008\n' + transfers + r'    sec\n' + transfers + r'    sbc #\$0008\n'
  branch=r'    cmp #\$0008\n    bcc (cg_\w+)\n    ora #\$FFF0\n\1 = \*'
- return assembly.count(subtract)+len(re.findall(branch,assembly))
+ return len(re.findall(subtract,assembly))+len(re.findall(branch,assembly))
+
+def array_store_widths(assembly):
+    width = 2
+    widths = []
+
+    for line in assembly.splitlines():
+        if line == '.a8':
+            width = 1
+        elif line == '.a16':
+            width = 2
+        elif re.match(r'    st[axyz] (?:[af]:\$|a:\.loword\(_(?:out|io)\b)', line):
+            widths.append(2 if line.startswith(('    stx ', '    sty ')) else width)
+
+    return widths
+
 
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
@@ -67,14 +84,20 @@ def main():
  rows=[]
  for mode,flags in [('selected',[]),('disabled',['--no-store-fusion']),('no-lines',['--no-line-passes']),('no-retention',['--no-loop-index-retention']),('no-shuffles',['--no-byte-shuffles'])]:
   _,rom,labels=c.compile_case('fusion_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);s=rom.with_suffix('.s').read_text();c.emulate(rom,labels,0)
-  if mode=='selected':
+  strict_ir = os.environ.get('ZICC_IR') == '1'
+  if strict_ir:
+   for name in ('pair_constant','pair_end','pair_index','pair_loop'):
+    assert array_store_widths(body(s,name)) == ([1,1] if mode == 'disabled' else [2]), (mode,name,body(s,name))
+   for name in ('pair_pointer','pair_global','pair_observed','pair_volatile','pair_mmio','pair_reverse','pair_gap','pair_different','pair_narrow','pair_wrap','pair_escaped'):
+    assert array_store_widths(body(s,name)) == [1,1], (mode,name,body(s,name))
+  elif mode=='selected':
    for name in ('pair_constant','pair_end','pair_index','pair_loop'):assert '; fused adjacent RAM byte stores' in body(s,name),name
    for name in ('pair_pointer','pair_global','pair_observed','pair_volatile','pair_mmio','pair_reverse','pair_gap','pair_different','pair_narrow','pair_wrap','pair_escaped'):assert '; fused adjacent RAM byte stores' not in body(s,name),name
   if mode=='disabled':assert '; fused adjacent RAM byte stores' not in s
-  assert field_extensions(body(s,'repeat_field'))==(2 if mode=='disabled' else 1)
+  assert field_extensions(body(s,'repeat_field'))==(2 if mode=='disabled' and not strict_ir else 1)
   device=body(s,'repeat_device_field')
   assert field_extensions(device)==2
-  assert device.count('lda a:.loword(_device_field+$0000)')==2
+  assert len(re.findall(r'lda a:\.loword\(_device_field(?:\+\$0000)?\)', device))==2
   rows.append(dict(mode=mode,bytes=rom.stat().st_size))
  (c.OUT/'store-fusion.json').write_text(json.dumps(rows,indent=2)+'\n')
  print('PASS store fusion: fixed/indexed/retained/end-of-object stores, guards for aliasing, observations, narrowing, wrap, volatile and MMIO')

@@ -1856,6 +1856,15 @@ static void check_arithmetic_operands(int op, Type a, Type b, int compound, Loca
         error_at(at, "operator requires integer operands");
 }
 
+static Expr *checked_condition(Expr *e)
+{
+    if (structure_object(value_type(e->type))) {
+        error_at(e->location, "aggregate condition requires a scalar value");
+    }
+
+    return e;
+}
+
 static Expr *binary_expression(Parser *p, int minimum);
 
 static int expression_calls(Expr *e)
@@ -1911,7 +1920,7 @@ static Expr *binary_expression(Parser *p, int minimum)
                 error_at(at, "incompatible function pointer conditional operands");
 
             node = new_expr(EX_CHOOSE, at, common_type(yes->type, right->type));
-            node->left = left;
+            node->left = checked_condition(left);
             node->right = convert(yes, node->type);
             node->third = convert(right, node->type);
             left = node;
@@ -3187,7 +3196,7 @@ static Statement *statement(Parser *p)
     else if (accept(p, TOK_IF)) {
         s->kind = ST_IF;
         expect(p, '(', "'('");
-        s->expression = expression(p);
+        s->expression = checked_condition(expression(p));
         expect(p, ')', "')'");
         s->body = statement(p);
 
@@ -3196,7 +3205,7 @@ static Statement *statement(Parser *p)
     } else if (accept(p, TOK_WHILE)) {
         s->kind = ST_WHILE;
         expect(p, '(', "'('");
-        s->expression = expression(p);
+        s->expression = checked_condition(expression(p));
         expect(p, ')', "')'");
         ++p->loop_depth;
         s->body = statement(p);
@@ -3216,7 +3225,7 @@ static Statement *statement(Parser *p)
         }
 
         if (!accept(p, ';')) {
-            s->expression = expression(p);
+            s->expression = checked_condition(expression(p));
             expect(p, ';', "';'");
         }
 
@@ -3236,7 +3245,7 @@ static Statement *statement(Parser *p)
         --p->loop_depth;
         expect(p, TOK_WHILE, "while");
         expect(p, '(', "'('");
-        s->expression = expression(p);
+        s->expression = checked_condition(expression(p));
         expect(p, ')', "')'");
         expect(p, ';', "';'");
     } else if (accept(p, TOK_RETURN)) {

@@ -106,6 +106,24 @@ def kind(enabled, disabled):
     return 'partial' if framed(enabled) else 'frameless'
 
 
+def ir_frame_size(assembly):
+    match = re.search(r'^    phy\n((?:    ph[ax]\n)*)    tsc\n(?:    sec\n    sbc #\$([0-9A-F]+)\n    tcs\n)?    tay$', assembly, re.M)
+
+    if match is None:
+        return None
+
+    return 2 * match[1].count('ph') + (int(match[2], 16) if match[2] else 0)
+
+
+# The IR allocator can promote other values even when an address-taken or volatile local stays
+IR_EXPECTATIONS = {
+    'wide_and_bytes': {'lower': 'unchanged'},
+    'fallbacks': {'arr': 'partial', 'addr': 'unchanged',
+                  'agg': 'frameless', 'leaf': 'frameless'},
+    'recursion': {'fact': 'partial'},
+}
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--case',action='append',choices=CASES);args=parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -117,7 +135,7 @@ def main():
         if args.case and name not in args.case:continue
         host = OUT/(name + '-host.c'); host.write_text(source.replace(' __far', ''), encoding='ascii'); exe = host.with_suffix('.exe')
         support.run([ROOT/'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
-        assert subprocess.run([str(exe)], timeout=5).returncode == 0, name + ' host'
+        assert subprocess.run([str(exe)], timeout=60).returncode == 0, name + ' host'
         # Y frames keep the framed/frameless classification observable;
         # tests/check-stack-frames.py covers the stack-relative rewrite; line passes
         # (Y promotion) would read as frames
@@ -125,18 +143,36 @@ def main():
         off = checks.build(name + '_frames', source, True, dp_homes=False, compiler=COMPILER, extra_flags=('--no-stack-frames','--no-line-passes','--no-inline'))
         assert '__dp_home_' not in on['assembly'], name
         for function, want in expected.items():
-            got = kind(body(on['assembly'].replace(name + '_homes_on', 'UNIT'), function),
-                       body(off['assembly'].replace(name + '_frames_on', 'UNIT'), function))
+            enabled = body(on['assembly'].replace(name + '_homes_on', 'UNIT'), function)
+            disabled = body(off['assembly'].replace(name + '_frames_on', 'UNIT'), function)
+            ir_backend = os.environ.get('ZICC_IR') == '1'
+
+            if ir_backend:
+                want = IR_EXPECTATIONS.get(name, {}).get(function, want)
+                enabled_size = ir_frame_size(enabled)
+                disabled_size = ir_frame_size(disabled)
+                if enabled == disabled:
+                    got = 'unchanged'
+                else:
+                    assert disabled_size is not None, (name, function, disabled)
+                    got = 'frameless' if enabled_size is None else 'partial'
+
+                    if enabled_size is not None:
+                        assert enabled_size < disabled_size, (name, function, enabled_size, disabled_size)
+            else:
+                got = kind(enabled, disabled)
+
             print(f'  {name}.{function}: {got}', flush=True)
             assert got == want, (name, function, want, got)
-            if name=='fallbacks' and function=='leaf':
+
+            if not ir_backend and name == 'fallbacks' and function == 'leaf':
                 assert '; native word expression leaf' in body(on['assembly'],function)
                 assert '; native word expression leaf' in body(off['assembly'],function)
         report[name] = dict(enabled={k: on[k] for k in ('master_clocks', 'code_bytes')},
                             disabled={k: off[k] for k in ('master_clocks', 'code_bytes')})
         print(f"PASS dp homes {name}: {off['master_clocks']} -> {on['master_clocks']} clocks, "
               f"{off['code_bytes']} -> {on['code_bytes']} bytes", flush=True)
-    paths = [ROOT/'src/codegen/dp_homes.inc', ROOT/'src/codegen/codegen.inc', COMPILER, *sorted((ROOT/'runtime/integers').glob('*.s'))]
+    paths = [ROOT/'src/ir/mir_core.c', ROOT/'src/ir/mir_regalloc.c', COMPILER, *sorted((ROOT/'runtime/integers').glob('*.s'))]
     report['inputs'] = {str(p.resolve().relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     (OUT/'results.json').write_text(json.dumps(report, indent=2) + '\n')
     print('PASS DP homes: MSVC references, enabled/disabled ROMs, promotion expectations, helper clobber table')

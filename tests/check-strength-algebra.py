@@ -95,6 +95,12 @@ __noinline unsigned short combine_dec2(unsigned short x) {
 __noinline unsigned long widen_nonneg_diff(struct Item *p) {
     return (unsigned long)(p - items);
 }
+__noinline long widen_interior_diff(unsigned char *p) {
+    return (long)(p - (oam + 7));
+}
+__noinline long integer_address_delta(unsigned short bits) {
+    return (short)(bits - (unsigned short)oam);
+}
 __noinline unsigned long add_with_carry32(unsigned long a, unsigned long b) {
     return a + b;
 }
@@ -121,6 +127,8 @@ int main(void) {
     if (combine_cancel(42U) != 42U || combine_cancel_nz(0U) != 0 || combine_cancel_nz(9U) != 1) return 17;
     if (combine_dec2(10U) != 8U || combine_dec2(0U) != 0xFFFEU) return 18;
     if (widen_nonneg_diff(&items[25]) != 25UL) return 19;
+    if (widen_nonneg_diff(items + 32) != 32UL || widen_interior_diff(oam) != -7L) return 22;
+    if (integer_address_delta((unsigned short)((unsigned short)oam - 1U)) != -1L) return 23;
     if (add_with_carry32(0x0001FFFFUL, 1UL) != 0x00020000UL) return 20;
     for (i = 0; i < 4U; ++i) {
         vbyte = (unsigned char)i;
@@ -143,7 +151,7 @@ def main():
     host_exe = OUT / 'host.exe'
     support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/W4', '/O2',
                  '/Fo' + str(OUT / 'host.obj'), '/Fe' + str(host_exe), host_c])
-    assert subprocess.run([str(host_exe)], timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
+    assert subprocess.run([str(host_exe)], timeout=60, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
 
     cfile, rom, labels = support.compile_case('strength_algebra', source, extra_objects=[ROOT / 'build/integers.o'])
     asm = cfile.with_suffix('.s').read_text()
@@ -204,7 +212,8 @@ def main():
 
     cd2 = section(asm, 'combine_dec2')
     assert 'adc #' not in cd2, cd2
-    assert 'sbc #$0002' in cd2 or '    dec a\n    dec a\n' in cd2, cd2
+    decrements = ('sbc #$0002', '    dec a\n    dec a\n', '    dex\n    dex\n    txa\n')
+    assert any(code in cd2 for code in decrements), cd2
 
     wnd = section(asm, 'widen_nonneg_diff')
     assert 'cmp #$8000' not in wnd and 'ldx #$0000' in wnd, wnd

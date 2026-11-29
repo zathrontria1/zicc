@@ -69,14 +69,26 @@ unsigned long different(const struct Item *p,int i,int j){return (unsigned long)
 unsigned long other(const struct Item *p,const struct Item *q,int i){return (unsigned long)p[i].a*q[i].c;}
 short fixed(void){struct Item a[1];a[0].a=3;a[0].b=4;return a[0].a+a[0].b;}
 int main(void){struct Item a[2];a[0].a=2;a[0].c=3UL;a[1].c=5UL;
- if(shared(a,0)!=6UL||different(a,0,1)!=10UL||other(a,a,0)!=6UL||fixed()!=7)return 1;return 0;}
+ if(shared(a,0)!=6UL||different(a,0,1)!=10UL||other(a,a,0)!=6UL||fixed()!=7)return 1;
+ if(other(a,a+1,0)!=10UL)return 2;
+ return 0;}
 '''
+
+
+def check_shared_address(part, shifts, required_offsets):
+    loads = re.findall(r'^    (?:lda|adc) a:\$([0-9A-F]{4}),x$', part, re.MULTILINE)
+
+    assert part.count('    asl a\n') == shifts, part
+    assert required_offsets <= {int(offset, 16) for offset in loads}, part
+    assert 'jsr .loword(__mul16)' not in part, part
+
+
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--baseline',type=Path);args=parser.parse_args()
  OUT.mkdir(parents=True, exist_ok=True);support.OUT=OUT;original=support.run;report={}
  extra=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o']
  for name,source in CASES.items():
-  cfile,rom,labels=support.compile_case(name,source,extra_objects=extra)
+  cfile,rom,labels=support.compile_case(name,source,extra_objects=extra,flags=['--no-inline'])
   exe=OUT/(name+'-host.exe');support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(OUT/(name+'-host.obj')),'/Fe'+str(exe),cfile]);assert subprocess.run([str(exe)]).returncode==0,name
   report[name]=support.emulate(rom,labels,0)
   if args.baseline:
@@ -84,29 +96,27 @@ def main():
     if Path(cmd[0]).name=='zicc.exe':cmd=[args.baseline,*cmd[1:]]
     return original(cmd,*a,**kw)
    try:
-    support.run=baseline;_,br,bl=support.compile_case(name+'-baseline',source,extra_objects=extra);support.emulate(br,bl,0)
+    support.run=baseline;_,br,bl=support.compile_case(name+'-baseline',source,extra_objects=extra,flags=['--no-inline']);support.emulate(br,bl,0)
    finally:support.run=original
   print('PASS shared element '+name,flush=True)
  def body(text,name):return text.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
  assembly=(OUT/'shapes.s').read_text();shared=body(assembly,'shared')
- assert shared.count('; shared element address')==1 and shared.count('    asl a\n')==3,shared
+ check_shared_address(shared, 3, {0, 4, 6})
  assert 'lda a:$0002,x' not in shared # a is at offset zero here
  assert 'lda a:$0000,x' in shared and 'lda a:$0004,x' in shared and 'lda a:$0006,x' in shared
  for name in ('different','other','fixed'):assert '; shared element address' not in body(assembly,name)
  effects=(OUT/'effects.s').read_text()
  for name in ('call_both','indexed_calls','increment','mutate','indirect','float_sum'):assert '; shared element address' not in body(effects,name)
  strides=(OUT/'strides.s').read_text()
- for name in ('product','signed_product','unsigned_product','nested'):
-  assert body(strides,name).count('; shared element address')==1
- for name in ('signed_product','unsigned_product','nested'):
-  # Shared addresses still evaluate the displacement once; strides 6 and 12
-  # now use the common inline word-scale selector rather than a helper call
-  selected=body(strides,name)
-  assert 'jsr .loword(__mul16)' not in selected
-  assert selected.count('    asl a\n')==(3 if name=='nested' else 2)
+ check_shared_address(body(strides, 'product'), 3, {0, 4, 6})
+ check_shared_address(body(strides, 'signed_product'), 2, {0, 4})
+ check_shared_address(body(strides, 'unsigned_product'), 2, {2})
+ check_shared_address(body(strides, 'nested'), 3, {2, 6})
  assert '__mul16wide' in body(strides,'signed_product') and '__mul16wide' in body(strides,'unsigned_product')
  forms=(OUT/'forms.s').read_text()
- for name in ('forms','affine','truncate'):assert body(forms,name).count('; shared element address')==1
+ for name in ('forms', 'affine'):
+  check_shared_address(body(forms, name), 3, {0, 4, 6})
+ check_shared_address(body(forms, 'truncate'), 3, {2, 4})
  (OUT/'results.json').write_text(json.dumps(dict(cases=report,compiler_sha256=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest(),baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest() if args.baseline else None),indent=2)+'\n')
  print('PASS: five MSVC/Mesen cases, optional paired baseline; strides, casts, arithmetic, nesting, calls/updates and shared-address/fallback shapes')
 if __name__=='__main__':main()

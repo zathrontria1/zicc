@@ -40,10 +40,9 @@ def emulate(name, rom, labels, text, returns, flushes, return_value=None, error=
     vram_font = b''.join(font[i:i + 16] + bytes(padding)
                          for padding in (48, 16) for i in range(0, len(font), 16))
     palette = (ROOT / 'assets/console/palette.bgr555').read_bytes()
-    loop = next((address for label, address in labels.items() if label.startswith('cg_prompt_')), labels.get('main'))
-    end = labels['main_exit'] if return_value is not None else loop
     nmi_entry = int.from_bytes(rom.read_bytes()[0xffea:0xffec] if len(rom.read_bytes()) >= 65536 and rom.read_bytes()[0xffd5] == 0x31 else rom.read_bytes()[0x7fea:0x7fec], 'little')
-    assert end is not None
+    # The sample waits forever after its final flush
+    on_flush = f'if flush_returns=={flushes} then verify_completion() end' if return_value is None else ''
     lua = f'''
 local bad,ready,entered=false,false,false
 local output=''
@@ -61,6 +60,7 @@ emu.addMemoryCallback(function(a,v) vaddr=(vaddr&0x00ff)|(v<<8) end,emu.callback
 local in_flush=false
 local pending={{}}
 local registered={{}}
+local verify_completion
 local expected={lua_array(expected)}
 local printf_expected={lua_array([value & 0xffff for value in returns])}
 local function check(ok,message)
@@ -105,6 +105,7 @@ local function call_entry(is_flush)
     flush_returns=flush_returns+1
     check(r['cpu.a']=={0xffff if error == 2 else 0},'fflush return')
     in_flush=false
+    {on_flush}
    else
     printf_returns=printf_returns+1
     check(r['cpu.a']==printf_expected[printf_returns],'printf count/error return')
@@ -141,7 +142,7 @@ end,emu.callbackType.write,0x00420b)
 emu.addMemoryCallback(function()
  check((byte(0x4212,emu.memType.snesMemory)&0x80)~=0,'presentation exceeded VBlank')
 end,emu.callbackType.exec,{labels['console_present_done']},{labels['console_present_done']})
-emu.addMemoryCallback(function()
+verify_completion=function()
  if ready then return end
  ready=true
  local s=emu.getState()
@@ -161,8 +162,16 @@ emu.addMemoryCallback(function()
 '''
     if return_value is not None:
         lua += f"check(s['cpu.a']=={return_value & 0xffff},'main result')\n"
+    lua += 'end\n'
+    main_exit = labels['main_exit']
+    if return_value is not None:
+        lua += f'emu.addMemoryCallback(verify_completion,emu.callbackType.exec,{main_exit},{main_exit})\n'
+    else:
+        lua += f'''emu.addMemoryCallback(function()
+ check(false,'prompt returned from main')
+end,emu.callbackType.exec,{main_exit},{main_exit})
+'''
     lua += f'''
-end,emu.callbackType.exec,{end},{end})
 emu.addEventCallback(function()
  if ready then
   frames=frames+1
@@ -176,7 +185,7 @@ emu.addEventCallback(function()
     script = OUT / f'{name}.lua'
     script.write_text(lua)
     result = support.run([support.mesen_executable(OUT), '--testRunner', '--doNotSaveSettings', '--snes.disableFrameSkipping=true',
-                          '--timeout=8', rom, script], cwd=OUT)
+                          '--timeout=60', rom, script], cwd=OUT, timeout=70)
     assert 'PASS' in result.stdout and 'FAIL' not in result.stdout, result.stdout
     for line in result.stdout.splitlines():
         if line.startswith('PNG '): (OUT / f'{name}.png').write_bytes(bytes.fromhex(line[4:]))
@@ -203,7 +212,7 @@ def native(name, source):
     cfile.write_text(source)
     support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/W4', '/O2',
                  '/Fo' + str(OUT / f'{name}-host.obj'), '/Fe' + str(exe), cfile])
-    return subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    return subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
 
 
 def main():
@@ -215,13 +224,6 @@ def main():
     labels.update({name.removeprefix('_'): int(address, 16)
                    for address, name in re.findall(r'^al (\w+) \.(\S+)$',
                        (ROOT/'build/prompt.labels').read_text(), re.M)})
-    dbg = (ROOT / 'build/prompt.dbg').read_text()
-    first_loop = re.search(r'name="cg_prompt_1"[^\n]*val=0x([0-9a-fA-F]+)',dbg)
-    assert first_loop
-    labels['cg_prompt_loop'] = int(first_loop[1],16)
-    raw = (ROOT / 'build/prompt.labels').read_text()
-    labels.update({name.removeprefix('_'): int(address,16) for address,name in
-                   re.findall(r'^al ([0-9a-fA-F]+) \.(_main_while_\w+)$',raw,re.M)})
     report['prompt'] = emulate('prompt',ROOT / 'build/prompt.sfc',labels,'> ',[2],1,screenshot=True)
     cases = [
         ('escapes', '#include <stdio.h>\n#include <stdio.h>\nint main(void){printf("A%%B\\n" "C\\rD");return fflush(stdout);}', 'A%B\nC\rD', [7], 1, 0, 0),

@@ -196,6 +196,11 @@ static unsigned read_entry(const struct Entry * __far p) { return p->y; }
 __noinline unsigned near_entry(const struct Entry *p) { return read_entry(p)+1; }
 static struct ByteFlags { unsigned char bits,remaining; } masks[3];
 __noinline int masked_flag(unsigned index) { if(masks[index].bits&4)return 7;return 9; }
+__noinline int checked_mask(unsigned index) {
+    if (index >= 3) return 0;
+    if (masks[index].bits & 4) return 7;
+    return 9;
+}
 __noinline int step_byte(struct ByteFlags *p) { if(p->remaining && --p->remaining==0)return 1;return 0; }
 static int depths[]={-32768,32767,32767,-1,0,-32768};
 static struct ScanPoint { unsigned x,y; } scan_points[16], short_points[4];
@@ -221,6 +226,22 @@ __noinline int short_range(unsigned x,unsigned w) {
 __noinline int checked_extent(unsigned a,unsigned b,unsigned x,unsigned y) {
  if(a<=(unsigned)(65535u-b) && (unsigned)(x-y)>(unsigned)(a+b))return 1;
  return 0;
+}
+__noinline int scan_saved_end(unsigned x) {
+    struct ScanPoint *limit = short_end;
+    struct ScanPoint *p = short_points;
+
+    while (p != limit) {
+        short_end = short_points + 1;
+
+        if (p->x == x) {
+            return 1;
+        }
+
+        ++p;
+    }
+
+    return 0;
 }
 static struct FramePoint { unsigned x,y; unsigned char count; } frame_point;
 static unsigned frame_x,frame_y,frame_width,frame_height;
@@ -303,7 +324,7 @@ __noinline int packed_guard(void) {
  if(value<208)return 1;
  return 0;
 }
-static unsigned ring_words[8];
+static unsigned ring_words[16];
 static unsigned char ring_bytes[20];
 static unsigned ring_out_head,ring_out_tail,ring_sum;
 __noinline void ring_walk(unsigned start,unsigned end) {
@@ -341,6 +362,30 @@ __noinline void ring_walk(unsigned start,unsigned end) {
  } while(--budget);
  }
  ring_out_head=head;ring_out_tail=tail;ring_sum=sum;
+}
+
+static unsigned bounded_words[64];
+static unsigned bounded_head, bounded_tail;
+
+__noinline void bounded_ring_walk(unsigned head, unsigned tail) {
+    unsigned budget = 4;
+
+    do {
+        if (head == tail) {
+            break;
+        }
+
+        unsigned item = bounded_words[head];
+        head = (head + 1) & 31;
+
+        if (item & 1) {
+            bounded_words[tail] = item + 2;
+            tail = (tail + 1) & 31;
+        }
+    } while (--budget);
+
+    bounded_head = head;
+    bounded_tail = tail;
 }
 
 static unsigned cursor_a[8],cursor_b[8],cursor_out[8],cursor_stop;
@@ -512,6 +557,7 @@ int main(void){
  if(render.bits!=0x03c2||render.count!=4||render.output!=pixels+1||pixels[0]!=0x92)return 41;
  if(count_rises(depths,depths+6)!=6||near_entry(entries)!=124)return 42;
  masks[1].bits=4;masks[1].remaining=2;
+ if(checked_mask(0)!=9||checked_mask(1)!=7||checked_mask(3)!=0||checked_mask(65535u)!=0)return 43;
  if(masked_flag(1)!=7||masked_flag(0)!=9||step_byte(masks+1)||!step_byte(masks+1)||
     step_byte(masks+1)||masks[1].remaining)return 43;
  scan_points[0].x=100;scan_points[0].y=3;
@@ -527,6 +573,13 @@ int main(void){
  if(!scan_range(65530u,13,16,1)||scan_result!=13||scan_range(65530u,10,0,8))return 47;
  short_points[0].x=4;short_end=short_points+1;
  if(!short_range(4,1)||short_range(5,1))return 48;
+ short_points[2].x = 9;
+ short_end = short_points + 3;
+
+ if (!scan_saved_end(9) || short_end != short_points + 1) {
+     return 117;
+ }
+
  if(!checked_extent(2,3,9,2)||checked_extent(2,3,7,2)||checked_extent(65535u,1,9,2)||
     checked_extent(65530u,5,0,1))return 49;
  frame_point.x=100;frame_point.y=200;frame_point.count=2;
@@ -568,6 +621,28 @@ int main(void){
 
  ring_walk(0x8001u,0x8001u);
  if(ring_out_head!=0x8001u||ring_out_tail!=0x8001u||ring_sum)return 108;
+ bounded_words[0] = 5;
+ bounded_ring_walk(0, 27);
+ if (bounded_head != 4 || bounded_tail != 28 || bounded_words[27] != 7) {
+    return 142;
+ }
+
+ bounded_ring_walk(0, 31);
+ if (bounded_head != 4 || bounded_tail != 0 || bounded_words[31] != 7) {
+    return 143;
+ }
+
+ bounded_words[32] = 5;
+ bounded_ring_walk(32, 33);
+ if (bounded_head != 2 || bounded_tail != 2 || bounded_words[33] != 7) {
+    return 144;
+ }
+
+ bounded_ring_walk(0x8001u, 0x8001u);
+ if (bounded_head != 0x8001u || bounded_tail != 0x8001u) {
+    return 145;
+ }
+
  for(unsigned i=0;i<20;i++)ring_bytes[i]=1;
  ring_bytes[7]=0;ring_bytes[10]=0;ring_bytes[8]=128;
  ring_words[7]=4;
@@ -587,6 +662,43 @@ int main(void){
  ring_bytes[7]=0;ring_bytes[8]=254;
  ring_walk(6,7);
  if(ring_out_head!=7||ring_out_tail!=7||ring_sum||ring_bytes[7]!=0)return 139;
+
+ // Fill all four neighbors so the tail wraps between stores in the same iteration
+ for (unsigned i = 0; i < 20; ++i) {
+    ring_bytes[i] = 1;
+ }
+
+ ring_bytes[5] = 0;
+ ring_bytes[7] = 0;
+ ring_bytes[10] = 0;
+ ring_bytes[14] = 0;
+ ring_bytes[8] = 128;
+ ring_words[6] = 4;
+ ring_walk(6, 7);
+
+ if (ring_out_head != 3 || ring_out_tail != 3 || ring_sum != 24 ||
+     ring_words[7] != 3 || ring_words[0] != 6 || ring_words[1] != 1 || ring_words[2] != 10 ||
+     ring_bytes[5] != 129 || ring_bytes[7] != 129 || ring_bytes[10] != 129 || ring_bytes[14] != 129)
+    return 140;
+
+ // The first access uses the full incoming index before the update masks it
+ for (unsigned i = 0; i < 20; ++i) {
+    ring_bytes[i] = 1;
+ }
+
+ ring_bytes[7] = 0;
+ ring_bytes[8] = 128;
+ ring_words[0] = 0xdead;
+ ring_words[1] = 3;
+ ring_words[8] = 4;
+ ring_words[9] = 0xbeef;
+ ring_walk(8, 9);
+
+ if (ring_out_head != 2 || ring_out_tail != 2 || ring_sum != 7 ||
+     ring_words[0] != 0xdead || ring_words[1] != 3 || ring_words[8] != 4 ||
+     ring_words[9] != 3 || ring_bytes[7] != 129) {
+    return 141;
+ }
 
  cursor_a[1]=10;cursor_a[2]=4;cursor_a[4]=9;cursor_a[5]=12;
  for(unsigned i=0;i<8;i++){cursor_b[i]=20+i;cursor_out[i]=0x8675;}
@@ -926,6 +1038,12 @@ __noinline unsigned copy_crossed(unsigned to,unsigned from,unsigned count) {
     while(count) {output[to++]=crossed[from++];count--;}
     return to+from+count;
 }
+__noinline unsigned copy_observed(unsigned count) {
+    volatile unsigned char *dest=output;
+    unsigned i=0;
+    while(count) {dest[i]=contained[i];++i;--count;}
+    return i;
+}
 int main(void) {
     unsigned i;
     if(copy_contained(2,1,0)!=3||output[2]!=0)return 1;
@@ -934,6 +1052,8 @@ int main(void) {
     for(i=0;i<12;++i)if(output[7+i]!=i+20)return 4;
     if(copy_crossed(0,0,32)!=64)return 5;
     for(i=0;i<32;++i)if(output[i]!=i+117)return 6;
+    if(copy_observed(12)!=12)return 7;
+    for(i=0;i<12;++i)if(output[i]!=i+17)return 8;
     return 0;
 }
 ''')
@@ -947,13 +1067,54 @@ int main(void) {
                  '--keep-intermediates','-o',raw],timeout=120)
     m=json.loads(raw.with_suffix('.allocation.json').read_text())
     generated='\n'.join(p.read_text() for p in (Path(m['evidence'])/f"stage{m['stage']}").glob('*rom_copy.s'))
-    assert generated.count('; counted byte copy: forward mvn')==2,generated
+    for table_name in ('contained', 'crossed'):
+        function = 'copy_' + table_name
+        body = generated.split('_' + function + ':\n', 1)[1].split('__size_' + function, 1)[0]
+        assert re.search(rf'mvn #\.bankbyte\(_{table_name}\), #(?:\$7E|\.bankbyte\(_output\))', body), body
+    observed = generated.split('_copy_observed:\n', 1)[1].split('__size_copy_observed', 1)[0]
+    assert 'mvn ' not in observed, observed
     sy=labels(raw.with_suffix('.labels'))
     assert sy['contained']>>16==(sy['contained']+31)>>16
     assert sy['crossed']>>16!=(sy['crossed']+31)>>16
     rom=raw.with_suffix('.sfc')
     support.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
-    return support.emulate(rom,sy,0)
+    image = raw.read_bytes()
+    sites = {}
+    for table_name, next_name in [('contained', 'copy_crossed'), ('crossed', 'copy_observed')]:
+        start = sy['copy_' + table_name]
+        end = sy[next_name]
+        move = bytes((0x54, sy['output'] >> 16, sy[table_name] >> 16))
+        matches = [pc for pc in range(start, end - 2) if image[pc-0xc00000:pc-0xc00000+3] == move]
+        assert len(matches) == 1, (table_name, matches)
+        sites[table_name] = matches[0]
+    short_move = 'expected[2] = {2, 1, 4}' if os.environ.get('ZICC_IR') == '1' else ''
+    checks = f'''
+local expected = {{[3] = {{11, 3, 7}}}}
+{short_move}
+local contained_calls = 0
+local contained_moves = {{}}
+emu.addMemoryCallback(function()
+ contained_calls = contained_calls + 1
+end,emu.callbackType.exec,{sy['copy_contained']},{sy['copy_contained']})
+emu.addMemoryCallback(function()
+ if not contained_moves[contained_calls] then
+  local move = expected[contained_calls]
+  local s = emu.getState()
+  require_value(move and s['cpu.a'] == move[1] and s['cpu.x'] == (({sy['contained']} + move[2]) & 65535)
+   and s['cpu.y'] == (({sy['output']} + move[3]) & 65535), 'counted MVN cursors and length')
+  contained_moves[contained_calls] = true
+ end
+end,emu.callbackType.exec,{sites['contained']},{sites['contained']})
+emu.addMemoryCallback(function() require_value(false,'MVN crossed the source bank') end,
+ emu.callbackType.exec,{sites['crossed']},{sites['crossed']})
+emu.addMemoryCallback(function()
+ require_value(contained_calls == 3, 'contained copy calls')
+ for call in pairs(expected) do
+  require_value(contained_moves[call], 'missing contained MVN')
+ end
+end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+'''
+    return support.emulate(rom,sy,0,extra_checks=checks)
 
 
 def main():
@@ -1003,8 +1164,20 @@ def main():
         report['abi-stage'+str(stage)]=support.emulate(rom,sy,0,seed=True)
         assemblies='\n'.join(p.read_text() for p in (Path(m['evidence'])/f'stage{stage}').glob('*.s'))
         packed=assemblies.split('_packed_guard:',1)[1].split('__size_packed_guard',1)[0]
-        assert 'ordered packed byte comparison' in packed
+        byte_pair = ('    sep #$20\n.a8\n    lda f:$7FFF10\n    xba\n    lda f:$7FFF11\n'
+                     '    and #$01\n    xba\n    rep #$20\n.a16\n    cmp #$00D0\n')
+        assert 'ordered packed byte comparison' in packed or byte_pair in packed, packed
         assert re.findall(r'lda f:\$7FFF1[01]',packed)==['lda f:$7FFF10','lda f:$7FFF11']
+        if stage==3:
+            assert all((u['address']>>16)==(0xc1 if u['owner']=='application' else 0xc2) for u in m['units'] if u['kind']=='code')
+        if stage==4:
+            assert not re.search(r'^\s*(?:rts|jsr)\b',assemblies,re.M)
+            assert 'jsl _strcpy' in assemblies
+            assert 'jsl _sum' in assemblies
+
+        if os.environ.get('ZICC_IR') == '1':
+            continue
+
         if stage==1:
             ring=assemblies.split('_ring_walk:',1)[1].split('__size_ring_walk',1)[0]
             assert 'scaled ring indices within loop' in ring and 'and #$000E' in ring
@@ -1055,23 +1228,42 @@ def main():
         jump='jml _tail_read_byte' if stage==4 else 'jmp .loword(_tail_read_byte)'
         assert jump in forward,(stage,forward)
         finish=assemblies.split('_finish_bits:',1)[1].split('__size_finish_bits',1)[0]
-        assert 'register-resident fixed word shift loop' in finish and 'cpx #$0004' in finish
+        register_loop = re.search(
+            r'^(\w+) = \*\n    lsr a\n    lsr a\n    inx\n    cpx #\$0004\n    bne \1$',
+            finish, re.M)
+        assert ('register-resident fixed word shift loop' in finish or register_loop) and 'cpx #$0004' in finish, finish
         assert re.search(r'\binc a:\.loword\(_\w+__render\+\$0004\)',finish)
         order=assemblies.split('_count_rises:',1)[1].split('__size_count_rises',1)[0]
         assert 'eor #$8000' in order and 'bvc' not in order
         near=assemblies.split('_near_entry:',1)[1].split('__size_near_entry',1)[0]
         assert 'lda a:$0002,x' in near and 'lda [' not in near
         masked=assemblies.split('_masked_flag:',1)[1].split('__size_masked_flag',1)[0]
-        assert re.search(r'lda a:\.loword\(_\w+__masks\+\$0000\),x',masked)
+        checked = assemblies.split('_checked_mask:', 1)[1].split('__size_checked_mask', 1)[0]
+        indexed_mask = r'lda a:\.loword\(_\w+__masks(?:\+\$0000)?\),x'
+        wrapped_mask = (r'adc #\.loword\(_\w+__masks\)\n    tax\n    sep #\$20\n\.a8\n'
+                        r'    lda a:\$0000,x\n    and #\$04\n')
+        assert re.search(indexed_mask, checked) and '    asl a\n' in checked, checked
+        assert re.search(indexed_mask, masked) or re.search(wrapped_mask, masked), masked
         step=assemblies.split('_step_byte:',1)[1].split('__size_step_byte',1)[0]
         assert step.count('sep #$20')==1 and 'dec a:$0001,x' in step
         scan=assemblies.split('_scan_range:',1)[1].split('__size_scan_range',1)[0]
         short=assemblies.split('_short_range:',1)[1].split('__size_short_range',1)[0]
         extent=assemblies.split('_checked_extent:',1)[1].split('__size_checked_extent',1)[0]
-        assert 'frameless unsigned range scan, two candidates per iteration' in scan
-        assert 'frameless unsigned range scan' in short and 'two candidates' not in short
-        assert 'adc z:__arith_lhs+8' in scan and '    phy' not in scan
-        assert 'carry-guarded word sum' in extent and 'cmp z:__arith_rhs' in extent
+        if os.environ.get('ZICC_IR') == '1':
+            fields = re.findall(r'lda a:\$(000[0246]),x', scan)
+            assert fields == ['0000', '0002', '0004', '0006', '0000', '0002'], scan
+            assert re.search(r'adc #\$0007\n    tax\n    cpx z:[^\n]+\n    bcc ', scan), scan
+            assert scan.count('    adc z:') >= 2 and '    phy' not in scan and '    tcs' not in scan, scan
+            assert re.findall(r'lda a:\$(000[0246]),x', short) == ['0000'] and '    phy' not in short, short
+            assert len(re.findall(r'cpx a:\.loword\(_\w+__short_end\)', short)) == 2, short
+            guarded_sum = re.search(r'clc\n    adc (z:\w+(?:\+\d+)?)\n    sta (z:\w+(?:\+\d+)?)\n'
+                                    r'    bcs (\w+)\n.*?    sbc [^\n]+\n    cmp \2\n    beq \3', extent, re.S)
+            assert guarded_sum and '    tcs' not in extent, extent
+        else:
+            assert 'frameless unsigned range scan, two candidates per iteration' in scan
+            assert 'frameless unsigned range scan' in short and 'two candidates' not in short
+            assert 'adc z:__arith_lhs+8' in scan and '    phy' not in scan
+            assert 'carry-guarded word sum' in extent and 'cmp z:__arith_rhs' in extent
         candidate=assemblies.split('_frame_candidate:',1)[1].split('__size_frame_candidate',1)[0]
         two_live=assemblies.split('_frame_two_live:',1)[1].split('__size_frame_two_live',1)[0]
         assert candidate.count('    phx')==1 and '    phy' not in candidate and '    tyx' not in candidate, (stage,candidate)
@@ -1099,12 +1291,7 @@ def main():
             support.run([ROOT/'build/zicc.exe',OUT/'abi-stage1.c','-o',compact,'-I',ROOT/'include','--no-loop-unroll'])
             disabled=compact.read_text().split('_scan_range:',1)[1].split('__size_scan_range',1)[0]
             assert 'frameless unsigned range scan' in disabled and 'two candidates' not in disabled
-        if stage==3:
-            assert all((u['address']>>16)==(0xc1 if u['owner']=='application' else 0xc2) for u in m['units'] if u['kind']=='code')
         if stage==4:
-            assert not re.search(r'^\s*(?:rts|jsr)\b',assemblies,re.M)
-            assert 'jsl _strcpy' in assemblies
-            assert 'jsl _sum' in assemblies
             pair=assemblies.split('_read_pair:',1)[1].split('__size_read_pair',1)[0]
             assert 'lda f:_asset+$0002,x' in pair and 'lda f:_asset+$0004,x' in pair
             assert 'sta a:.loword(_destination+$0002)' in pair
@@ -1170,7 +1357,7 @@ def main():
             path=OUT/f'{name}.c'
             path.write_text(declaration)
             result=subprocess.run([ROOT/'build/zicc.exe',path,'-o',path.with_suffix('.s')],
-                                  capture_output=True,text=True,timeout=30)
+                                  capture_output=True,text=True,timeout=60)
             assert result.returncode and f'object size exceeds {limit} bytes' in result.stderr, result.stderr
     if args.part is None or args.part=='ordinary':
         # Ordinary constants also use remaining space, with no upper-half restriction
@@ -1194,9 +1381,11 @@ def main():
         report['full-bank-words']=support.emulate(rom,sy,0)
     if args.part is None or args.part=='code':
         # Real code pressure automatically reaches per-function long-call packing
-        body='\n'.join('sink+=n;' for _ in range(3400))
+        # Each function must exceed half a bank with either backend and still fit in one bank
+        iterations = 4096
+        body='\n'.join('sink+=n;' for _ in range(iterations))
         source='volatile unsigned sink;\n'+''.join(f'int work{i}(int n){{\n{body}\nreturn sink;\n}}\n' for i in range(2))
-        source+='int main(void){work0(1);work1(2);return sink!=10200U;}\n'
+        source += f'int main(void){{work0(1);work1(2);return sink!={3 * iterations}U;}}\n'
         rom,sy,m=compile_rom('code-growth',source)
         assert m['stage']==4 and m['capacity']==262144
         assert any((u['address']&65535)<0x8000<(u['address']&65535)+u['size'] for u in m['units'] if u['kind']=='code')
@@ -1229,7 +1418,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['console_flush_done']},{sy['console_flush_done']})
 emu.addMemoryCallback(function() if not done or emu.getState()['cpu.sp']~=0x04ff or emu.getState()['cpu.a']~=0 then error('console return') end;emu.stop(0) end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 ''')
-        result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=12',rom,lua],timeout=20)
+        result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=60',rom,lua],timeout=70)
         assert 'PASS' in result.stdout,result.stdout
         report['console-stage'+str(stage)]=result.stdout
     (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')

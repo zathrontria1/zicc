@@ -97,7 +97,7 @@ Each byte cell below is **all code / non-asset ROM bytes**. Code includes applic
 
 ## Independent expression validation
 
-`tests/word-plan-driver.c` enumerates all 65,536 multiplier bit patterns with both operand-saving costs (131,072 candidate combinations). The selected 484 recipes pass 4,840 evaluations over boundary inputs, including the coefficient-one check for their linear map modulo 2^16. This checks recipes independently of the selection algorithm.
+`tests/word-plan-driver.c` exercises the planner used by MIR. It enumerates all 65,536 multiplier bit patterns with both operand-saving costs and byte shuffles enabled and disabled, for 262,144 candidates. It checks 3,133 selected recipes against 31,330 boundary inputs and verifies whether each recipe needs the original operand.
 
 `tests/check-word-expressions.py` evaluates sixty differently named functions against Python results over 2,060 edge/deterministic-random eight-word vectors: 123,600 function results. It covers both constant operand orders, signed/unsigned modular products, repeated and late X/A inputs, eight parameters, signed and unsigned shifts with casts, subtraction grouping, bitwise trees, fixed structure fields, and deliberate scratch-exhaustion fallback. Separate effect checks require calls and member-address expressions to be evaluated once, including multiplication by zero, and check a destination selected before an RHS changes its root index. Wide multiplication retains its 32-bit helper.
 

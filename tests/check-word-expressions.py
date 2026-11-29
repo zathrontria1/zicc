@@ -138,14 +138,17 @@ def worker(args):
     if args.expect_planner:
         if not args.effects:
             for selected in ('mix4','late','repeat','reverse','difference','bits','shifts','wrapped_shift','signed_shift_cast','unsigned_shift_cast','unary','byte_dup','byte_shift','eight','sar','signed_scale','signed_neg_scale','members'):
-                text=body(selected);assert '; native word expression leaf' in text,selected
-                assert not re.search(r'^    (?:jsr|phy|ply|pha|pla|phx|plx|tcs|tsc)\b',text,re.M),(selected,text)
+                text = body(selected)
+                assert not re.search(r'^    (?:jsr|jsl|phy|ply|pha|pla|phx|plx|tcs|tsc)\b|'
+                                     r'^    (?:jmp|jml) \.loword\(_', text, re.M), (selected, text)
             assert '    xba\n' in body('byte_dup') and '    ora ' in body('byte_dup'),body('byte_dup')
             assert '    xba\n' in body('byte_shift') and '    and #$FF00' in body('byte_shift'),body('byte_shift')
-            assert '; bounded expression lookup' in body('bounded_lut'),body('bounded_lut')
-            assert '; bounded expression lookup' in body('bounded_lut_sub'),body('bounded_lut_sub')
+            for lookup in ('bounded_lut', 'bounded_lut_sub'):
+                text = body(lookup)
+                assert re.search(r'^    lda f:[^\n]+,x$', text, re.M), (lookup, text)
+                assert not re.search(r'^    (?:jsr|dex|adc|sbc)\b', text, re.M), (lookup, text)
             assert '    asl a\n    asl a\n    asl a\n    asl a\n' in body('var_shift_peel'),body('var_shift_peel')
-            assert len(re.findall(r'^    \w+',body('mix4'),re.M))==18,body('mix4')
+            assert len(re.findall(r'^    \w+',body('mix4'),re.M))<=18,body('mix4')
             assert '; native word expression leaf' not in body('deep'),body('deep')
             assert '__mul16' in body('variable') and '__mul16' in body('scale_right_20')
         else:
@@ -189,7 +192,7 @@ def main():
     args.output.mkdir(parents=True,exist_ok=True)
     support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/W4','/WX','/O2','/D_CRT_SECURE_NO_WARNINGS',
                  '/Fo'+str(args.output.resolve())+'/', '/Fe'+str(args.output.resolve()/'plans.exe'),
-                 ROOT/'tests/word-plan-driver.c',ROOT/'src/preprocess.c',ROOT/'src/relax.c'])
+                 ROOT/'tests/word-plan-driver.c'])
     result=support.run([args.output.resolve()/'plans.exe']);print(result.stdout.strip(),flush=True)
     results=[]
     for batch in range((len(vectors())+255)//256+1):

@@ -319,6 +319,10 @@ int main(void) {
         if (narrow.bits != 0x4b800000UL + (mode == FE_UPWARD) ||
             fetestexcept(FE_ALL_EXCEPT) != FE_INEXACT) return 22;
         feclearexcept(FE_ALL_EXCEPT);
+        narrow.f = (float)33554431ULL;
+        if (narrow.bits != 0x4bffffffUL + (mode == FE_TONEAREST || mode == FE_UPWARD) ||
+            fetestexcept(FE_ALL_EXCEPT) != FE_INEXACT) return 29;
+        feclearexcept(FE_ALL_EXCEPT);
         feraiseexcept(FE_INVALID);
         if (((float)16777217ULL > 16777216.0f) != (mode == FE_UPWARD)) return 23;
         if ((-16777216.0f > (float)-16777217LL) != (mode == FE_DOWNWARD)) return 24;

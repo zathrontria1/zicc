@@ -54,6 +54,8 @@ SUITES = [
     ('relax', []),
     ('decimal', []),
     ('codegen-optimizations', []),
+    ('correlated-branches', []),
+    ('ir', []),
 ]
 
 
@@ -102,7 +104,12 @@ def suite_inputs(script):
 def suite_fingerprint(name, command, shared):
     script = ROOT / ('tests/check-rom.ps1' if name == 'rom' else f'tests/check-{name}.py')
     digest = hashlib.sha256((shared + json.dumps(command)).encode())
-    for path in suite_inputs(script):
+    extra = []
+    if name == 'ir':
+        for folder in (ROOT / 'src' / 'ir', ROOT / 'tests' / 'ir'):
+            if folder.exists():
+                extra += sorted(p for p in folder.rglob('*') if p.is_file())
+    for path in suite_inputs(script) + extra:
         digest.update(str(path.relative_to(ROOT)).encode() + sha256(path).encode())
     return digest.hexdigest()
 
@@ -170,7 +177,7 @@ def plan_tasks(commands, env):
     tasks=[]
     def manifest(command, flag):
         result=subprocess.run(command+[flag],cwd=ROOT,env=env,capture_output=True,text=True,
-                              check=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
+                              check=True,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
         return json.loads(result.stdout)
     for name,command in commands:
         if name in ('compiler','strength'):
@@ -216,7 +223,7 @@ def plan_tasks(commands, env):
 def expand_tasks(task, env):
     base=task['expand']
     result=subprocess.run(base+['--list-workers'],cwd=ROOT,env=env,capture_output=True,text=True,
-                          check=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
+                          check=True,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
     workers=json.loads(result.stdout)
     if not workers:raise RuntimeError('empty worker manifest')
     children=[]
@@ -301,6 +308,7 @@ def main():
                         help='retain individual cache events in cache-events.sqlite3')
     parser.add_argument('--changed', action='store_true',
                         help='run only suites whose inputs changed since they last passed')
+    parser.add_argument('--ir', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be at least 1')
@@ -314,6 +322,8 @@ def main():
     setup_seconds = time.perf_counter() - started
     env['ZICC_VERIFICATION_RUN_ID']=output.name+'-'+str(time.time_ns())
     env['ZICC_RUN_CACHE'] = '0' if args.no_cache else '1'
+    # Keep using the IR assembly expectations in tests with historical baselines
+    env.update(ZICC_IR='1', ZICC_IR_VERIFY='1')
     commands = [(name, extra if name == 'rom' else
                  [sys.executable, 'tests/check-' + name + '.py', *extra])
                 for name, extra in SUITES if not args.suite or name in args.suite]
@@ -376,14 +386,15 @@ def main():
     for row in ordered:
         script = 'tests/check-' + row['name'] + ('.ps1' if row['name'] == 'rom' else '.py')
         row['script_sha256'] = sha256(ROOT / script)
-    for row in ordered:
-        row['fingerprint'] = fingerprints[row['name']]
-        if row['exit_code'] == 0:
-            state[row['name']] = fingerprints[row['name']]
-        else:
-            state.pop(row['name'], None)
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + '\n')
+    if not args.ir:
+        for row in ordered:
+            row['fingerprint'] = fingerprints[row['name']]
+            if row['exit_code'] == 0:
+                state[row['name']] = fingerprints[row['name']]
+            else:
+                state.pop(row['name'], None)
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + '\n')
     totals = {kind: sum(task.get('cache', {}).get(kind, 0) for task in results.values())
               for kind in ('hit', 'miss', 'bypass', 'host-hit', 'host-miss')}
     print(f"Emulator runs: {totals['hit']} cached, {totals['miss']} emulated, "

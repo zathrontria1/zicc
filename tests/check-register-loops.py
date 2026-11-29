@@ -31,9 +31,34 @@ if(cp(a,a+1)!=2||a[0]!=128||a[1]!=255||a[2]!=0||a[3]!=0||a[4]!=99)return 2;
 if(cp(a,empty)||a[0]!=0||a[1]!=255)return 3;return 0;}''',
     'counted': '''int cp(char *d,const char *s,unsigned int n){int done=9;
 for(;n!=0;--n){*d++=*s++;++done;}return done;}
+volatile unsigned char observed[4];
+unsigned short seen(unsigned short n, unsigned short value) {
+    while (n != 0) {
+        observed[0] = (unsigned char)value;
+        ++value;
+        --n;
+    }
+
+    return value;
+}
+unsigned short early(unsigned short n, unsigned short value) {
+    while (n != 0) {
+        if (observed[value & 3]) {
+            break;
+        }
+
+        ++value;
+        --n;
+    }
+
+    return value;
+}
 int main(void){char a[5];a[0]=99;a[1]=99;a[2]=99;a[3]=99;a[4]=99;
 if(cp(a,"xyz",0)!=9||a[0]!=99)return 1;
 if(cp(a,"xyz",3)!=12||a[0]!=120||a[1]!=121||a[2]!=122||a[3]!=99)return 2;
+if(seen(2,65535)!=1||observed[0]!=0)return 3;
+observed[3]=1;
+if(early(6,5)!=7||early(0,5)!=5)return 4;
 return 0;}''',
     'fill': '''int fill(unsigned char *p,int n){int total=20;
 while(n){*p++=255;--n;--total;}return n+total;}
@@ -96,6 +121,47 @@ return scan("abc")!=3;}''',
 }
 
 FALLBACKS = {
+    'word_countdown_to_one': '''#include <stdint.h>
+#ifdef __ZICC__
+#define NEVER __noinline
+#else
+#define NEVER
+#endif
+volatile uint16_t input, last;
+volatile uint32_t events;
+
+NEVER void private_count(uint16_t count)
+{
+    do {
+        ++events;
+    } while (--count != 1);
+}
+
+NEVER void observed_count(uint16_t count)
+{
+    do {
+        last = count;
+    } while (--count != 1);
+}
+
+int main(void)
+{
+    input = 2;
+    private_count(input);
+    if (events != 1) return 1;
+    input = 5;
+    private_count(input);
+    if (events != 5) return 2;
+    observed_count(input);
+    if (last != 2) return 3;
+    input = 0;
+    private_count(input);
+    if (events != 65540UL) return 4;
+    input = 1;
+    private_count(input);
+    if (events != 131076UL) return 5;
+    return 0;
+}''',
     'global_short_trips': '''#ifdef __ZICC__
 #define NEVER __noinline
 #else
@@ -199,6 +265,89 @@ int main(void){
 }
 
 
+def body(assembly, name):
+    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+
+
+def check_ir_loops(name, pair):
+    assembly = pair['on']['assembly']
+    kernels = {
+        'strings': ('copy_text', 'reverse_text', 'text_equal'),
+        'scan': ('scan',), 'boundaries': ('copy',), 'overlap': ('cp',), 'counted': ('cp',),
+        'fill': ('fill',), 'reverse': ('fill',), 'transform': ('run',), 'in_place': ('run',),
+        'for_steps': ('run',), 'live_homes': ('main',), 'nested_calls': ('run',),
+        'prefix_source': ('run',), 'argument_moves': ('first', 'stacked', 'mixed'),
+        'induction_results': ('triple', 'subtract', 'unchanged', 'wrapped'),
+        'anchor_y': ('run',), 'pointer_result': ('fill',), 'cast_result': ('run', 'scan'),
+    }
+
+    if name in CASES:
+        for kernel in kernels[name]:
+            part = body(assembly, kernel)
+            assert re.search(r'^    (?:lda|sta) a:\$0000,[xy]$', part, re.M), part
+
+    if name == 'strings':
+        part = body(assembly, 'copy_text').split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
+        reads = re.findall(r'^    lda a:\$0000,([xy])$', part, re.M)
+        writes = re.findall(r'^    sta a:\$0000,([xy])$', part, re.M)
+        assert len(reads) == len(writes) == 1 and reads != writes, part
+        assert '    inx\n' in part and '    iny\n' in part and '__arith_' not in part, part
+        assert pair['on']['master_clocks'] < pair['off']['master_clocks'], pair['on']['master_clocks']
+
+    if name in ('counted_pointer_guard', 'counted_indexed_guard'):
+        functions = ('compare', 'scan') if name == 'counted_pointer_guard' else ('signed_scan', 'offset_scan')
+
+        for function in functions:
+            part = body(assembly, function)
+            assert 'jsr .loword(_mismatch)' in part, part
+            assert re.search(r'^    lda a:\S+,[xy]$', part, re.M), part
+            assert re.search(r'^    in[xy]$', part, re.M), part
+
+        if name == 'counted_indexed_guard':
+            for function, literal in (('signed_scan', 'F9'), ('offset_scan', 'FF')):
+                part = body(assembly, function)
+                compare = part.index('    cmp #$' + literal + '\n')
+                branch = part.index('    beq ', compare)
+                assert 'rep #$20' not in part[compare:branch] and 'bit #$0080' not in part, part
+
+    if name == 'global_short_trips':
+        for function, obj in (('watch_count', '_irq_count'), ('watch_result', '_irq_result')):
+            part = body(assembly, function)
+            assert 'sta a:.loword(' + obj + ')' in part, part
+
+    if name == 'word_countdown_to_one':
+        private = body(assembly, 'private_count')
+        observed = body(assembly, 'observed_count')
+        assert re.search(r'^    (?:dec \S+|de[xy])\n    bne ', private, re.M), private
+        assert re.search(r'^    (?:cmp|cp[xy]) #\$0001$', observed, re.M), observed
+
+
+def check_legacy_loops(name, pair):
+    assert '; register loop:' not in pair['off']['assembly'], name
+    assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
+    if name == 'strings':
+        copy = pair['on']['assembly'].split('_copy_text:', 1)[1].split('__size_copy_text', 1)[0]
+        body = copy.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
+        assert len(re.findall(r'lda a:\$0000,x', body)) == 1, body
+        assert not any(x in body for x in ('__arith_', ',s', 'pha', ',y\n    inc a')), body
+        assert pair['on']['master_clocks'] < pair['off']['master_clocks'], pair
+    if name == 'counted_pointer_guard':
+        assert pair['on']['assembly'].count('; loop lowering: counted pointer guard') == 2
+        assert '; loop lowering: counted pointer guard' not in pair['off']['assembly']
+    if name == 'counted_indexed_guard':
+        marker = '; loop lowering: counted indexed byte guard'
+        assert pair['on']['assembly'].count(marker) == 2, pair['on']['assembly']
+        assert marker not in pair['off']['assembly']
+    if name == 'global_short_trips':
+        assembly = pair['on']['assembly']
+        for function in ('one_trip', 'descending', 'wrap_up', 'wrap_down'):
+            body = assembly.split('_' + function + ':', 1)[1].split('__size_' + function, 1)[0]
+            assert '; loop lowering:' not in body, body
+        for function in ('signed_down','watch_count','watch_result'):
+            body = assembly.split('_' + function + ':', 1)[1].split('__size_' + function, 1)[0]
+            assert '; loop lowering:' in body, body
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     checks.OUT = OUT
@@ -211,32 +360,14 @@ def main():
         exe = cfile.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                             '/Fo' + str(cfile.with_suffix('.obj')), '/Fe' + str(exe), cfile])
-        assert subprocess.run([str(exe)], timeout=5).returncode == 0, name
+        assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
         pair = {mode: checks.build(name + '_' + mode, source, True, register_loops=(mode == 'on'))
                 for mode in ('off', 'on')}
-        assert '; register loop:' not in pair['off']['assembly'], name
-        assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
-        if name == 'strings':
-            copy = pair['on']['assembly'].split('_copy_text:', 1)[1].split('__size_copy_text', 1)[0]
-            body = copy.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
-            assert len(re.findall(r'lda a:\$0000,x', body)) == 1, body
-            assert not any(x in body for x in ('__arith_', ',s', 'pha', ',y\n    inc a')), body
-            assert pair['on']['master_clocks'] < pair['off']['master_clocks'], pair
-        if name == 'counted_pointer_guard':
-            assert pair['on']['assembly'].count('; loop lowering: counted pointer guard') == 2
-            assert '; loop lowering: counted pointer guard' not in pair['off']['assembly']
-        if name == 'counted_indexed_guard':
-            marker = '; loop lowering: counted indexed byte guard'
-            assert pair['on']['assembly'].count(marker) == 2, pair['on']['assembly']
-            assert marker not in pair['off']['assembly']
-        if name == 'global_short_trips':
-            assembly = pair['on']['assembly']
-            for function in ('one_trip', 'descending', 'wrap_up', 'wrap_down'):
-                body = assembly.split('_' + function + ':', 1)[1].split('__size_' + function, 1)[0]
-                assert '; loop lowering:' not in body, body
-            for function in ('signed_down','watch_count','watch_result'):
-                body = assembly.split('_' + function + ':', 1)[1].split('__size_' + function, 1)[0]
-                assert '; loop lowering:' in body, body
+        if os.environ.get('ZICC_IR') == '1':
+            check_ir_loops(name, pair)
+        else:
+            check_legacy_loops(name, pair)
+
         results[name] = {mode: {field: data[field] for field in ('master_clocks', 'code_bytes')}
                          for mode, data in pair.items()}
         print('PASS', name, results[name], flush=True)

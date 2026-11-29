@@ -2,13 +2,14 @@
 
 The same fixtures are compiled with the conversion and with
 --no-stack-frames, executed in Mesen (return value and stack balance) and
-checked against MSVC. Converted functions must not save, set or otherwise
-write Y, so the ABI's Y preservation holds without PHY/PLY.
+checked against MSVC. The IR backend can preserve Y for a normal register
+value even when the frame itself uses stack-relative addressing.
 """
 import os
 import importlib.util
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +20,25 @@ SPEC.loader.exec_module(support)
 support.OUT = OUT
 
 SOURCE = r'''
+#ifdef _MSC_VER
+#define __far
+#define __dpage
+#define __noinline __declspec(noinline)
+#endif
+__dpage volatile unsigned long * __far frame_pointer;
+volatile unsigned long frame_values[4];
+__noinline unsigned long wide_indexed_frame(unsigned char i) {
+    volatile unsigned char local[280];
+    unsigned long word;
+
+    local[0] = 0x32;
+    local[279] = 0x44;
+    word = frame_pointer[i];
+    return word + local[0] + local[279];
+}
+
 int calls;
+volatile int minimum_argument = -32768;
 int factorial(int n){if(n<2)return 1;return n*factorial(n-1);}
 int fibonacci(int n){int left,right;if(n<2)return n;left=fibonacci(n-1);right=fibonacci(n-2);return left+right;}
 int mix3(int a,int b,int c){calls++;return a*3+b*5-c;}
@@ -48,8 +67,11 @@ int addressed_array(int value){
     return words[0];
 }
 int main(void){
+ frame_values[2] = 0x12345678UL;
+ frame_pointer = frame_values;
+ if(wide_indexed_frame(2) != 0x123456eeUL)return 13;
  if(addressed_array(6)!=6)return 12;
- if(factorial(6)!=720||fibonacci(10)!=55)return 1;
+ if(factorial(6)!=720||fibonacci(10)!=55||fibonacci(minimum_argument)!=-32768)return 1;
  calls=0;if(stack_args(3,4,5,6)!=12+(15+30-3)-5+6||calls!=1)return 2;
  if(forward(1,2,3)!=(3+10-3)+(9+10-1)||calls!=3)return 3;
  if(large(10)!=11+30+3+(33+150-3)+(9+150-11))return 4;
@@ -62,6 +84,88 @@ int main(void){
  if(bounded_choice(1024,1,2,3)!=15)return 11;
  return 0;}
 '''
+
+GUARDED_FRAME = '''
+static unsigned words[511];
+void observe_limit(unsigned last, unsigned base, unsigned coefficient);
+void observe_word(unsigned value);
+
+void process_words(unsigned count)
+{
+    unsigned last, i;
+
+    if (count > 896u) {
+        return;
+    }
+
+    last = ((count * 9u + 15u) >> 4) + 6u;
+
+    for (i = 0; i <= last; ++i) {
+        words[i] = 0;
+    }
+
+    observe_limit(last, 8u, 24u);
+    observe_limit(last, 57u, 8u);
+    observe_limit(last, 239u, 4u);
+    observe_word(words[0]);
+
+    if (count) {
+        observe_word('.');
+    }
+
+    while (count) {
+        unsigned pair = 0u;
+
+        for (i = last; i != 0u; --i) {
+            unsigned value = words[i] * 100u + pair;
+
+            words[i] = value & 63u;
+            pair = value >> 6;
+        }
+
+        --last;
+        observe_word(pair / 10u);
+
+        if (--count) {
+            observe_word(pair % 10u);
+            --count;
+        }
+    }
+}
+'''
+
+GUARDED_FRAME_DRIVER = '''
+void process_words(unsigned count);
+volatile unsigned limit, checksum;
+
+void observe_limit(unsigned last, unsigned base, unsigned coefficient)
+{
+    limit = last + base + coefficient;
+}
+
+void observe_word(unsigned value)
+{
+    checksum += 1u + value;
+}
+
+int main(void)
+{
+    process_words(219u);
+
+    if (limit != 373u || checksum != 267u) {
+        return 1;
+    }
+
+    process_words(897u);
+
+    if (limit != 373u || checksum != 267u) {
+        return 2;
+    }
+
+    process_words(0u);
+    return limit != 249u || checksum != 268u;
+}
+'''
 CONVERTED = ('factorial', 'fibonacci', 'large', 'branches', 'bytes', 'nested', 'args_sum', 'wide', 'bounded_choice')
 Y_WRITES = re.compile(r'^    (?:phy|ply|tay|txy|ldy|iny|dey)\b', re.M)
 
@@ -70,31 +174,111 @@ def body(assembly, name):
     return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
+def recursive_frame_checks(labels, expect_shared_word):
+    first = labels['fibonacci']
+    after = labels['mix3']
+    assert first < after
+
+    # Watch the instructions of each individual invocation, including both early return paths
+    return f'''
+local frames = {{}}
+local base_returns, recursive_returns = 0, 0
+emu.addMemoryCallback(function(address)
+    if done then return end
+    local state = emu.getState()
+    local sp = state['cpu.sp']
+    if address == {first} then
+        frames[#frames + 1] = {{sp=sp, low=sp, n=state['cpu.x'], y=state['cpu.y'],
+                                d=state['cpu.d'], bank=state['cpu.dbr']}}
+    end
+    local frame = frames[#frames]
+    frame.low = math.min(frame.low, sp)
+    if emu.read(address, emu.memType.snesMemory, false) == 0x60 then
+        local base = frame.n < 2 or frame.n >= 0x8000
+        local expected = frame.n
+        if base then
+            base_returns = base_returns + 1
+        else
+            recursive_returns = recursive_returns + 1
+            local left, right = 0, 1
+            for i=1,frame.n do left, right = right, left + right end
+            expected = left
+        end
+        require_value(state['cpu.a'] == expected, 'recursive result')
+        require_value(sp == frame.sp and state['cpu.y'] == frame.y and
+                      state['cpu.d'] == frame.d and state['cpu.dbr'] == frame.bank, 'recursive ABI')
+        if {str(expect_shared_word).lower()} then
+            require_value(frame.sp - frame.low == (base and 0 or 2), 'recursive frame depth '..frame.n..'/'..(frame.sp-frame.low))
+        end
+        frames[#frames] = nil
+    end
+end, emu.callbackType.exec, {first}, {after - 1})
+emu.addMemoryCallback(function()
+    if done then return end
+    require_value(#frames == 0 and base_returns == 90 and recursive_returns == 88,
+                  'recursive paths '..base_returns..'/'..recursive_returns)
+end, emu.callbackType.exec, {labels['main_exit']}, {labels['main_exit']})
+'''
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     extra = [ROOT / 'build' / (n + '.o') for n in ('arithmetic', 'integers', 'ieee_engine')]
     results = {}
-    # Without direct-page homes every fixture keeps a frame to convert
+    # Disabling direct-page homes makes stack traffic visible in the assembly
     for name, flags in (('default', []), ('converted', ['--no-dp-homes']),
                         ('framed', ['--no-dp-homes', '--no-stack-frames'])):
         cfile, rom, labels = support.compile_case(name, SOURCE, extra_objects=extra, flags=flags)
-        results[name] = support.emulate(rom, labels, 0)
+        checks = recursive_frame_checks(labels, os.environ.get('ZICC_IR') == '1' and name == 'default')
+        results[name] = support.emulate(rom, labels, 0, extra_checks=checks)
         if name == 'converted':
             exe = OUT / 'host.exe'
             support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                          '/Fo' + str(OUT / 'host.obj'), '/Fe' + str(exe), cfile])
-            assert subprocess.run([str(exe)], timeout=10).returncode == 0
+            assert subprocess.run([str(exe)], timeout=60).returncode == 0
     converted = (OUT / 'converted.s').read_text()
     framed = (OUT / 'framed.s').read_text()
+    ir_backend = os.environ.get('ZICC_IR') == '1'
+
     for name in CONVERTED:
         part = body(converted, name)
-        # No Y frame; a frame read may even become TXA, leaving no N,s operand
-        assert not Y_WRITES.search(part) and ',y\n' not in part, (name, part)
-        assert '    tay\n' in body(framed, name), name
-    # Wide results can also release a stack frame while keeping X intact;
-    # the low word is saved in a frame word and recovered by PLA
-    assert '    pla\n' in body(converted, 'wide')
-    print(f'PASS: {len(CONVERTED)} stack-relative frames without Y writes; framed/converted Mesen and MSVC agree')
+        forced = body(framed, name)
+
+        if ir_backend:
+            # Y can hold a regular value. Only the stack-to-Y setup makes it a frame pointer
+            assert not re.search(r'    (?:tsc|tcs)\n    tay\n', part), (name, part)
+            assert re.search(r'    (?:tsc|tcs)\n    tay\n', forced), (name, forced)
+            assert ',y\n' in forced, (name, forced)
+        else:
+            assert not Y_WRITES.search(part) and ',y\n' not in part, (name, part)
+            assert '    tay\n' in forced, name
+
+    if ir_backend:
+        for assembly in (converted, framed):
+            wide = body(assembly, 'wide_indexed_frame')
+            assert wide.count('lda [_frame_pointer],y') == 2, wide
+            assert '    iny\n    iny\n' in wide, wide
+
+        wide_result = body(converted, 'wide')
+        # The result waits in DP while the frame is released, with tcs or by popping its words
+        assert re.search(r'    (tcs|pla)\n    lda z:\S+\n    rts', wide_result), wide_result
+    else:
+        assert '    pla\n' in body(converted, 'wide')
+
+    kernel = OUT / 'guarded-frame.c'
+    driver = OUT / 'guarded-driver.c'
+    kernel.write_text(GUARDED_FRAME, encoding='ascii')
+    driver.write_text(GUARDED_FRAME_DRIVER, encoding='ascii')
+    raw = OUT / 'guarded-frame.raw'
+    rom = raw.with_suffix('.sfc')
+    support.run([sys.executable, ROOT / 'tools/build-rom.py', driver, kernel, '-o', raw])
+    support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
+    symbols = {name: int(address, 16) for address, name in
+               re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+    symbols['main'] = symbols['_main']
+    support.emulate(rom, symbols, 0)
+
+    print(f'PASS: {len(CONVERTED)} stack-relative frames, indexed wide load, Mesen and MSVC agree')
 
 
 if __name__ == '__main__':

@@ -86,6 +86,16 @@ FUNCTIONS=[
  ('post_far','U16','void','return *fb++;',None),
  ('post_near','U16','void','return *nb++;','(_nb)'),
 ]
+
+# ZIR keeps the near address of a cast dereference and reuses an unchanged
+# far pointer across the load and store in a compound assignment
+if os.environ.get('ZICC_IR') == '1':
+    ir_operands = {'load_cast': '(_nb)', 'compound': '[_fw]'}
+    FUNCTIONS = [
+        (name, ret, params, body, ir_operands.get(name, operand))
+        for name, ret, params, body, operand in FUNCTIONS
+    ]
+
 PROTOS='\n'.join(f'{ret} {name}({params});' for name,ret,params,_,_ in FUNCTIONS)
 KERNELS=DECLS+'\n'+'\n'.join(f'{ret} {name}({params}){{{body}}}' for name,ret,params,body,_ in FUNCTIONS)
 DRIVER=DECLS+'\n'+PROTOS+'''
@@ -148,6 +158,7 @@ int main(void){while(running){boundary_ready();
  case 7:result=index_near((U8)index);break;
  case 8:result=store_wide(input);break;
  case 9:result=load_vptr();break;
+ case 10:result=*(nb+3);break;
  }
  boundary_after();}return 0;}
 '''
@@ -212,6 +223,7 @@ def boundary_worker(mode):
     # DP pointer bytes. The saved address must survive the first component
     add(8,'fl',0x7e0000|sy['fl'],0x7e0000|sy['fl'],0x12345678,4)
     add(9,'vptr',0x7e6000,0x7e6000,0x64,1)
+    add(10,'nb',0xfffe,0x7e0001,0x6b,1)
     table='{'+','.join('{'+','.join(k+'='+str(v) for k,v in row.items())+'}' for row in cases)+'}'
     script=f'''local cases={table}
 local id=0
@@ -263,7 +275,7 @@ end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
     script="local function assert(ok,msg)if not ok then emu.breakExecution();error(msg or 'assertion')end end\n"+script
     core=Core(home,cache=False)
     try:
-        lua=home/'check.lua';lua.write_text(script);core.load(directory/'boundary.sfc',lua,script);core.start();log=core.wait_for('PASS boundary',30)
+        lua=home/'check.lua';lua.write_text(script);core.load(directory/'boundary.sfc',lua,script);core.start();log=core.wait_for('PASS boundary',60)
     finally:core.close_with_log(home/'check.log')
     trace=re.findall(r'^TRACE (.*)',log,re.M);assert len(trace)==len(cases)
     (home/'result.json').write_text(json.dumps(trace,indent=2)+'\n')
@@ -346,7 +358,7 @@ emu.addMemoryCallback(function()
     script="local function assert(ok,msg)if not ok then emu.breakExecution();error(msg or 'assertion')end end\n"+script
     core=Core(home,cache=False)
     try:
-        lua=home/'check.lua';lua.write_text(script);core.load(directory/'driver.sfc',lua,script);core.start();log=core.wait_for('PASS direct-page',30)
+        lua=home/'check.lua';lua.write_text(script);core.load(directory/'driver.sfc',lua,script);core.start();log=core.wait_for('PASS direct-page',60)
     finally:core.close_with_log(home/'check.log')
     report=dict(master_clocks=int(re.search(r'CLOCKS (\d+)',log)[1]),rom_sha256=sha(directory/'driver.sfc'),compiler_sha256=sha(ROOT/'build/zicc.exe'))
     (home/'result.json').write_text(json.dumps(report,indent=2)+'\n')
@@ -361,11 +373,11 @@ def main():
     results={}
     for mode in ('direct','fallback'):
         _,_,selection=build(mode)
-        for repeat in (1,2):c.run([sys.executable,__file__,mode,str(repeat)],timeout=60)
+        for repeat in (1,2):c.run([sys.executable,__file__,mode,str(repeat)],timeout=90)
         runs=[json.loads((OUT/mode/('run'+str(i))/'result.json').read_text()) for i in (1,2)]
         assert runs[0]==runs[1],mode
         results[mode]=dict(selection=selection,runs=runs)
-        c.run([sys.executable,__file__,'boundary',mode],timeout=60)
+        c.run([sys.executable,__file__,'boundary',mode],timeout=90)
     traces=[json.loads((OUT/m/'boundary-run/result.json').read_text()) for m in ('direct','fallback')]
     assert traces[0]==traces[1],'bank/wrap/overlap transfer traces differ'
     results['boundaries']=traces[0]

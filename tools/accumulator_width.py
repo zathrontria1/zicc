@@ -12,12 +12,22 @@ def bridge(body):
     code = [(i, line.strip()) for i, line in enumerate(lines)
             if line.strip() and not line.lstrip().startswith(';')]
     ops = [line for _, line in code]
-    if any(re.match(r'(?:ldx|stx|tax|txa|txy|tyx|tsx|txs|inx|dex|cpx|mvn|mvp|jsr|jsl|jml|plp|xce)\b', op)
-           or re.search(r',\s*x\b', op)
+    if any(re.match(r'(?:mvn|mvp|jsr|jsl|jml|plp|xce)\b', op)
            or re.match(r'(?:sep|rep) #(?!\$20$|\$30$)', op)
-           or op == 'sep #$30' or op in ('.i8', '.byte', '.word')
-           or (not interrupt and op in ('phx', 'plx')) for op in ops):
+           or op == 'sep #$30' or re.match(r'\.(?:i8|byte|word)\b', op) for op in ops):
         return body
+    word_register = 'x'
+    if any(re.match(r'(?:ldx|stx|tax|txa|txy|tyx|tsx|txs|inx|dex|cpx)\b', op)
+           or re.search(r',\s*x\b', op)
+           or (not interrupt and op in ('phx', 'plx')) for op in ops):
+        # The interrupt wrapper saves Y before the body and restores it before returning
+        if (not interrupt or ops.count('phy') != 1 or ops.count('ply') != 1 or ops.count('rti') != 1 or
+            not re.search(r'    phx\n    phy\n    phd\n', body) or
+            not re.search(r'    ply\n    plx\n    pla\n    rti\b', body) or
+            any(re.match(r'(?:ldy|sty|tay|tya|txy|tyx|iny|dey|cpy)\b', op)
+                or re.search(r',\s*y\b', op) for op in ops)):
+            return body
+        word_register = 'y'
     labels = {op.split()[0]: i for i, op in enumerate(ops) if ' = *' in op}
     local_labels = [i for i, op in enumerate(ops) if op == ':']
 
@@ -94,8 +104,8 @@ def bridge(body):
         if not high_dead(sep+2, different_n=bool(masked)):
             continue
         for k in range(i+2, j, 2):
-            lines[code[k][0]] = '    ldx' + ops[k][3:]
-            lines[code[k+1][0]] = '    stx' + ops[k+1][3:]
+            lines[code[k][0]] = f'    ld{word_register}' + ops[k][3:]
+            lines[code[k+1][0]] = f'    st{word_register}' + ops[k+1][3:]
         if imm:
             lines[code[j][0]] = '    lda #$' + imm[1]
         if masked:

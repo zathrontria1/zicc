@@ -59,7 +59,7 @@ def main():
     for name, text in rejected.items():
         cfile=OUT/('bad_'+name+'.c');cfile.write_text(text)
         result=subprocess.run([str(ROOT/'build/zicc.exe'),str(cfile),'-o',str(cfile.with_suffix('.s'))],
-                              cwd=ROOT,capture_output=True,text=True,timeout=20)
+                              cwd=ROOT,capture_output=True,text=True,timeout=60)
         assert result.returncode and re.search(r':\d+:\d+: error:',result.stderr), (name,result.stderr)
     report=dict(target='PASS',host_reference='PASS',rejected=len(rejected),
                 rom_sha256=hashlib.sha256(rom.read_bytes()).hexdigest(),

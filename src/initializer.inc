@@ -1,3 +1,5 @@
+#include "headers/float_constants.h"
+
 /* Static numeric images use the target layout, not the host C representation */
 static uint32_t initializer_cast(uint32_t v, Type t)
 {
@@ -48,16 +50,11 @@ static uint32_t initializer_float_bits(float value, Location at)
 
 static int binary32_integer_bits(uint32_t bits, Type target, uint32_t *result)
 {
-    double value = initializer_float(bits, type(TY_FLOAT, 0));
-
-    unsigned n = 8 * width(target);
-    double limit = (double)(UINT64_C(1) << (n - !target.is_unsigned));
-    double lower = target.is_unsigned ? -1.0 : -limit - 1.0;
-
-    if (!(value > lower && value < limit))
+    if (!binary32_truncate_integer(bits, 8u * width(target), target.is_unsigned, result)) {
         return 0;
+    }
 
-    *result = initializer_cast((uint32_t)(int64_t)value, target);
+    *result = initializer_cast(*result, target);
     return 1;
 }
 
@@ -83,25 +80,11 @@ static const char *binary32_constant_operation(int op, float x, float y, uint32_
 {
     float value;
 
+    if (binary32_compare(op, x, y, result)) {
+        return NULL;
+    }
+
     switch (op) {
-    case TOK_EQ:
-        *result = x == y;
-        return NULL;
-    case TOK_NE:
-        *result = x != y;
-        return NULL;
-    case '<':
-        *result = x < y;
-        return NULL;
-    case '>':
-        *result = x > y;
-        return NULL;
-    case TOK_LE:
-        *result = x <= y;
-        return NULL;
-    case TOK_GE:
-        *result = x >= y;
-        return NULL;
     case '+':
         value = x + y;
         break;

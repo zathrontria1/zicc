@@ -49,11 +49,20 @@ return 0;}''',
 while(l<r){s=p[l];p[l]=p[r];p[r]=s;++l;--r;}}
 int main(void){char a[4];a[0]=1;a[1]=2;a[2]=3;a[3]=4;rev(4,a);
 return a[0]!=4||a[1]!=3||a[2]!=2||a[3]!=1;}''',
-    'local_array': '''int main(void){unsigned char a[6];int l=0,r=5;unsigned char saved;
+    'local_array': '''#ifdef __ZICC__
+#define NEVER __noinline
+#else
+#define NEVER
+#endif
+NEVER int verify(const unsigned char *a,int l,int r){
+ if(l!=3||r!=2||a[0]!=9||a[1]!=8||a[2]!=7||a[3]!=255||a[4]!=128||a[5]!=0)return 1;
+ return 0;
+}
+volatile int end=5;
+int main(void){unsigned char a[6];int l=0,r=end;unsigned char saved;
 a[0]=0;a[1]=128;a[2]=255;a[3]=7;a[4]=8;a[5]=9;
 while(l<r){saved=a[l];a[l]=a[r];a[r]=saved;++l;--r;}
-if(l!=3||r!=2||a[0]!=9||a[1]!=8||a[2]!=7||a[3]!=255||a[4]!=128||a[5]!=0)return 1;
-return 0;}''',
+return verify(a,l,r);}''',
     'two_bases': '''void run(char *a,char *b,int end){int l=0,r=end;char saved;
 while(l<r){saved=a[l];a[l]=b[r];b[r]=saved;++l;--r;}}
 int main(void){char a[4],b[4];a[0]=1;a[1]=2;a[2]=3;a[3]=4;b[0]=5;b[1]=6;b[2]=7;b[3]=8;
@@ -86,25 +95,103 @@ int main(void){char a[2];a[0]=1;a[1]=2;run(a,2);return a[0]!=2||a[1]!=1;}''',
 }
 
 
+FULL_GAP = """volatile unsigned short touches;
+signed short signed_left, signed_right;
+unsigned short unsigned_left, unsigned_right;
+#ifdef __ZICC__
+#define NEVER __noinline
+#else
+#define NEVER
+#endif
+
+NEVER void signed_range(signed short left, signed short right) {
+    while (left < right) {
+        ++touches;
+        ++left;
+        --right;
+    }
+    signed_left = left;
+    signed_right = right;
+}
+
+NEVER void unsigned_range(unsigned short left, unsigned short right) {
+    while (left < right) {
+        ++touches;
+        ++left;
+        --right;
+    }
+    unsigned_left = left;
+    unsigned_right = right;
+}
+
+int main(void) {
+    signed_range(-32768, 32767);
+    if (touches != 32768u || signed_left != 0 || signed_right != -1) return 1;
+    signed_range(7, -3);
+    if (touches != 32768u || signed_left != 7 || signed_right != -3) return 2;
+    touches = 0;
+    unsigned_range(0, 65535u);
+    if (touches != 32768u || unsigned_left != 32768u || unsigned_right != 32767u) return 3;
+    unsigned_range(65534u, 65535u);
+    if (touches != 32769u || unsigned_left != 65535u || unsigned_right != 65534u) return 4;
+    unsigned_range(9, 9);
+    return touches != 32769u || unsigned_left != 9 || unsigned_right != 9;
+}"""
+
+
+def check_ir_cursor(name, measured):
+    symbols = {'strings': 'reverse_text', 'bounds': 'rev', 'pages': 'rev',
+               'stack_bounds': 'range', 'reordered': 'rev', 'local_array': 'main'}
+    symbol = symbols.get(name, 'run')
+    body = measured['on']['assembly'].split('_' + symbol + ':', 1)[1].split('__size_' + symbol, 1)[0]
+
+    if name in CASES:
+        assert 'a:$0000,x' in body and 'a:$0000,y' in body, body
+        assert (('    inx\n' in body and '    dey\n' in body) or
+                ('    dex\n' in body and '    iny\n' in body)), body
+        off = measured['off']['assembly'].split('_' + symbol + ':', 1)[1].split('__size_' + symbol, 1)[0]
+
+        # The plain allocator may already find the same two cursors, which leaves nothing to gain
+        if 'a:$0000,x' in off and 'a:$0000,y' in off:
+            assert measured['on']['master_clocks'] <= measured['off']['master_clocks'], (name, measured)
+        else:
+            assert measured['on']['master_clocks'] < measured['off']['master_clocks'], (name, measured)
+    else:
+        # These depend on a live byte, an addressable index, or reading only one array element
+        if name == 'escaped_index':
+            # Two pointers may still swap through B, but the escaped index must live in its slot
+            assert '_observed' in body and re.search(r'\blda \d+,s', body), body
+            assert re.search(r'\bsta \d+,s', body), body
+        else:
+            assert '    xba\n' not in body, body
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     checks.OUT = OUT
     checks.support.OUT = OUT
     results = {}
-    for name, source in {**CASES, **FALLBACKS}.items():
+    ir = os.environ.get('ZICC_IR') == '1'
+
+    for name, source in {'full_gap': FULL_GAP, **CASES, **FALLBACKS}.items():
         cfile = OUT / (name + '-host.c')
         cfile.write_text(source)
         exe = cfile.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/D__far=',
                             '/Fo' + str(cfile.with_suffix('.obj')), '/Fe' + str(exe), cfile])
-        assert subprocess.run([str(exe)], timeout=5).returncode == 0, name
+        assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
         pair = {mode: checks.build(name + '_' + mode, source, True, register_loops=mode == 'on')
                 for mode in ('off', 'on')}
         assert '; register loop:' not in pair['off']['assembly'], name
-        assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
+        if ir and name != 'full_gap':
+            check_ir_cursor(name, pair)
+        elif not ir and name != 'full_gap':
+            assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
         if name == 'strings':
             reverse = pair['on']['assembly'].split('_reverse_text:', 1)[1].split('__size_reverse_text', 1)[0]
-            assert '; native indexed loop leaf' in reverse and '    tsc\n' not in reverse, reverse
+            assert '    tsc\n' not in reverse, reverse
+            if not ir:
+                assert '; native indexed loop leaf' in reverse, reverse
             body = reverse.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
             assert body.count('    xba\n') == 2, body
             assert not re.search(r'\b(?:pha|pla|sep|rep)\b|,s|a:\$000[1-9],', body), body

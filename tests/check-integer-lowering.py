@@ -103,8 +103,14 @@ int main(void){{unsigned i;for(i=0;i<{len(values)};i++)if(check_vector())return 
         if mode == 'optimized':
             assert not re.search(r'\b__(?:u|s)(?:div|mod)(?:8|16|32)\b|\b__shl32\b|\b__sshr32\b|\b__ushr32\b', assembly), name
             if name == 'shifts':
-                assert assembly.count('; bounded word shift lookup') >= 3
-                assert assembly.count('; native variable word shift') >= 3
+                for kernel in ('lookup_mod', 'lookup_mask', 'lookup_signed'):
+                    body = assembly.split('_' + kernel + ':\n', 1)[1].split('__size_' + kernel, 1)[0]
+                    assert re.search(r'lda f:[\w]+,x', body) and '    dex\n' not in body, body
+
+                for kernel in ('left', 'right', 'signed_right'):
+                    body = assembly.split('_' + kernel + ':\n', 1)[1].split('__size_' + kernel, 1)[0]
+                    assert '    dex\n' in body and '    bne ' in body, body
+
                 for kernel in ('shared_right', 'signed_shared_right'):
                     body = assembly.split('_'+kernel+':\n', 1)[1].split('__size_'+kernel, 1)[0]
                     assert '    cpx #$0010\n' in body, body

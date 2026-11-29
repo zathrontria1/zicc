@@ -472,15 +472,33 @@ static void body_kill_statements(BodyFacts *facts, Statement *s)
     }
 }
 
+static int callback_signature_matches(const Expr *call, const Symbol *target)
+{
+    const FunctionType *signature = call && call->left ? call->left->type.signature : NULL;
+    int i;
+
+    if (!signature || !target || !target->function || target->interrupt || target->old_style ||
+        signature->count < 0 || signature->count != target->param_count ||
+        signature->variadic != target->variadic || !same_type(signature->result, target->type)) {
+        return 0;
+    }
+
+    for (i = 0; i < signature->count; ++i) {
+        if (!same_type(unqualified_value(signature->parameters[i]), unqualified_value(target->params[i]))) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static void body_direct_callback(Expr *call, Expr *known)
 {
     Expr *target = known && known->kind == EX_ADDRESS ? known->left : known;
-    FunctionType *signature = call->left->type.signature;
 
-    if (!target || target->kind != EX_OBJECT || !target->symbol->function || signature->count < 0 ||
-        target->symbol->old_style || target->symbol->param_count != signature->count ||
-        !same_type(unqualified_value(call->left->type), unqualified_value(target->type)))
+    if (!target || target->kind != EX_OBJECT || !callback_signature_matches(call, target->symbol)) {
         return;
+    }
 
     call->symbol = target->symbol;
     free_expression(call->left);
@@ -632,8 +650,6 @@ static int body_rom_integer(Expr *e, uint32_t *bits)
     return 1;
 }
 
-static void body_fold_literal_arguments(Expr *call, int unused);
-
 static void body_replace(Expr **at, BodyFacts *facts, int lvalue_context)
 {
     Expr *e = *at;
@@ -682,14 +698,6 @@ static void body_replace(Expr **at, BodyFacts *facts, int lvalue_context)
 
     for (i = 0; i < e->arg_count; ++i) {
         body_replace(&e->args[i], facts, 0);
-    }
-
-    if (e->kind == EX_CALL && e->symbol && !e->left && known_integer(e->type)) {
-        for (i = 0; i < e->arg_count && e->args[i]->kind == EX_INT; ++i) {
-        }
-
-        if (i == e->arg_count)
-            body_fold_literal_arguments(e, 0);
     }
 
     uint32_t bits;
@@ -1192,18 +1200,6 @@ static void body_expr(Expr **at, BodyFacts *facts, int discarded)
     }
 }
 
-static int body_value_returns(Statement *s)
-{
-    for (; s; s = s->next) {
-        if ((s->kind == ST_RETURN && s->expression) || body_value_returns(s->body) ||
-            body_value_returns(s->alternate) || body_value_returns(s->initial)) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 static Statement *body_single(Statement *s)
 {
     while (s && s->kind == ST_BLOCK && !s->next) {
@@ -1382,17 +1378,6 @@ static int body_discarded_loads(Statement *s)
     return changed;
 }
 
-static int body_has_inline_region(Statement *s)
-{
-    for (; s; s = s->next) {
-        if (s->inline_callee || body_has_inline_region(s->body) ||
-            body_has_inline_region(s->alternate))
-            return 1;
-    }
-
-    return 0;
-}
-
 static Statement *body_install_loop_actions(Statement *s, Statement *actions)
 {
     Statement **entry = &s->initial;
@@ -1470,7 +1455,7 @@ static void body_split_indexed_step(Statement *s)
     Symbol *counter;
 
     if (s->kind != ST_FOR || cg.function->jump_label_count ||
-        (body && (body->kind != ST_EMPTY || body->next)) || body_has_inline_region(s->body) ||
+        (body && (body->kind != ST_EMPTY || body->next)) ||
         !store || store->kind != EX_ASSIGN || store->left->kind != EX_DEREF)
         return;
 
@@ -1832,7 +1817,7 @@ static void body_guard_loop_suffix(Statement *loop)
 
         Statement *skip = body_single(guard->body);
 
-        if (!skip || skip->next || skip->kind != ST_CONTINUE || body_has_inline_region(guard->body))
+        if (!skip || skip->next || skip->kind != ST_CONTINUE)
             continue;
         if (!body_small_guarded_trip(loop))
             return;
@@ -1845,7 +1830,7 @@ static void body_guard_loop_suffix(Statement *loop)
     }
 }
 
-static int body_short_trips(Statement *s, BodyFacts *facts, int budget, int allow_indirect)
+static int body_short_trips(Statement *s, BodyFacts *facts, int budget)
 {
     BodyFacts *trial;
     Statement *guard = body_single(s->body);
@@ -1877,8 +1862,7 @@ static int body_short_trips(Statement *s, BodyFacts *facts, int budget, int allo
         if (trips > (body_unused ? 8 : 4) ||
             (trips > 1 && (cost < 0 || cg.parser->no_loop_unroll || cost * trips > budget ||
                            body_asm_statements(s->body) ||
-                           (!allow_indirect && scalar_indirect(s->body, 1) &&
-                            !body_has_inline_region(s->body))))) {
+                           scalar_indirect(s->body, 1)))) {
             trips = -1;
             break;
         }
@@ -2032,7 +2016,7 @@ static int body_indexed_cost(Expr *e, FixedIndexLoop *loop)
 
 static Expr *body_indexed_call_test(Statement *s)
 {
-    if (!s || s->kind != ST_IF || s->alternate || body_has_inline_region(s->body))
+    if (!s || s->kind != ST_IF || s->alternate)
         return NULL;
 
     Statement *arm = body_single(s->body);
@@ -2050,8 +2034,7 @@ static Expr *body_indexed_call_test(Statement *s)
 static int body_indexed_region(Statement *s, FixedIndexLoop *loop)
 {
     for (; s; s = s->next) {
-        if (s->inline_callee ||
-            (s->kind != ST_BLOCK && s->kind != ST_IF && s->kind != ST_EXPR && s->kind != ST_EMPTY))
+        if (s->kind != ST_BLOCK && s->kind != ST_IF && s->kind != ST_EXPR && s->kind != ST_EMPTY)
             return 0;
 
         if (s->kind == ST_IF) {
@@ -2449,7 +2432,7 @@ static int body_relative_unroll(Statement *s)
 
     cost = body_flat_cost(s->body);
 
-    if (cost < 1 || cost * span > 24 || (span > 1 && body_has_inline_region(s->body)))
+    if (cost < 1 || cost * span > 24)
         return 0;
 
     body_expand_loop(s, (unsigned)span);
@@ -2940,7 +2923,6 @@ static void body_split_post_value(Statement *s, BodyFacts *facts, int shared)
     s->expression = update;
     s->body = s->alternate = NULL;
     s->next = use;
-    s->inline_callee = NULL;
 }
 
 /* The stored integer is the value of a plain assignment. Keep its write in
@@ -2977,7 +2959,6 @@ static void body_split_literal_condition(Statement *s)
     s->expression = store;
     s->body = s->alternate = NULL;
     s->next = test;
-    s->inline_callee = NULL;
 }
 
 static void body_split_update_value(Statement *s, BodyFacts *facts)
@@ -3012,8 +2993,6 @@ static void body_split_update_value(Statement *s, BodyFacts *facts)
         return;
 
     *value = body_clone(update->right);
-    if (e->kind == EX_CALL)
-        body_fold_literal_arguments(e, 1);
 
     Statement *result = body_statement(ST_EXPR, s->location);
 
@@ -3124,7 +3103,6 @@ static void body_adjacent_fixed_value(Statement *s, BodyFacts *facts)
     }
 }
 
-static void body_global_predicate(Statement *s);
 static Statement *body_fold_counted_stores(Statement *s, BodyFacts *facts);
 
 /* An unsigned unit step reaches zero by wraparound from any nonzero
@@ -3318,11 +3296,11 @@ static void body_guard_fallthrough(Statement *s, BodyFacts *facts)
 static void body_independent_switch_arms(Statement *s, BodyFacts *facts)
 {
     if (cg.function->jump_label_count || body_effect(s->expression) || !s->body ||
-        s->body->kind != ST_BLOCK || s->body->inline_callee)
+        s->body->kind != ST_BLOCK)
         return;
 
     for (Statement *p = s->body->body; p; p = p->next) {
-        if (p->kind != ST_CASE || !p->body || p->body->next || p->body->inline_callee)
+        if (p->kind != ST_CASE || !p->body || p->body->next)
             return;
         if (p->body->kind == ST_BREAK)
             continue;
@@ -3408,25 +3386,8 @@ static void body_flow_until(Statement *s, Statement *end, BodyFacts *facts, Stat
             body_split_fixed_pointer(s, facts);
             body_split_index_store(s, facts);
             body_expr(&s->expression, facts, 1);
-            Expr *call = s->expression;
-
-            if (call && call->kind == EX_CALL && !call->left && call->symbol) {
-                unsigned offset;
-
-                if (!call->arg_count)
-                    body_fold_literal_arguments(call, 1);
-                else
-                    for (unsigned arg = 0; arg < call->arg_count; ++arg) {
-                        if (near_object_address(call->args[arg], &offset) ||
-                            null_pointer_operand(call->args[arg])) {
-                            body_fold_literal_arguments(call, 1);
-                            break;
-                        }
-                    }
-            }
 
             body_adjacent_fixed_value(s, facts);
-            body_global_predicate(s);
             body_adjacent_callback(s);
             break;
         case ST_RETURN:
@@ -3524,7 +3485,7 @@ static void body_flow_until(Statement *s, Statement *end, BodyFacts *facts, Stat
             trips = body_global_trips(s);
 
             if (trips < 0)
-                trips = body_short_trips(s, facts, 24, 0);
+                trips = body_short_trips(s, facts, 24);
             if (trips >= 0) {
                 body_flow(body_expand_loop(s, (unsigned)trips), facts);
                 break;
@@ -3544,7 +3505,7 @@ static void body_flow_until(Statement *s, Statement *end, BodyFacts *facts, Stat
             free(inside);
 
             if (nested && body_flat_cost(s->body) >= 0 &&
-                (trips = body_short_trips(s, facts, 32, 0)) >= 0) {
+                (trips = body_short_trips(s, facts, 32)) >= 0) {
                 body_flow(body_expand_loop(s, (unsigned)trips), facts);
                 break;
             }
@@ -3641,37 +3602,11 @@ static void body_drop_private_update(Expr **at, Symbol *v)
 
 static int literal_integer_tree(Expr *e);
 
-static int body_pure_discard_call(Expr *e)
-{
-    if (e->left || e->string || !e->symbol->defined || e->symbol->interrupt || e->symbol->noinline)
-        return 0;
-
-    for (Function *f = cg.parser->functions; f; f = f->next) {
-        if (f->symbol == e->symbol) {
-            Statement *item[1];
-
-            unsigned count = 0;
-
-            if (!reduction_statements(f->body, item, &count, 1))
-                return 0;
-            if (!count || (item[0]->kind == ST_RETURN && !item[0]->expression))
-                return 1;
-
-            Statement *only = body_single(f->body);
-
-            return f->symbol->internal && only && only->kind == ST_RETURN && !only->next &&
-                   only->expression && literal_integer_tree(only->expression);
-        }
-    }
-
-    return 0;
-}
-
 static int body_discard_effect(Expr *e)
 {
     if (!e)
         return 0;
-    if ((e->kind == EX_CALL && !body_pure_discard_call(e)) || e->kind == EX_ASSIGN ||
+    if (e->kind == EX_CALL || e->kind == EX_ASSIGN ||
         e->kind == EX_PRE || e->kind == EX_POST || volatile_expression(e) ||
         (e->type.base == TY_DOUBLE && wide_scalar(value_type(e->type))))
         return 1;
@@ -3998,7 +3933,7 @@ static Statement *body_flatten(Statement *s)
 
         if (s->kind == ST_EMPTY)
             free(s);
-        else if (s->kind == ST_BLOCK && !s->inline_callee) {
+        else if (s->kind == ST_BLOCK) {
             *tail = body_flatten(s->body);
             s->body = NULL;
             free(s);
@@ -4416,9 +4351,6 @@ static int body_branched_cursor(Statement *s, Statement *stop, Symbol *cursor, E
         case ST_EMPTY:
             break;
         case ST_BLOCK:
-            if (s->inline_callee)
-                return -1;
-
             displacement = body_branched_cursor(s->body, NULL, cursor, base, index, displacement);
             break;
         case ST_IF: {
@@ -4620,6 +4552,43 @@ static int body_cursor_offset_test(Function *f, Statement *head, Statement *loop
     return 1;
 }
 
+// A changing end pointer can force each unbounded array address to be rebuilt in the loop
+static int body_reloads_cursor_limit(Statement *loop, Symbol **cursors, unsigned count)
+{
+    Expr *test = loop->expression;
+
+    if (count < 3u || test->kind != EX_BINARY || test->op != TOK_NE) {
+        return 0;
+    }
+
+    for (unsigned i = 0; i < count; ++i) {
+        Expr *limit = NULL;
+        Expr *stores[8];
+        unsigned writes = 0;
+
+        if (lftr_object(test->left, cursors[i])) {
+            limit = test->right;
+        } else if (lftr_object(test->right, cursors[i])) {
+            limit = test->left;
+        }
+
+        if (!limit || limit->kind != EX_OBJECT || !limit->type.pointers ||
+            !body_cursor_bound_stores(loop->body->body, NULL, limit->symbol, stores, &writes)) {
+            continue;
+        }
+
+        for (unsigned j = 0; j < writes; ++j) {
+            unsigned offset;
+
+            if (!near_object_address(stores[j]->right, &offset)) {
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
 /* Lockstep near cursors starting at fixed arrays share a byte induction
  * variable. Only the common trailing update changes the offset, so an early
  * continue keeps every cursor at its original element. Other cursors may
@@ -4641,8 +4610,7 @@ static void body_share_cursors(Function *f, Statement **head)
 
         word.is_unsigned = 1;
 
-        if (loop->kind != ST_WHILE || !loop->body || loop->body->kind != ST_BLOCK ||
-            loop->body->inline_callee || !loop->expression)
+        if (loop->kind != ST_WHILE || !loop->body || loop->body->kind != ST_BLOCK || !loop->expression)
             continue;
 
         for (s = loop->body->body; s; s = s->next) {
@@ -4678,6 +4646,10 @@ static void body_share_cursors(Function *f, Statement **head)
 
         if (i != count)
             continue;
+
+        if (body_reloads_cursor_limit(loop, cursors, count)) {
+            continue;
+        }
 
         trailing = count;
 
@@ -4793,8 +4765,7 @@ static int body_far_region(Statement *s, Expr *pattern, int *uses)
     for (; s; s = s->next) {
         int yes = 0, no = 0;
 
-        if (s->inline_callee || body_hidden_control(s->expression) ||
-            body_changes_address(s->expression, pattern))
+        if (body_hidden_control(s->expression) || body_changes_address(s->expression, pattern))
             return 0;
 
         *uses += (int)body_occurs(s->expression, pattern);
@@ -4856,8 +4827,6 @@ static void body_reuse_far_addresses(Function *f, Statement **head, unsigned *se
 
         unsigned count = 0;
 
-        if (s->inline_callee)
-            continue;
         if (s->kind == ST_BLOCK) {
             body_reuse_far_addresses(f, &s->body, serial);
             continue;
@@ -5217,89 +5186,6 @@ static void body_defer_switch_addresses(Function *f, Statement *s)
     }
 }
 
-/* A selected string's byte can become the case result when the pointer
- * has no other observations between the assignment and the return. */
-static void body_project_switch_strings(Statement *s)
-{
-    for (; s; s = s->next) {
-        Statement *result = s->next, *arms[64];
-        Expr *values[64];
-        unsigned char falls[64];
-        Symbol *home = NULL;
-
-        unsigned count = 0;
-
-        if (s->kind != ST_SWITCH || !s->body || s->body->kind != ST_BLOCK || !result ||
-            result->kind != ST_RETURN || !result->expression ||
-            body_discard_effect(result->expression))
-            continue;
-
-        BodyFacts facts = {0};
-        Statement *arm = s->body->body;
-
-        for (; arm;) {
-            Statement *action = arm, *after = arm->next;
-            Expr *e, *value;
-
-            if (after && after->kind != ST_BREAK && after->kind != ST_CASE)
-                break;
-
-            while (action->kind == ST_CASE) {
-                action = action->body;
-            }
-
-            if (action == arm || action->next || action->kind != ST_EXPR ||
-                !(e = action->expression) || e->kind != EX_ASSIGN || e->op ||
-                e->left->kind != EX_OBJECT || !far_pointer(e->left->type) ||
-                volatile_expression(e) || !body_fact_value(e->right) || count == 64)
-                break;
-
-            Symbol *target = e->left->symbol;
-
-            if (!loop_private(target) || (home && home != target) ||
-                expression_references(result->expression, target) != 1)
-                break;
-
-            home = target;
-            facts.value[body_symbol(home)] = e->right;
-            value = body_clone(result->expression);
-            body_replace(&value, &facts, 0);
-            scalar_refold_expr(value);
-
-            if (!wide_integer_literal(value)) {
-                free_expression(value);
-                break;
-            }
-
-            falls[count] = after && after->kind == ST_CASE;
-            arms[count] = action;
-            values[count++] = value;
-            arm = after && after->kind == ST_BREAK ? after->next : after;
-        }
-
-        if (arm || count < 4) {
-            for (unsigned i = 0; i < count; ++i) {
-                free_expression(values[i]);
-            }
-
-            continue;
-        }
-
-        for (unsigned i = count; i; --i) {
-            unsigned j = i - 1;
-
-            if (falls[j]) {
-                free_expression(values[j]);
-                values[j] = body_clone(values[j + 1]);
-            }
-
-            free_expression(arms[j]->expression);
-            arms[j]->expression = values[j];
-            arms[j]->kind = ST_RETURN;
-        }
-    }
-}
-
 /* Keep a pure definition on the path that needs it. If the left side of an
  * OR succeeds and its arm returns, the right side and later uses are dead. */
 static void body_sink_guard_value(Statement *s)
@@ -5357,57 +5243,6 @@ static Statement *body_last_action(Statement *s)
     }
 
     return last;
-}
-
-/* A terminal store to a private return home can return its value directly */
-static int body_return_last_store(Statement *s, Symbol *home)
-{
-    if (!s)
-        return 0;
-    if (s->kind == ST_BLOCK)
-        return body_return_last_store(body_last_action(s->body), home);
-    if (s->kind == ST_IF) {
-        int yes = body_return_last_store(body_last_action(s->body), home);
-        int no = body_return_last_store(body_last_action(s->alternate), home);
-
-        return yes || no;
-    }
-
-    Expr *store = s->expression;
-
-    if (s->kind != ST_EXPR || !store || store->kind != EX_ASSIGN || store->op ||
-        store->left->kind != EX_OBJECT || store->left->symbol != home)
-        return 0;
-
-    s->kind = ST_RETURN;
-    s->expression = convert(store->right, unqualified_value(home->type));
-    store->right = NULL;
-    free_expression(store);
-    return 1;
-}
-
-static int body_terminal_return_stores(Statement *body)
-{
-    if (body->kind != ST_BLOCK)
-        return 0;
-
-    for (Statement *s = body->body; s; s = s->next) {
-        Statement *next = s->next;
-
-        while (next && next->kind == ST_EMPTY) {
-            next = next->next;
-        }
-
-        if (next && next->kind == ST_RETURN && next->expression &&
-            next->expression->kind == EX_OBJECT && (s->kind == ST_IF || s->kind == ST_BLOCK)) {
-            Symbol *home = next->expression->symbol;
-
-            if (body_private(home) && home->scope && body_return_last_store(s, home))
-                return 1;
-        }
-    }
-
-    return 0;
 }
 
 static int body_forward_branch_values(Statement *s)
@@ -5563,7 +5398,7 @@ static Statement **body_counted_tail(Statement *s)
 {
     Statement **tail = &s->body;
 
-    while (*tail && (*tail)->kind == ST_BLOCK && !(*tail)->next && !(*tail)->inline_callee) {
+    while (*tail && (*tail)->kind == ST_BLOCK && !(*tail)->next) {
         tail = &(*tail)->body;
     }
 
@@ -5571,7 +5406,7 @@ static Statement **body_counted_tail(Statement *s)
         tail = &(*tail)->next;
     }
 
-    return *tail && (*tail)->kind == ST_EXPR && !(*tail)->inline_callee ? tail : NULL;
+    return *tail && (*tail)->kind == ST_EXPR ? tail : NULL;
 }
 
 static int32_t body_index_constant(uint32_t bits, Type t)
@@ -5719,13 +5554,13 @@ static void body_clip_counted_loop(Statement *s)
 
     end = limit;
 
-    while (*arm && (*arm)->kind == ST_BLOCK && !(*arm)->next && !(*arm)->inline_callee) {
+    while (*arm && (*arm)->kind == ST_BLOCK && !(*arm)->next) {
         arm = &(*arm)->body;
     }
 
     guard = *arm;
 
-    if (!guard || guard->next || guard->kind != ST_IF || guard->alternate || guard->inline_callee ||
+    if (!guard || guard->next || guard->kind != ST_IF || guard->alternate ||
         scalar_writes(guard->body, index) || contains_break(guard->body))
         return;
 
@@ -5967,19 +5802,19 @@ static void body_counted_loops(Statement **head)
         Expr *init, *test;
         uint32_t zero;
 
-        while (initial && initial->kind == ST_BLOCK && !initial->inline_callee &&
+        while (initial && initial->kind == ST_BLOCK &&
                (initial == s || !initial->next)) {
             initial = initial->body;
         }
 
         /* From zero, an unsigned j < n enters exactly when n is nonzero */
-        if (!cg.function->jump_label_count && initial && !initial->inline_callee &&
+        if (!cg.function->jump_label_count && initial &&
             initial->kind == ST_EXPR && (initial == s || !initial->next) &&
             (init = initial->expression) && init->kind == EX_ASSIGN && !init->op &&
             init->left->kind == EX_OBJECT && body_private(init->left->symbol) &&
             integer_constant(init->right, &zero) && !zero && guard && guard->kind == ST_IF &&
-            !guard->alternate && !guard->inline_callee && (loop = body_single(guard->body)) &&
-            loop->kind == ST_DO && !loop->next && !body_has_inline_region(guard->body) &&
+            !guard->alternate && (loop = body_single(guard->body)) &&
+            loop->kind == ST_DO && !loop->next &&
             !body_has_continue(loop->body) &&
             body_counted_test(test = loop->expression, init->left->symbol) && test->op == '<' &&
             test->right->kind == EX_OBJECT && test->right->symbol != init->left->symbol &&
@@ -6742,7 +6577,7 @@ static void body_forward_shift_offset(Statement *s)
         body_forward_shift_offset(s->body);
         body_forward_shift_offset(s->alternate);
 
-        while (assignment && assignment->kind == ST_BLOCK && !assignment->inline_callee) {
+        while (assignment && assignment->kind == ST_BLOCK) {
             assignment = assignment->body;
         }
 
@@ -7498,7 +7333,7 @@ static Expr *body_long_double_definition(Statement *s)
     Expr *def = s ? s->expression : NULL, *input;
     Symbol *v;
 
-    if (!s || s->kind != ST_EXPR || s->inline_callee || !def || def->kind != EX_ASSIGN || def->op ||
+    if (!s || s->kind != ST_EXPR || !def || def->kind != EX_ASSIGN || def->op ||
         def->left->kind != EX_OBJECT || volatile_expression(def) ||
         !(input = doubled_long_source(def->right)) || input->kind != EX_DEREF ||
         input->type.base != TY_LONG || input->type.pointers || input->type.banked ||
@@ -7517,7 +7352,7 @@ static int body_long_double_store(Statement *s, Expr *def, Expr *input)
 {
     Expr *store = s ? s->expression : NULL;
 
-    return s && s->kind == ST_EXPR && !s->inline_callee && store && store->kind == EX_ASSIGN &&
+    return s && s->kind == ST_EXPR && store && store->kind == EX_ASSIGN &&
            !store->op && store->right->kind == EX_OBJECT &&
            store->right->symbol == def->left->symbol && !volatile_expression(store) &&
            body_equal(store->left, input);
@@ -7892,9 +7727,6 @@ static int body_entry_prefix(Statement *s, BodyFacts *facts, int startup)
         }
 
         if (s->kind == ST_EXPR && e) {
-            if (e->kind == EX_CALL && !e->left && e->symbol && e->arg_count)
-                body_fold_literal_arguments(e, 1);
-
             body_split_commas(s);
             e = s->expression;
 
@@ -8485,7 +8317,7 @@ static void body_recursive_literal_exit(Expr *call)
     }
 
     for (Statement *s = body_single(f->body); s; s = s->next) {
-        if (s->kind == ST_EMPTY || (s->kind == ST_BLOCK && !s->body && !s->inline_callee))
+        if (s->kind == ST_EMPTY || (s->kind == ST_BLOCK && !s->body))
             continue;
         if (s->kind != ST_IF || s->alternate || !literal_integer_tree(s->expression))
             break;
@@ -8581,8 +8413,7 @@ static void body_simplify_branches(Statement *s, Type result)
         Statement *yes = body_single(s->body), *no = body_single(s->alternate);
         uint32_t a, b;
 
-        if (s->kind != ST_IF || !yes || !no || body_has_inline_region(s->body) ||
-            body_has_inline_region(s->alternate) || !literal_integer_tree(s->expression) ||
+        if (s->kind != ST_IF || !yes || !no || !literal_integer_tree(s->expression) ||
             body_effect(s->expression))
             continue;
 
@@ -8661,8 +8492,7 @@ static int body_trim_after_exit(Statement *s)
  * outer updates in that arm and test the invariant length just once. */
 static void body_guard_empty_inner_loop(Function *f)
 {
-    if (cg.parser->no_known_values || f->jump_label_count || body_asm_statements(f->body) ||
-        statement_inline_markers(f->body))
+    if (cg.parser->no_known_values || f->jump_label_count || body_asm_statements(f->body))
         return;
 
     for (Statement *outer = body_single(f->body); outer; outer = outer->next) {
@@ -8840,357 +8670,6 @@ static void body_optimize(Function *f)
     }
 }
 
-/* Adjacent private selections can share one unchanged pure predicate. Keep
- * both assignments on their original selected path; never speculate an arm. */
-static Expr *body_selection_choice(Expr *e)
-{
-    while (e && e->kind == EX_CAST && !e->type.pointers && reg_width(e->type) == 2) {
-        e = e->left;
-    }
-
-    return e && e->kind == EX_CHOOSE ? e : NULL;
-}
-
-static Expr *body_selection_arm(Expr *e, int yes)
-{
-    Expr *copy = body_clone(e), **at = &copy, *choice, *arm;
-
-    while ((*at)->kind == EX_CAST) {
-        at = &(*at)->left;
-    }
-
-    choice = *at;
-    arm = body_clone(yes ? choice->right : choice->third);
-    free_expression(choice);
-    *at = arm;
-    return copy;
-}
-
-static int body_selection(Statement *s)
-{
-    Expr *e = s ? s->expression : NULL;
-
-    return s && s->kind == ST_EXPR && e && e->kind == EX_ASSIGN && !e->op &&
-           e->left->kind == EX_OBJECT && body_private(e->left->symbol) && !e->left->type.pointers &&
-           reg_width(e->type) == 2 && body_selection_choice(e->right) && indexed_pure(e->right);
-}
-
-static void body_fuse_selections(Statement *s)
-{
-    for (; s; s = s->next) {
-        Expr *a, *b, *x, *y;
-        Statement *next, *yes, *no, *tail;
-
-        body_fuse_selections(s->initial);
-        body_fuse_selections(s->body);
-        body_fuse_selections(s->alternate);
-
-        if (!body_selection(s) || !body_selection(s->next))
-            continue;
-
-        next = s->next;
-        a = s->expression;
-        b = next->expression;
-        x = body_selection_choice(a->right);
-        y = body_selection_choice(b->right);
-
-        if (!body_equal(x->left, y->left) || loop_mentions(x->left, a->left->symbol) ||
-            a->left->symbol == b->left->symbol)
-            continue;
-
-        yes = body_statement(ST_EXPR, s->location);
-        yes->expression = body_clone(a);
-        free_expression(yes->expression->right);
-        yes->expression->right = body_selection_arm(a->right, 1);
-        tail = body_statement(ST_EXPR, next->location);
-        tail->expression = body_clone(b);
-        free_expression(tail->expression->right);
-        tail->expression->right = body_selection_arm(b->right, 1);
-        yes->next = tail;
-        no = body_statement(ST_EXPR, s->location);
-        no->expression = body_clone(a);
-        free_expression(no->expression->right);
-        no->expression->right = body_selection_arm(a->right, 0);
-        tail = body_statement(ST_EXPR, next->location);
-        tail->expression = body_clone(b);
-        free_expression(tail->expression->right);
-        tail->expression->right = body_selection_arm(b->right, 0);
-        no->next = tail;
-        s->kind = ST_IF;
-        s->expression = body_clone(x->left);
-        s->body = yes;
-        s->alternate = no;
-        s->next = next->next;
-        free_expression(a);
-        free_expression(b);
-        free(next);
-        code("; fused private selections\n");
-    }
-}
-
-static void body_shared_selections(Function *f)
-{
-    if (!cg.parser->no_body_optimizations && !cg.parser->no_strength_reduction &&
-        !f->symbol->interrupt && !statement_has_case(f->body))
-        body_fuse_selections(f->body);
-}
-
-/* Split a short loop when a private word's constant choice feeds repeated
- * XORs. The zero arm loses those operations and the other uses immediates. */
-static unsigned body_xor_uses(Expr *e, Symbol *mask)
-{
-    if (!e)
-        return 0;
-    if (e->kind == EX_BINARY && e->op == '^' &&
-        ((e->left->kind == EX_OBJECT && e->left->symbol == mask) ||
-         (e->right->kind == EX_OBJECT && e->right->symbol == mask)))
-        return 1;
-
-    return body_xor_uses(e->left, mask) + body_xor_uses(e->right, mask) +
-           body_xor_uses(e->third, mask);
-}
-
-static int body_mask_loop_cost(Statement *s, Symbol *mask, unsigned *uses, unsigned *budget)
-{
-    for (; s; s = s->next) {
-        if (!*budget || s->inline_callee ||
-            (s->kind != ST_BLOCK && s->kind != ST_EMPTY && s->kind != ST_EXPR && s->kind != ST_IF))
-            return 0;
-
-        --*budget;
-
-        *uses += body_xor_uses(s->expression, mask);
-        if (!body_mask_loop_cost(s->body, mask, uses, budget) ||
-            !body_mask_loop_cost(s->alternate, mask, uses, budget))
-            return 0;
-    }
-
-    return 1;
-}
-
-static void body_split_xor_loops(Statement *s)
-{
-    for (; s; s = s->next) {
-        Expr *def = s->expression, *choice, *yes_value, *no_value;
-        Statement *loop = s->next, *copy;
-        Symbol *mask;
-
-        unsigned uses = 0, budget = 32;
-        uint32_t yes, no;
-
-        if (s->kind == ST_SWITCH)
-            continue;
-
-        body_split_xor_loops(s->body);
-        body_split_xor_loops(s->alternate);
-
-        if (s->kind != ST_EXPR || !def || def->kind != EX_ASSIGN || def->op ||
-            def->left->kind != EX_OBJECT || !word_integer(def->left->type) ||
-            !(choice = body_selection_choice(def->right)) ||
-            !integer_constant(choice->right, &yes) || !integer_constant(choice->third, &no) ||
-            (yes == 0) == (no == 0) || !loop || loop->kind != ST_FOR || loop->initial ||
-            volatile_statement(loop->body))
-            continue;
-
-        mask = def->left->symbol;
-
-        if (!body_private(mask) || scalar_writes(cg.function->body, mask) != 1 ||
-            !body_mask_loop_cost(loop->body, mask, &uses, &budget) || uses < 2 ||
-            statement_references(cg.function->body, mask) != uses + 1)
-            continue;
-
-        s->next = loop->next;
-        loop->next = NULL;
-        copy = body_clone_statements(loop);
-        s->kind = ST_IF;
-        s->expression = body_clone(choice->left);
-        s->body = loop;
-        s->alternate = copy;
-        yes_value = body_selection_arm(def->right, 1);
-        no_value = body_selection_arm(def->right, 0);
-        body_cursor_substitute(loop, NULL, mask, yes_value);
-        body_cursor_substitute(copy, NULL, mask, no_value);
-        free_expression(yes_value);
-        free_expression(no_value);
-        free_expression(def);
-        scalar_refold(loop);
-        scalar_refold(copy);
-        code("; specialized loop for a constant XOR mask\n");
-    }
-}
-
-/* Evaluate a single-use clamped value at its word combine. Its inputs are
- * private and unchanged across the intervening straight-line guards. */
-static int body_stable_word(Expr *e, Statement *between)
-{
-    if (!word_integer(e->type) || volatile_expression(e))
-        return 0;
-    if (e->kind == EX_INT)
-        return 1;
-    if (e->kind == EX_OBJECT)
-        return body_private(e->symbol) && !scalar_writes(between, e->symbol);
-    if (e->kind == EX_CAST)
-        return body_stable_word(e->left, between);
-
-    return e->kind == EX_BINARY && basic_integer_op(e->op) && body_stable_word(e->left, between) &&
-           body_stable_word(e->right, between);
-}
-
-static void body_keep_clamps(Statement *s)
-{
-    for (; s; s = s->next) {
-        Expr *def = s->expression, *test, *update, *combine, *choice;
-        Statement *guard, *use;
-        Symbol *value;
-        uint32_t limit, constant;
-
-        if (s->kind == ST_SWITCH)
-            continue;
-
-        body_keep_clamps(s->body);
-        body_keep_clamps(s->alternate);
-
-        if (s->kind != ST_EXPR || !def || def->kind != EX_ASSIGN || def->op ||
-            def->left->kind != EX_OBJECT || !word_integer(def->left->type) ||
-            !def->left->type.is_unsigned || !body_private(value = def->left->symbol) ||
-            statement_references(cg.function->body, value) != 4 ||
-            !body_stable_word(def->right, s->next))
-            continue;
-
-        for (guard = s->next; guard && guard->kind == ST_IF && !guard->alternate;
-             guard = guard->next) {
-            if (expression_references(guard->expression, value))
-                break;
-            if (!single_statement(guard->body) || single_statement(guard->body)->next ||
-                !plain_assignment(guard->body))
-                break;
-        }
-
-        if (!guard || guard->kind != ST_IF || guard->alternate || !(test = guard->expression) ||
-            test->kind != EX_BINARY ||
-            (test->op != TOK_GE && test->op != TOK_LE && test->op != '<' && test->op != '>') ||
-            !body_equal(test->left, def->left) || !integer_constant(test->right, &limit) ||
-            !(update = plain_assignment(guard->body)) || single_statement(guard->body)->next ||
-            !body_equal(update->left, def->left) || !integer_constant(update->right, &constant))
-            continue;
-
-        use = guard->next;
-
-        if (!use || (use->kind != ST_EXPR && use->kind != ST_RETURN))
-            continue;
-
-        combine = use->expression;
-
-        if (combine && combine->kind == EX_ASSIGN && !combine->op && !body_effect(combine->left))
-            combine = combine->right;
-        if (combine && combine->kind == EX_BINARY && combine->op == '^' &&
-            body_stable_word(combine->right, NULL))
-            combine = combine->left;
-        if (!combine || combine->kind != EX_BINARY || combine->op != '|' ||
-            !body_equal(combine->right, def->left) || combine->left->kind != EX_OBJECT ||
-            !body_private(combine->left->symbol) || volatile_expression(use->expression) ||
-            !word_integer(combine->type))
-            continue;
-
-        choice = new_expr(EX_CHOOSE, guard->location, def->left->type);
-        choice->left = body_clone(test);
-        choice->right = body_clone(update->right);
-        choice->third = convert(body_clone(def->right), def->left->type);
-        body_cursor_replace(&choice->left, value, choice->third);
-        free_expression(combine->right);
-        combine->right = choice;
-        free_expression(def);
-        s->expression = NULL;
-        s->kind = ST_EMPTY;
-        free_expression(guard->expression);
-        guard->expression = NULL;
-        free_statements(guard->body);
-        guard->body = NULL;
-        guard->kind = ST_EMPTY;
-        code("; forward bounded word into combine\n");
-    }
-}
-
-static void body_reuse_addresses(Function *f)
-{
-    unsigned temps = 0;
-
-    if (cg.parser->no_value_reuse || cg.parser->no_strength_reduction ||
-        cg.parser->no_body_optimizations || f->symbol->interrupt || statement_has_case(f->body))
-        return;
-
-    /* Named-object value selection must see the array base before address CSE
-     * hides it behind a pointer temporary. Remaining addresses still share. */
-    if (f->body->kind == ST_BLOCK)
-        body_address_cse(f, &f->body->body, &temps);
-}
-
-/* Whole-function byte bounds require every write to an unescaped private
- * scalar to be a proven byte. Ascending iteration proves copy/cast chains;
- * parameters, updates and escaped/volatile objects remain unknown. */
-static void body_byte_writes_expr(Expr *e, unsigned char *seen, unsigned char *bad)
-{
-    unsigned i;
-
-    if (!e)
-        return;
-
-    if ((e->kind == EX_ASSIGN || e->kind == EX_PRE || e->kind == EX_POST) &&
-        e->left->kind == EX_OBJECT) {
-        unsigned n = body_symbol(e->left->symbol);
-        seen[n] = 1;
-
-        if (e->kind != EX_ASSIGN || e->op || !unsigned_byte_value(e->right))
-            bad[n] = 1;
-    }
-
-    body_byte_writes_expr(e->left, seen, bad);
-    body_byte_writes_expr(e->right, seen, bad);
-    body_byte_writes_expr(e->third, seen, bad);
-
-    for (i = 0; i < e->arg_count; ++i) {
-        body_byte_writes_expr(e->args[i], seen, bad);
-    }
-}
-
-static void body_byte_writes(Statement *s, unsigned char *seen, unsigned char *bad)
-{
-    for (; s; s = s->next) {
-        body_byte_writes_expr(s->expression, seen, bad);
-        body_byte_writes_expr(s->step, seen, bad);
-        body_byte_writes(s->initial, seen, bad);
-        body_byte_writes(s->body, seen, bad);
-        body_byte_writes(s->alternate, seen, bad);
-    }
-}
-
-static void body_byte_ranges(Function *f)
-{
-    unsigned round, i;
-    memset(byte_symbols, 0, sizeof byte_symbols);
-
-    if (cg.parser->no_body_optimizations)
-        return;
-
-    for (round = 0; round < 1024; ++round) {
-        unsigned char seen[1024] = {0}, bad[1024] = {0};
-        int changed = 0;
-
-        body_byte_writes(f->body, seen, bad);
-
-        for (i = 0; i < cg.parser->symbol_count; ++i) {
-            Symbol *v = &cg.parser->symbols[i];
-
-            if (!byte_symbols[i] && v->owner == f->id && !scalar_leaf_parameter(f, v) &&
-                body_private(v) && seen[i] && !bad[i])
-                byte_symbols[i] = 1, changed = 1;
-        }
-
-        if (!changed)
-            break;
-    }
-}
-
 /* Store comparison-only signed loop keys in unsigned order. Copies between
  * keys keep the representation, so a loop-carried key is biased only when
  * it is loaded from its original source. */
@@ -9198,148 +8677,3 @@ typedef struct {
     unsigned char live[1024], loop_use[1024];
     int changed, assembly;
 } OrderHomes;
-
-static int order_home(OrderHomes *homes, Expr *e)
-{
-    return e && e->kind == EX_OBJECT && homes->live[body_symbol(e->symbol)];
-}
-
-static int signed_word_order(Expr *e)
-{
-    Type t;
-
-    if (e->kind != EX_BINARY ||
-        (e->op != '<' && e->op != '>' && e->op != TOK_LE && e->op != TOK_GE))
-        return 0;
-
-    t = common_type(e->left->type, e->right->type);
-    return t.base == TY_INT && !t.is_unsigned && !t.pointers;
-}
-
-static Expr *order_bits(Expr *e, int biased)
-{
-    Type t = type(TY_INT, 0);
-    Expr *result;
-
-    t.is_unsigned = 1;
-    e = convert(e, t);
-
-    if (biased)
-        return e;
-    if (e->kind == EX_INT) {
-        e->value ^= 0x8000;
-        return e;
-    }
-
-    result = new_expr(EX_BINARY, e->location, t);
-    result->op = '^';
-    result->left = e;
-    result->right = new_expr(EX_INT, e->location, t);
-    result->right->value = 0x8000;
-    return result;
-}
-
-static void order_expr(OrderHomes *homes, Expr *e, int loop, int rewrite)
-{
-    unsigned i;
-
-    if (!e)
-        return;
-    if (order_home(homes, e)) {
-        homes->live[body_symbol(e->symbol)] = 0;
-        homes->changed = 1;
-        return;
-    }
-    if (e->kind == EX_CALL && e->symbol && !strcmp(e->symbol->name, "$basic_asm"))
-        homes->assembly = 1;
-
-    if (signed_word_order(e)) {
-        int left = order_home(homes, e->left), right = order_home(homes, e->right);
-
-        if (!left)
-            order_expr(homes, e->left, loop, rewrite);
-        if (!right)
-            order_expr(homes, e->right, loop, rewrite);
-        if (loop && left)
-            homes->loop_use[body_symbol(e->left->symbol)] = 1;
-        if (loop && right)
-            homes->loop_use[body_symbol(e->right->symbol)] = 1;
-
-        if (rewrite && (left || right)) {
-            e->left = order_bits(e->left, left);
-            e->right = order_bits(e->right, right);
-        }
-
-        return;
-    }
-
-    order_expr(homes, e->left, loop, rewrite);
-    order_expr(homes, e->right, loop, rewrite);
-    order_expr(homes, e->third, loop, rewrite);
-
-    for (i = 0; i < e->arg_count; ++i) {
-        order_expr(homes, e->args[i], loop, rewrite);
-    }
-}
-
-static void order_statements(OrderHomes *homes, Statement *s, int loop, int rewrite)
-{
-    for (; s; s = s->next) {
-        Expr *e = s->expression;
-        int inside = loop || s->kind == ST_FOR || s->kind == ST_WHILE || s->kind == ST_DO;
-
-        if (s->kind == ST_EXPR && e && e->kind == EX_ASSIGN && !e->op &&
-            order_home(homes, e->left)) {
-            int copy = order_home(homes, e->right);
-
-            if (!copy)
-                order_expr(homes, e->right, inside, rewrite);
-            if (rewrite && !copy)
-                e->right = convert(order_bits(e->right, 0), e->left->type);
-        } else
-            order_expr(homes, e, inside, rewrite);
-
-        order_expr(homes, s->step, inside, rewrite);
-        order_statements(homes, s->initial, loop, rewrite);
-        order_statements(homes, s->body, inside, rewrite);
-        order_statements(homes, s->alternate, inside, rewrite);
-    }
-}
-
-static void body_order_homes(Function *f)
-{
-    OrderHomes homes = {0};
-
-    unsigned i;
-
-    if (cg.parser->no_body_optimizations || cg.parser->no_strength_reduction ||
-        f->symbol->interrupt)
-        return;
-
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
-        Symbol *v = &cg.parser->symbols[i];
-
-        if (v->owner == f->id && v->type.base == TY_INT && !v->type.is_unsigned &&
-            !v->type.is_bool && !v->type.pointers && body_private(v) &&
-            !scalar_leaf_parameter(f, v))
-            homes.live[i] = 1;
-    }
-
-    do {
-        homes.changed = 0;
-        memset(homes.loop_use, 0, sizeof homes.loop_use);
-        order_statements(&homes, f->body, 0, 0);
-
-        if (homes.assembly)
-            return;
-
-        for (i = 0; i < cg.parser->symbol_count; ++i) {
-            if (homes.live[i] && !homes.loop_use[i]) {
-                homes.live[i] = 0;
-                homes.changed = 1;
-            }
-        }
-    } while (homes.changed);
-
-    order_statements(&homes, f->body, 0, 1);
-}

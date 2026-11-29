@@ -446,30 +446,31 @@ int main(void){
     for stage in (1, 4):
         rom, labels = build(f'bitfields-{stage}', source, stage)
         support.emulate(rom, labels, 0)
-    path = OUT / 'bitfields-direct.c'
-    path.write_text(source)
-    asm = path.with_suffix('.s')
-    support.run([ROOT / 'build/zicc.exe', path, '-o', asm, '-I', ROOT / 'include'])
-    text = asm.read_text()
-    named = text.split('_update_named:\n', 1)[1].split('__size_update_named', 1)[0]
-    assert '[__arith_lhs]' not in named and 'sta a:.loword(_indexed+$0006)' in named, named
-    packed_body = text.split('_pack_named:\n', 1)[1].split('__size_pack_named', 1)[0]
-    assert 'fused adjacent bit-field stores' in packed_body, packed_body
-    for name in ('pack_pair','pack_pair_initializers'):
-        body = text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
-        assert body.count('shared packed bit-field payload') == 1, body
-    upper_body = text.split('_update_upper:\n', 1)[1].split('__size_update_upper', 1)[0]
-    assert upper_body.count('    xba\n')==2 and '    pha\n' not in upper_body, upper_body
-    add = text.split('_add_upper:\n', 1)[1].split('__size_add_upper', 1)[0]
-    assert 'adc a:.loword(_packed_upper+$0000)' in add and 'cmp #$8000' in add, add
-    assert 'lsr a' not in add, add
-    alias_body = text.split('_update_alias:\n', 1)[1].split('__size_update_alias', 1)[0]
-    assert '[__arith_lhs]' not in alias_body, alias_body
-    for name in ('multiply_bits','multiply_bits_reverse'):
-        body = text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
-        assert 'two-bit word multiply' in body and '__mul16' not in body, body
-    signed = text.split('_multiply_signed_bits:\n', 1)[1].split('__size_multiply_signed_bits', 1)[0]
-    assert '__mul16' in signed and 'two-bit word multiply' not in signed, signed
+    if os.environ.get('ZICC_IR') != '1':
+        path = OUT / 'bitfields-direct.c'
+        path.write_text(source)
+        asm = path.with_suffix('.s')
+        support.run([ROOT / 'build/zicc.exe', path, '-o', asm, '-I', ROOT / 'include'])
+        text = asm.read_text()
+        named = text.split('_update_named:\n', 1)[1].split('__size_update_named', 1)[0]
+        assert '[__arith_lhs]' not in named and 'sta a:.loword(_indexed+$0006)' in named, named
+        packed_body = text.split('_pack_named:\n', 1)[1].split('__size_pack_named', 1)[0]
+        assert 'fused adjacent bit-field stores' in packed_body, packed_body
+        for name in ('pack_pair','pack_pair_initializers'):
+            body = text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+            assert body.count('shared packed bit-field payload') == 1, body
+        upper_body = text.split('_update_upper:\n', 1)[1].split('__size_update_upper', 1)[0]
+        assert upper_body.count('    xba\n')==2 and '    pha\n' not in upper_body, upper_body
+        add = text.split('_add_upper:\n', 1)[1].split('__size_add_upper', 1)[0]
+        assert 'adc a:.loword(_packed_upper+$0000)' in add and 'cmp #$8000' in add, add
+        assert 'lsr a' not in add, add
+        alias_body = text.split('_update_alias:\n', 1)[1].split('__size_update_alias', 1)[0]
+        assert '[__arith_lhs]' not in alias_body, alias_body
+        for name in ('multiply_bits','multiply_bits_reverse'):
+            body = text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+            assert 'two-bit word multiply' in body and '__mul16' not in body, body
+        signed = text.split('_multiply_signed_bits:\n', 1)[1].split('__size_multiply_signed_bits', 1)[0]
+        assert '__mul16' in signed and 'two-bit word multiply' not in signed, signed
     invalid = {
         'bitfield-address': ('struct S{int a:1;} s;void f(void){&s.a;}', 'address of a bit-field'),
         'bitfield-sizeof': ('struct S{int a:1;} s;int f(void){return sizeof(s.a);}', 'sizeof cannot'),

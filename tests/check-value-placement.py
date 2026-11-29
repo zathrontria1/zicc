@@ -1,6 +1,6 @@
 """Cumulative scalar regions, recurrences, dual offsets and versioned facts."""
 from pathlib import Path
-import importlib.util,json,re
+import importlib.util,json,os,re
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('placement_support',ROOT/'tests/check-compiler.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
@@ -111,6 +111,34 @@ int main(void){uint16_t n,k;int16_t expected[16],oy[16],v;int8_t ev[16];uint8_t 
  }return 0;}
 '''
 def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+
+
+def check_ir_placement(assemblies):
+    selected = assemblies['selected']
+    no_lines = assemblies['no-lines']
+    branch = body(selected, 'branch_value')
+    assert 'jsr ' not in branch and 'jsl ' not in branch, branch
+
+    for name in ('offsets', 'pairs', 'byte_pairs'):
+        placed = body(selected, name)
+        unplaced = body(no_lines, name)
+        placed_instructions = len(re.findall(r'^    \w+', placed, re.M))
+        unplaced_instructions = len(re.findall(r'^    \w+', unplaced, re.M))
+        assert placed_instructions < unplaced_instructions, (name, placed, unplaced)
+
+    masked = body(selected, 'masked')
+    holes = body(selected, 'holes')
+    flags = body(selected, 'mask_flags')
+    assert 'and #$00FF' not in masked and 'and #$003F' in masked, masked
+    assert 'and #$00F0\n    clc\n    adc #$0011' in holes, holes
+    assert 'and #$00FF\n    clc\n    adc #$002A' in flags, flags
+
+    pending = body(selected, 'pending')
+    loads = list(re.finditer(r'(?m)^    lda a:(?:\$0000|\.loword\(_data\)),[xy]$', pending))
+    assert len(loads) == 1, pending
+    assert pending.index('sta a:.loword(_pulse)') < loads[0].start(), pending
+
+
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'placement-reference.c';host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)
@@ -119,7 +147,15 @@ def main():
  rows=[];assemblies={}
  for mode,flags in [('selected',[]),('no-lines',['--no-line-passes']),('no-body',['--no-body-optimizations']),('no-inline',['--no-inline'])]:
   _,rom,labels=c.compile_case('placement_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);c.emulate(rom,labels,0);assemblies[mode]=rom.with_suffix('.s').read_text();rows.append(dict(mode=mode,bytes=rom.stat().st_size))
- selected=assemblies['selected']
+ if os.environ.get('ZICC_IR') == '1':
+  check_ir_placement(assemblies)
+ else:
+  check_legacy_placement(assemblies['selected'])
+ (c.OUT/'value-placement.json').write_text(json.dumps(rows,indent=2)+'\n')
+ print('PASS value placement: 256 opaque vectors, flags, modular recurrences, two scaled offsets, signed-byte updates, exits, alias/index/call and same-expression barriers')
+
+
+def check_legacy_placement(selected):
  assert 'accumulator conditional join' in body(selected,'branch_value')
  assert 'second retained displacement:' in body(selected,'offsets')
  assert 'second retained displacement:' in body(selected,'pairs')
@@ -134,6 +170,4 @@ def main():
  assert '; coalesced recurrence home: low-byte observations' in selected
  assert 'inc z:__arith_' in body(selected,'masked_recurrence')
  assert 'inc z:__arith_' not in body(selected,'compared_recurrence')
- (c.OUT/'value-placement.json').write_text(json.dumps(rows,indent=2)+'\n')
- print('PASS value placement: 256 opaque vectors, flags, modular recurrences, two scaled offsets, signed-byte updates, exits, alias/index/call and same-expression barriers')
 if __name__=='__main__':main()

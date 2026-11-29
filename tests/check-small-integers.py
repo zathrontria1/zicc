@@ -110,7 +110,12 @@ def worker(args):
                     'signed-byte': ('__mul16', '__sdivmod16'),
                     'word': ('__mul16', '__udiv16', '__sdivmod16')}[args.worker]
         for name in required:
-            assert '.import ' + name + '\n' in assembly, name
+            if name == '__mul8':
+                hardware_multiply = ('sta f:$004202' in assembly and
+                                     'sta f:$004203' in assembly)
+                assert '.import __mul8\n' in assembly or hardware_multiply, name
+            else:
+                assert '.import ' + name + '\n' in assembly, name
         assert not re.search(r'\.import __(?:mul|[su]div|[su]mod)32\b', assembly), assembly
     rows_text = ','.join('{' + ','.join(map(str, row)) + '}' for row in rows)
     addresses = [labels[n] for n in ('a','b','p','uq','ur','sq','sr','valid')]

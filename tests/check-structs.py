@@ -137,7 +137,7 @@ int main(int argc,char **argv){
     exe = OUT/'inspect.exe'
     support.run([ROOT/'tools/msvc.cmd', '/nologo', '/std:c17', '/W4', '/WX', '/O2',
                  '/D_CRT_SECURE_NO_WARNINGS', '/Fo'+str(OUT)+'/', '/Fe'+str(exe),
-                 inspector, ROOT/'src/preprocess.c', ROOT/'src/relax.c'])
+                 inspector, ROOT/'src/preprocess.c', ROOT/'src/relax.c', *sorted((ROOT/'src/ir').glob('*.c'))])
     definitions = OUT/'definitions.c'
     definitions.write_text(LAYOUT)
     actual = support.run([exe, definitions]).stdout.splitlines()

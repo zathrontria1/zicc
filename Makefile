@@ -62,7 +62,8 @@ $(BIN_HEADERS): bin/include/%: include/% | bin/include
 build:
 	$(PYTHON) -c "from pathlib import Path; Path('$@').mkdir(exist_ok=True)"
 
-ZICC_SOURCES := $(wildcard src/*.c src/*.inc src/codegen/*.inc src/headers/*.h)
+ZICC_IR_C := $(wildcard src/ir/*.c)
+ZICC_SOURCES := $(wildcard src/*.c src/*.inc src/codegen/*.inc src/headers/*.h src/ir/*.c src/ir/*.h)
 
 ifeq ($(OS),Windows_NT)
 build/romtool$(EXE): tools/romtool.c tools/build-romtool.cmd | build
@@ -75,7 +76,7 @@ build/romtool: tools/romtool.c | build
 	$(CC) $(CFLAGS) -o "$@" tools/romtool.c
 
 build/zicc: $(ZICC_SOURCES) | build
-	$(CC) $(CFLAGS) -o "$@" src/main.c src/preprocess.c src/relax.c
+	$(CC) $(CFLAGS) -o "$@" src/main.c src/preprocess.c src/relax.c $(ZICC_IR_C)
 endif
 
 build/minimal.s: samples/minimal.c build/zicc$(EXE)
@@ -185,7 +186,7 @@ CHECK_OUTPUT ?=
 # Set CHECK_CHANGED=1 to run only suites whose inputs changed since their last pass
 CHECK_NO_CACHE ?=
 CHECK_CHANGED ?=
-.PHONY: check-prerequisites check-suites check-changed
+.PHONY: check-prerequisites check-suites check-changed check-ir
 ifeq ($(OS),Windows_NT)
 check:
 	+tools\check.cmd
@@ -195,6 +196,8 @@ check:
 endif
 check-changed:
 	+$(MAKE) --no-print-directory check CHECK_CHANGED=1
+
+check-ir: check
 
 check-prerequisites: smoke minimal prompt build/float_console.o build/libc.a \
 	build/arithmetic.o build/integers.o build/ieee_engine.o build/io.o build/tables.o build/decimal.o build/malloc.o build/free.o

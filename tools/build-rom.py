@@ -121,6 +121,9 @@ def compiler_executable():
 def compile_unit(source, asm, flags, cache_dir, stage, show, log, *, track_dependencies=False):
     log.keep_assembly.add(asm)
     compiler = compiler_executable()
+    flags = list(flags)
+    if os.environ.get('ZICC_IR_VERIFY') == '1' and '--ir-verify' not in flags:
+        flags.append('--ir-verify')
     command = [compiler, source, '-o', asm, '-I', ROOT / 'include', *flags]
     entry = None
     dependencies = {}
@@ -806,11 +809,11 @@ DEFAULT_ROUNDING_IMPORTS = {
 ROUNDING_READ = 'lda a:.loword(__fp_round_mode)'
 ROUNDING_SAFE_LINE = re.compile(
     r'\.(?:setcpu "65816"|a16|i16|segment "(?:CODE|RODATA)"|export _main)'
-    r'|(?:_main|cg_\w+|return_\w+):'
+    r'|(?:_main|cg_\w+|return_\w+)?:'
     r'|(?:cg_\w+|return_\w+) = \*|__size_main = \* - _main'
     r'|(?:lda|ldx|ldy|cmp|cpx|cpy|bit) #(?:\$[0-9A-Fa-f]+|[0-9]+)'
     r'|(?:lsr|asl|inc|dec) a|clc|sec|tax|tay|txa|tya|rts|rtl'
-    r'|b(?:cc|cs|eq|mi|ne|pl|ra|vc|vs) cg_\w+'
+    r'|b(?:cc|cs|eq|mi|ne|pl|ra|vc|vs) (?:cg_\w+|:\+)'
     r'|jmp \.loword\(cg_\w+\)|jml cg_\w+'
     r'|(?:jmp|jsr) \.loword\(_(?:abort|exit)\)|(?:jml|jsl) _(?:abort|exit)'
     r'|tsb a:\.loword\(__fp_exceptions\)|' + re.escape(ROUNDING_READ)

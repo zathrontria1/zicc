@@ -50,6 +50,17 @@
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA=0
 .endif
+; Push a converted near pointer, including the null representation
+.macro push_near_string_arg pointer
+    lda z:pointer
+    ldx #0
+    cmp #0
+    beq :+
+    ldx #$007E
+:
+    phx
+    pha
+.endmacro
 .macro next pointer
     inc z:pointer
     bne :+

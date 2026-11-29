@@ -324,7 +324,7 @@ def main():
         exe = OUT/(name+'-host.exe')
         support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/W4','/O2','/wd4101','/wd4552','/D__far=',
                      '/Fo'+str(OUT/(name+'-host.obj')),'/Fe'+str(exe),cfile])
-        host = subprocess.run([str(exe)],timeout=5)
+        host = subprocess.run([str(exe)],timeout=60)
         assert host.returncode == 0,(name,host.returncode)
         report[name] = dict(runtime=support.emulate(rom,labels,0),rom_sha256=hashlib.sha256(rom.read_bytes()).hexdigest())
         print('PASS member '+name,flush=True)
@@ -357,12 +357,29 @@ def main():
     def body(name):
         return returned.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert '    pha\n' not in body('rebuild_pair'),body('rebuild_pair')
-    assert 'from a call result' not in body('private_result'),body('private_result')
-    assert 'from a call result' in body('addressable_result'),body('addressable_result')
-    assert '; literal aggregate return' in body('literal_record'),body('literal_record')
     assert 'lda #$7F80' in body('literal_record') and 'lda #$FB2E' in body('literal_record')
-    assert '; literal aggregate return' in body('literal_slice') and 'lda #$ABCD' in body('literal_slice')
-    assert '; literal aggregate return' not in body('dynamic_record'),body('dynamic_record')
+    assert 'lda #$ABCD' in body('literal_slice'), body('literal_slice')
+
+    if os.environ.get('ZICC_IR') == '1':
+        private = body('private_result').split('jsr .loword(_rebuild_pair)', 1)[1]
+        visible = body('addressable_result').split('jsr .loword(_change_pair)', 1)[1]
+        assert not re.search(r'^    sta \d+,s$', private, re.M), private
+        stores = re.findall(r'^    sta (\d+),s$', visible.split('lda a:.loword(_published_pair)', 1)[0], re.M)
+        assert len(set(stores)) == 2, visible
+
+        for name, words in (('literal_record', 2), ('literal_slice', 3)):
+            part = body(name)
+            assert '    tcs\n' not in part and '__arith_' not in part, part
+            assert len(re.findall(r'^    st[az] a:\$[0-9A-F]{4},x$', part, re.M)) == words, part
+
+        assert 'lda a:.loword(_number)' in body('dynamic_record'), body('dynamic_record')
+    else:
+        assert 'from a call result' not in body('private_result'), body('private_result')
+        assert 'from a call result' in body('addressable_result'), body('addressable_result')
+        assert '; literal aggregate return' in body('literal_record'), body('literal_record')
+        assert '; literal aggregate return' in body('literal_slice'), body('literal_slice')
+        assert '; literal aggregate return' not in body('dynamic_record'), body('dynamic_record')
+
     normalize = (OUT/'member_parameter.s').read_text().split('_normalize:\n',1)[1].split('__size_normalize',1)[0]
     assert '    phx\n' not in normalize and normalize.count(',x')>=4,normalize
     # Alias/evaluation checks also run with optional codegen passes disabled

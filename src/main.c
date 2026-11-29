@@ -21,358 +21,7 @@ static int binary64_enabled;
 static int large_rom_objects;
 static unsigned sram_first_bank, sram_window_size, sram_capacity;
 #include "headers/relax.h"
-
-enum {
-    TOK_EOF = 256,
-    TOK_NAME,
-    TOK_NUMBER,
-    TOK_STRING,
-    TOK_INT,
-    TOK_VOID,
-    TOK_CHAR,
-    TOK_BOOL,
-    TOK_CONST,
-    TOK_STRUCT,
-    TOK_TYPEDEF,
-    TOK_EXTERN,
-    TOK_WHILE,
-    TOK_RETURN,
-    TOK_ELLIPSIS,
-    TOK_FLOAT,
-    TOK_DOUBLE,
-    TOK_LONG,
-    TOK_UNSIGNED,
-    TOK_SIGNED,
-    TOK_SHORT,
-    TOK_STATIC,
-    TOK_DPAGE,
-    TOK_IF,
-    TOK_ELSE,
-    TOK_SIZEOF,
-    TOK_INC,
-    TOK_DEC,
-    TOK_EQ,
-    TOK_NE,
-    TOK_LE,
-    TOK_GE,
-    TOK_LAND,
-    TOK_LOR,
-    TOK_SHL,
-    TOK_SHR,
-    TOK_ADDEQ,
-    TOK_SUBEQ,
-    TOK_MULEQ,
-    TOK_DIVEQ,
-    TOK_MODEQ,
-    TOK_ANDEQ,
-    TOK_OREQ,
-    TOK_XOREQ,
-    TOK_SHLEQ,
-    TOK_SHREQ,
-    TOK_BREAK,
-    TOK_CONTINUE,
-    TOK_FOR,
-    TOK_DO,
-    TOK_ARROW,
-    TOK_INTERRUPT,
-    TOK_ENUM,
-    TOK_UNION,
-    TOK_REGISTER,
-    TOK_AUTO,
-    TOK_GOTO,
-    TOK_SWITCH,
-    TOK_CASE,
-    TOK_DEFAULT,
-    TOK_FAR,
-    TOK_VOLATILE,
-    TOK_LORAM,
-    TOK_INLINE,
-    TOK_FORCEINLINE,
-    TOK_NOINLINE,
-    TOK_ATTRIBUTE,
-    TOK_HIRAM,
-    TOK_XBANKRAM,
-    TOK_SRAM
-};
-
-enum { INT_NONE, INT_NMI, INT_IRQ, INT_BRK, INT_COP };
-
-enum { WRAM_NONE, WRAM_HIRAM, WRAM_XBANK, WRAM_LORAM, WRAM_SRAM_FIRST };
-
-enum { MAX_WRAM_OBJECT = 0x1fe00, MAX_ROM_OBJECT = 0x400000 };
-
-/* The compiler uses TY_STRUCT for both structs and unions. The parser checks
- * Structure.is_union to lay out and initialize their members. */
-typedef enum {
-    TY_INT,
-    TY_VOID,
-    TY_CHAR,
-    TY_STRUCT,
-    TY_LONG,
-    TY_FLOAT,
-    TY_FUNCTION,
-    TY_LONGLONG,
-    TY_DOUBLE
-} BaseType;
-typedef struct Structure Structure;
-typedef struct Type Type;
-typedef struct FunctionType FunctionType;
-
-/* far_pointers tracks which pointers can reach other banks. The banked flag
- * tells us where the object lives without changing its C type. */
-struct Type {
-    BaseType base;
-    unsigned pointers, tag, array;
-    int constant, is_unsigned, is_volatile;
-    unsigned pointer_constants, pointer_volatiles, far_pointers;
-    int banked;
-    Structure *structure;
-    unsigned enum_tag;
-    Type *element;
-    int is_bool, is_short, is_plain_char;
-    unsigned bit_field_width;
-    FunctionType *signature;
-};
-
-struct FunctionType {
-    Type result;
-    int count, variadic;
-    char (*names)[64];
-    Type parameters[];
-};
-typedef struct Member Member;
-
-struct Member {
-    char name[64];
-    Type type;
-    unsigned offset, bit_width, bit_shift;
-    Member *next;
-};
-
-struct Structure {
-    char name[64];
-    unsigned size, complete, defining, owner, scope, active, is_enum, is_union;
-    Member *members;
-};
-
-typedef struct {
-    const char *path;
-    int line, column;
-} Location;
-
-typedef struct {
-    int kind;
-    Location location;
-    uint32_t number, number_high;
-    Type number_type;
-    char name[64];
-    unsigned char bytes[1024];
-    size_t length;
-} Token;
-typedef struct Symbol Symbol;
-typedef struct Relocation Relocation;
-
-struct Relocation {
-    unsigned offset, size;
-    int32_t addend;
-    Symbol *symbol;
-    struct String *string;
-    int far_value;
-    Relocation *next;
-};
-
-enum {
-    MAX_PARAMETERS = 127,
-    MAX_ARGUMENTS = 256,
-    STACK_BYTES = 1024,
-    MAX_RETURN_ADDRESS_BYTES = 3
-};
-
-struct Symbol {
-    char name[64], asm_name[128];
-    Type type;
-    int function, param_count, variadic, defined, used, external, dpage, internal, loram;
-    int old_style, copy_temporary, placement_used, runtime_ram, block_linkage, implicit_library;
-    int interrupt, called, zero_arguments_inert, address_taken, adapter_used;
-    int inline_hint, always_inline, noinline, noclone, inline_external;
-    int inline_instances, inline_omit;
-    int enumerator;
-    uint32_t enum_value;
-    unsigned owner, scope, offset;
-    int active;
-    unsigned char *initializer;
-    Relocation *relocations;
-    Symbol *storage;
-    int embedded, near_nowrap, wram, wram_near;
-    Type params[MAX_PARAMETERS];
-    char param_names[MAX_PARAMETERS][64];
-};
-
-typedef struct {
-    char name[64];
-    Type type;
-    unsigned owner, scope, active;
-} Alias;
-typedef struct String String;
-
-struct String {
-    unsigned id;
-    size_t size;
-    unsigned char *bytes;
-    int used;
-    String *next;
-};
-
-typedef enum {
-    EX_INT,
-    EX_STRING,
-    EX_OBJECT,
-    EX_ADDRESS,
-    EX_CALL,
-    EX_DEREF,
-    EX_CAST,
-    EX_UNARY,
-    EX_BINARY,
-    EX_ASSIGN,
-    EX_POST,
-    EX_PRE,
-    EX_CHOOSE,
-    EX_MEMBER,
-    EX_COMMA,
-    EX_VA_START,
-    EX_RESULT_ADDR,
-    EX_BITFIELD
-} ExprKind;
-typedef struct Expr Expr;
-
-typedef struct {
-    unsigned zero, one;
-    int32_t min, max;
-    int valid;
-} KnownValue;
-
-struct Expr {
-    ExprKind kind;
-    Type type;
-    Location location;
-    uint32_t value, value_high;
-    int op;
-    Symbol *symbol;
-    String *string;
-    Expr *args[MAX_ARGUMENTS];
-    unsigned arg_count;
-    Expr *left, *right, *third;
-    KnownValue known, range;
-    int known_no_conversion, known_nonnull, error_reported;
-};
-
-typedef enum {
-    ST_BLOCK,
-    ST_EMPTY,
-    ST_WHILE,
-    ST_RETURN,
-    ST_EXPR,
-    ST_IF,
-    ST_BREAK,
-    ST_CONTINUE,
-    ST_FOR,
-    ST_DO,
-    ST_SWITCH,
-    ST_CASE,
-    ST_GOTO,
-    ST_LABEL
-} StatementKind;
-typedef struct Statement Statement;
-
-struct Statement {
-    StatementKind kind;
-    Location location;
-    unsigned id;
-    Expr *expression, *step;
-    Statement *body, *next, *alternate, *initial;
-    Statement *cases, *case_next; /* non-owning switch label index */
-    Symbol *inline_callee; /* zero-byte execution marker */
-    uint32_t case_value, case_value_high;
-    unsigned case_label;
-    int is_default;
-    unsigned jump_label;
-};
-typedef struct JumpLabel JumpLabel;
-
-struct JumpLabel {
-    char name[64];
-    Location location;
-    unsigned id;
-    int defined;
-    JumpLabel *next;
-};
-typedef struct Function Function;
-
-struct Function {
-    Symbol *symbol;
-    Statement *body;
-    unsigned id, slots, frame, jump_label_count;
-    int uses_varargs, aggregate_abi, uses_bitfields, uses_wide, ipa_internal;
-    KnownValue ipa_known[16];
-    unsigned char ipa_known_valid[16];
-    JumpLabel *jump_labels;
-    Function *next;
-};
-
-typedef struct {
-    EmbeddedRange *embeds;
-    const char *path;
-    char *source;
-    size_t position;
-    int line, column;
-    unsigned next_id;
-    Token token;
-    Symbol symbols[1024];
-    unsigned symbol_count;
-    Alias aliases[64];
-    unsigned alias_count;
-    Structure tags[64];
-    unsigned tag_count;
-    char *paths[128];
-    unsigned path_count;
-    String *strings, **string_tail;
-    unsigned string_count;
-    Function *functions, **function_tail, *current;
-    unsigned function_count, scope, loop_depth, parse_depth;
-    Statement *current_switch;
-    char unit[64];
-    int no_strength_reduction;
-    int no_indexed_dpage;
-    int no_direct_dpage;
-    int no_indexed_operands;
-    int no_loop_index_retention;
-    int no_known_values;
-    int no_byte_shuffles, no_store_fusion;
-    int no_private_regions;
-    int no_value_reuse;
-    int no_branch_relaxation;
-    int no_divmod_reuse;
-    int no_register_loops;
-    int no_dp_counters;
-    int no_dp_homes;
-    int no_stack_frames;
-    int no_line_passes;
-    int rom_default_rounding;
-    int no_register_cursors;
-    int no_dp_summaries;
-    int no_index_elimination;
-    int no_region_homes;
-    int no_loop_unroll;
-    int no_body_optimizations;
-    int no_inline, c89_keywords;
-    int source_lto;
-    int no_copy_selection;
-    int no_bank_specialization;
-    int long_return;
-    const char *long_calls;
-    const char *runtime_objects;
-    const char *near_wram_objects;
-} Parser;
+#include "headers/ast.h"
 
 static Type type(BaseType base, unsigned pointers)
 {
@@ -1707,20 +1356,7 @@ static int register_argument(Symbol *s, unsigned index, Expr *value)
  * Address formation alone does not read the object being addressed. */
 static int volatile_type(Type t)
 {
-    Member *m;
-
-    if (object_volatile(t))
-        return 1;
-    if (t.array)
-        return volatile_type(array_element(t));
-
-    if (structure_object(t) && t.structure)
-        for (m = t.structure->members; m; m = m->next) {
-            if (volatile_type(m->type))
-                return 1;
-        }
-
-    return 0;
+    return ast_volatile_type(t);
 }
 
 static int volatile_expression(Expr *e);
@@ -1917,10 +1553,14 @@ int main(int argc, char **argv)
               "[--no-register-cursors] [--no-dp-summaries] [--no-index-elimination] "
               "[--no-region-homes] [--no-loop-unroll] [--no-body-optimizations] [--no-inline] "
               "[--lto] [--lto-source input.c] [--no-copy-selection] [--no-bank-specialization] "
-              "[--long-return] [--long-calls symbols]\n",
+              "[--long-return] [--long-calls symbols] [--ir] "
+              "[--ir-dump[=zir|mir|all]] [--ir-verify] [--ir-stats]\n",
               stderr);
         return EXIT_FAILURE;
     }
+
+    if (getenv("ZICC_IR_VERIFY") && !strcmp(getenv("ZICC_IR_VERIFY"), "1"))
+        p->ir_verify = 1;
 
     for (i = 4; i < (unsigned)argc; ++i) {
         if (!strcmp(argv[i], "-I") && i + 1 < (unsigned)argc)
@@ -2016,11 +1656,30 @@ int main(int argc, char **argv)
             p->no_copy_selection = 1;
         else if (!strcmp(argv[i], "--no-bank-specialization"))
             p->no_bank_specialization = 1;
+        else if (!strcmp(argv[i], "--ir")) {
+            // Retain the spelling for build scripts written during the migration
+        }
+        else if (!strcmp(argv[i], "--ir-verify"))
+            p->ir_verify = 1;
+        else if (!strcmp(argv[i], "--ir-stats"))
+            p->ir_stats = 1;
+        else if (!strcmp(argv[i], "--ir-dump") || !strcmp(argv[i], "--ir-dump=all"))
+            p->ir_dump = IR_DUMP_ALL;
+        else if (!strcmp(argv[i], "--ir-dump=zir"))
+            p->ir_dump = IR_DUMP_ZIR;
+        else if (!strcmp(argv[i], "--ir-dump=mir"))
+            p->ir_dump = IR_DUMP_MIR;
         else {
             fprintf(stderr, "unknown or incomplete option: %s\n", argv[i]);
             return EXIT_FAILURE;
         }
     }
+
+    p->binary64 = binary64_enabled;
+    p->large_rom_objects = large_rom_objects;
+    p->sram_first_bank = sram_first_bank;
+    p->sram_window_size = sram_window_size;
+    p->sram_capacity = sram_capacity;
 
     if (!include_directory)
         include_directory =

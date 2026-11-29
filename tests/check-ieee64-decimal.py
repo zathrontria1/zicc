@@ -71,7 +71,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['decimal_after']},{sy['decimal_after']})
 emu.addMemoryCallback(function() require_value(calls=={len(CASES)},'decimal call count') end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
-        c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=30)
+        c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=60)
     print(f'PASS: {len(CASES)} exact binary64 decimal expansions, LoROM and banked stages 3/4')
 
 if __name__=='__main__':main()

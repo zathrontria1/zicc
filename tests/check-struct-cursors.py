@@ -23,12 +23,13 @@ int sum(const struct Six *p,const struct Twelve *q,int start,int end){int total=
 int main(void){struct Six p[4];struct Twelve q[4];int i;
 for(i=0;i<4;++i){p[i].a=(short)(i+1);q[i].data.b=(short)(2*(i+1));}
 if(sum(p,q,1,4)!=274||sum(p,q,2,2)!=2||sum(p+1,q+1,-1,0)!=30||sum(0,0,0,0)!=0)return 1;return 0;}''',
-'local_rom':'''struct Six {short a,b,c;};const struct Six rom[3]={{1,2,3},{4,5,6},{7,8,9}};
+    'local_rom':'''struct Six {short a,b,c;};const struct Six rom[3]={{1,2,3},{4,5,6},{7,8,9}};
 const short words[3]={2,4,6};
-int main(void){struct Six local[3];int i,j,total=0;for(i=0;i<3;++i){local[i].a=(short)(i+1);total+=rom[i].b+words[i];}
+volatile int bias;volatile unsigned start;
+int main(void){struct Six local[3];int i,j,total=0,base=bias,first=start;for(i=0;i<3;++i){local[i].a=(short)(i+1+base);total+=rom[first+i].b+words[first+i];}
 for(i=0;i<3;++i){j=i;total+=local[j].a;}
 for(i=0;i<2;++i)total+=local[i+1].a;total+=local[i-1].a;
-if(total!=40||i!=2)return 1;return 0;}''',
+if(total!=40+6*base||i!=2)return 1;return 0;}''',
 'recursive':S+'''unsigned long run(const struct Item *p,int depth){int i;unsigned long total=0;for(i=0;i<3;++i){total+=p[i].price;if(depth)total+=run(p,depth-1);}return total;}
 int main(void){struct Item p[3];p[0].price=1UL;p[1].price=2UL;p[2].price=3UL;return run(p,2)!=78UL;}''',
 'escaped_index':S+'''int *escaped;void bump(int *p){escaped=p;++*p;}
@@ -39,12 +40,13 @@ int main(void){struct Item a[2],b[2];a[0].value=1;a[1].value=2;b[0].value=10;b[1
 'escaped_base':S+'''struct Item **escaped;void swap(struct Item **p,struct Item *q){escaped=p;*p=q;}
 int run(struct Item *p,struct Item *q){int i,total=0;for(i=0;i<2;++i){total+=p[i].value;swap(&p,q);}escaped=0;return total;}
 int main(void){struct Item a[2],b[2];a[0].value=1;a[1].value=2;b[0].value=10;b[1].value=20;return run(a,b)!=21;}''',
-'wrap':S+'''int main(void){struct Item a[2];unsigned short i=65535U;int k=0,total=0;a[0].value=9;a[1].value=13;while(k<3){++i;if(i<2)total+=a[i].value;k++;}return i!=2||total!=22;}''',
+'wrap':S+'''volatile int limit=3;int main(void){struct Item a[2];unsigned short i=65535U;int k=0,total=0;a[0].value=9;a[1].value=13;while(k<limit){++i;if(i<2)total+=a[i].value;k++;}return i!=2||total!=22;}''',
 'negative':S+'''int run(const struct Item *p,int i){int total=0;while(i<1){total+=p[i].value;++i;}return total;}
-int main(void){struct Item a[3];a[0].value=2;a[1].value=3;a[2].value=5;if(run(a+1,-1)!=5||run(a,1)!=0||run(0,1)!=0)return 1;return 0;}''',
+int main(void){struct Item a[8];int k;for(k=0;k<8;++k)a[k].value=(short)(k+1);if(run(a+7,-7)!=36||run(a,1)!=0||run(0,1)!=0)return 1;return 0;}''',
 }
 CASES['control_six']=CASES['control'].replace(S,'struct Item {short value;unsigned short tag;short extra;};')
 CASES['values_six']=CASES['values'].replace(S,'struct Item {short value;unsigned short tag;short extra;};')
+CASES['byte_index_wrap'] = (ROOT / 'tests/cursor_byte_wrap.c').read_text()
 
 # The selector must be independent of function/field names and layout, preserve
 # signed widening and modulo-32-bit arithmetic, and decline observable indices,
@@ -79,42 +81,140 @@ unsigned long reduce''')
      .replace('return 4;return 0;','return 4;return visits!=18U;'),False),
 }
 def body(assembly,name):return assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+def check_ir_cursor(name, pair):
+    assembly = pair['on']['assembly']
+
+    if name == 'byte_index_wrap':
+        assert re.search(r'^    (?:lda|adc) f:_rom,x$', assembly, re.M), name
+        return
+    elif name == 'strides':
+        loop = body(assembly, 'sum')
+        assert 'adc #$0006' in loop and 'adc #$000C' in loop, name
+    elif name == 'local_rom':
+        assert 'lda f:_rom+$0002,x' in assembly and 'adc f:_words,x' in assembly, name
+    elif name == 'mutated_base':
+        loop = body(assembly, 'run')
+        assert 'lda a:$0000,x' in loop and 'adc a:$0000,x' in loop, name
+        return
+    elif name in ('escaped_index', 'wrap'):
+        loop = body(assembly, 'main' if name == 'wrap' else 'run')
+        assert '    asl a' in loop, name
+        return
+    elif name == 'escaped_base':
+        escaped = body(assembly, 'run')
+        assert 1 <= escaped.count('sta a:.loword(_escaped)') <= 2 and 'stz a:.loword(_escaped)' in escaped, name
+        return
+    else:
+        stride = 6 if name.endswith('_six') else 8
+        assert f'adc #${stride:04X}' in body(assembly, 'run'), name
+
+    assert pair['on']['master_clocks'] <= pair['off']['master_clocks'], name
+
+    if pair['on']['master_clocks'] == pair['off']['master_clocks']:
+        assert pair['on']['code_bytes'] <= pair['off']['code_bytes'], name
+
+
+def check_ir_reduction(name, pair, selected):
+    function = 'inventory_value' if name == 'catalog' else 'reduce'
+    after = body(pair['on']['assembly'], function)
+    before = body(pair['off']['assembly'], function)
+
+    if selected or name == 'cast_chain':
+        stride = 12 if name == 'stride_twelve' else 8
+        assert f'adc #${stride:04X}' in after and '    asl a' not in after, name
+        assert re.search(r'    dec [^\n]+\n    bne ', after), name
+        assert '    asl a' in before and pair['on']['master_clocks'] < pair['off']['master_clocks'], name
+    elif name == 'extra_call':
+        assert 'jsr .loword(_record_visit)' in after, name
+    elif name == 'changed_base':
+        assert '    asl a' in after, name
+    elif name == 'live_index':
+        assert '    inc ' in after, name
+    elif name == 'changed_bound':
+        assert '    dec ' in after, name
+
+
+def host_reference(name, source):
+    host = OUT / (name + '-host.c')
+    exe = host.with_suffix('.exe')
+    host.write_text(source)
+    strength.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
+                          '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
+    assert subprocess.run([str(exe)]).returncode == 0, name
+
+
+def measure(name, source, report):
+    pair = {kind: strength.build(name, source, kind == 'on', indexed_dpage=True) for kind in ('off', 'on')}
+    report[name] = {kind: {key: row[key] for key in ('master_clocks', 'code_bytes')} for kind, row in pair.items()}
+    return pair
+
+
 def main():
- parser=argparse.ArgumentParser();parser.add_argument('--baseline',type=Path);args=parser.parse_args()
- OUT.mkdir(parents=True, exist_ok=True);strength.OUT=OUT;report={};original=strength.support.run
- for name,source in CASES.items():
-  host=OUT/(name+'-host.c');host.write_text(source);exe=host.with_suffix('.exe')
-  original([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(host.with_suffix('.obj')),'/Fe'+str(exe),host]);assert subprocess.run([str(exe)]).returncode==0,name
-  pair={kind:strength.build(name,source,kind=='on',indexed_dpage=True) for kind in ('off','on')}
-  if name in ('escaped_index','mutated_base','escaped_base'):assert '; strength cursor' not in body(pair['on']['assembly'],'run'),name
-  else:assert '; strength cursor' in pair['on']['assembly'],name
-  if name=='strides':assert 'stride 6,' in pair['on']['assembly'] and 'stride 12,' in pair['on']['assembly']
-  if name=='local_rom':assert 'lda z:$0000,x' not in pair['on']['assembly']
-  if args.baseline:
-   def baseline(command,*a,**kw):
-    if Path(command[0]).name=='zicc.exe':command=[args.baseline,*command[1:]]
-    return original(command,*a,**kw)
-   try:strength.support.run=baseline;strength.build(name+'-baseline',source,True,indexed_dpage=True)
-   finally:strength.support.run=original
-  report[name]={kind:dict(master_clocks=v['master_clocks'],code_bytes=v['code_bytes']) for kind,v in pair.items()}
-  print('PASS struct cursor '+name,flush=True)
- for name,(source,selected) in REDUCTIONS.items():
-  host=OUT/(name+'-host.c');host.write_text(source);exe=host.with_suffix('.exe')
-  original([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(host.with_suffix('.obj')),'/Fe'+str(exe),host]);assert subprocess.run([str(exe)]).returncode==0,name
-  pair={kind:strength.build(name,source,kind=='on',indexed_dpage=True) for kind in ('off','on')}
-  assert ('; counted reduction:' in body(pair['on']['assembly'],'reduce'))==selected,name
-  assert '; counted reduction:' not in pair['off']['assembly'],name
-  if selected:
-   after=body(pair['on']['assembly'],'reduce')
-   assert 'frame 8' in after and '    pea $0000\n    pea $0000\n' in after and '    phx\n    lda a:' not in after
-   assert pair['on']['master_clocks']<pair['off']['master_clocks'],name
-  report[name]={kind:dict(master_clocks=v['master_clocks'],code_bytes=v['code_bytes']) for kind,v in pair.items()}
-  print('PASS counted reduction '+name,flush=True)
- catalog=(ROOT/'samples/structures_and_tables.c').read_text().replace(' __far ',' ').replace('const struct Item catalog','struct Item catalog');pair={kind:strength.build('catalog',catalog,kind=='on',indexed_dpage=True) for kind in ('off','on')}
- after=body(pair['on']['assembly'],'inventory_value');before=body(pair['off']['assembly'],'inventory_value')
- assert '; counted reduction: stride 8, frame 8' in after and '    adc #$0008\n' in after and '    asl a\n' not in after
- assert '    asl a\n' in before and pair['on']['master_clocks']<pair['off']['master_clocks']
- report['catalog']={k:dict(master_clocks=v['master_clocks'],code_bytes=v['code_bytes']) for k,v in pair.items()}
- (OUT/'results.json').write_text(json.dumps(dict(cases=report,compiler_sha256=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest(),baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest() if args.baseline else None),indent=2)+'\n')
- print(f'PASS: {len(CASES)} cursor and {len(REDUCTIONS)} counted-reduction MSVC/Mesen on/off cases, optional baseline, catalog shape/timing, alias/control-flow guards')
-if __name__=='__main__':main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--baseline', type=Path)
+    args = parser.parse_args()
+    ir = os.environ.get('ZICC_IR') == '1'
+    report = {}
+    OUT.mkdir(parents=True, exist_ok=True)
+    strength.OUT = OUT
+
+    for name, source in CASES.items():
+        host_reference(name, source)
+        pair = measure(name, source, report)
+
+        if ir:
+            check_ir_cursor(name, pair)
+        elif name == 'byte_index_wrap':
+            assert '_rom' in pair['on']['assembly'], name
+        elif name in ('escaped_index', 'mutated_base', 'escaped_base'):
+            assert '; strength cursor' not in body(pair['on']['assembly'], 'run'), name
+        else:
+            assert '; strength cursor' in pair['on']['assembly'], name
+
+        if name == 'strides' and not ir:
+            assert 'stride 6,' in pair['on']['assembly'] and 'stride 12,' in pair['on']['assembly']
+
+        if name == 'local_rom':
+            assert 'lda z:$0000,x' not in pair['on']['assembly']
+
+        if args.baseline:
+            strength.build(name + '-baseline', source, True, indexed_dpage=True, compiler=args.baseline)
+
+        print('PASS struct cursor ' + name, flush=True)
+
+    for name, (source, selected) in REDUCTIONS.items():
+        host_reference(name, source)
+        pair = measure(name, source, report)
+
+        if ir:
+            check_ir_reduction(name, pair, selected)
+        else:
+            after = body(pair['on']['assembly'], 'reduce')
+            assert ('; counted reduction:' in after) == selected, name
+            assert '; counted reduction:' not in pair['off']['assembly'], name
+
+            if selected:
+                assert 'frame 8' in after and '    pea $0000\n    pea $0000\n' in after
+                assert '    phx\n    lda a:' not in after and pair['on']['master_clocks'] < pair['off']['master_clocks'], name
+
+        print('PASS counted reduction ' + name, flush=True)
+
+    catalog = (ROOT / 'samples/structures_and_tables.c').read_text().replace(' __far ', ' ')
+    pair = measure('catalog', catalog.replace('const struct Item catalog', 'struct Item catalog'), report)
+
+    if ir:
+        check_ir_reduction('catalog', pair, True)
+    else:
+        after = body(pair['on']['assembly'], 'inventory_value')
+        before = body(pair['off']['assembly'], 'inventory_value')
+        assert '; counted reduction: stride 8, frame 8' in after and '    adc #$0008\n' in after and '    asl a\n' not in after
+        assert '    asl a\n' in before and pair['on']['master_clocks'] < pair['off']['master_clocks']
+
+    result = dict(cases=report, compiler_sha256=hashlib.sha256((ROOT / 'build/zicc.exe').read_bytes()).hexdigest(),
+                  baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest() if args.baseline else None)
+    (OUT / 'results.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(f'PASS {len(CASES)} struct cursor cases, {len(REDUCTIONS)} reductions and catalog shape and timing')
+
+
+if __name__ == '__main__':
+    main()

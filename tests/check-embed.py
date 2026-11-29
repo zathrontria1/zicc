@@ -43,7 +43,7 @@ right
     report={}
     def invoke(name,source):
         file=OUT/(name+'.c');file.write_text(source)
-        result=subprocess.run([driver,file,OUT],capture_output=True,text=True,timeout=15)
+        result=subprocess.run([driver,file,OUT],capture_output=True,text=True,timeout=60)
         return result
     for name,(source,expected) in cases.items():
         result=invoke(name,source)

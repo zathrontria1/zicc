@@ -1,6 +1,6 @@
 """Store, convert and pass near and far pointers, then check which bytes they reach in working RAM."""
 import os
-import importlib.util,json,sys
+import importlib.util,json,re,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from mesen_core import Core,SnesConfig
@@ -27,6 +27,16 @@ unsigned indexed_unsigned(const unsigned char * __far p,unsigned n){return p[n];
 int indexed_signed_byte(const signed char * __far p,int n){return p[n];}
 unsigned indexed_long(const unsigned char * __far p,unsigned long n){return p[n];}
 unsigned indexed_constant(const unsigned char * __far p){return p[1];}
+__noinline void store_signed(unsigned char * __far p, int n, unsigned char value)
+{
+    p[n] = value;
+}
+
+__noinline void store_unsigned(unsigned char * __far p, unsigned n, unsigned char value)
+{
+    p[n] = value;
+}
+
 unsigned indexed_word(const unsigned * __far p,unsigned i){return p[i];}
 int compare_offset(const char * __far p,const char * __far q){return p==q+2 ? 1 : 0;}
 unsigned updated_cursor(const unsigned char * __far p){
@@ -146,22 +156,35 @@ int main(void){
  if(word_sentinel((unsigned * __far)0x7efffeUL)!=0x7fbfe0UL||
     word_sentinel((unsigned * __far)0x7f0002UL)!=0x7f0002UL)return 33;
  if(fixed_cursor_sum((unsigned * __far)0x7efffeUL)!=0x813bdeUL)return 34;
+ store_signed((unsigned char * __far)0x7f0000UL, -1, 17);
+ store_unsigned((unsigned char * __far)0x7e0001UL, 65535U, 23);
+ if (*(unsigned char * __far)0x7effffUL != 17 ||
+     *(unsigned char * __far)0x7f0000UL != 23) return 35;
  return 0;
 }
 """
 if len(sys.argv)==1:
  for region in ('ntsc','pal'):
-  result=c.run([sys.executable,__file__,region],timeout=45)
+  result=c.run([sys.executable,__file__,region],timeout=90)
   print(result.stdout)
  sys.exit(0)
 _,rom,labels=c.compile_case('pointers',SOURCE,extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
 assembly=rom.with_suffix('.s').read_text()
-for name in ('indexed_signed','indexed_unsigned','indexed_signed_byte','indexed_effects','indexed_nested'):
- body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
- assert '; indexed far byte load:' in body,name
-for name in ('indexed_long','indexed_constant'):
- body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
- assert '; indexed far byte load:' not in body,name
+indexed_names = ('indexed_signed', 'indexed_unsigned', 'indexed_signed_byte', 'indexed_effects', 'indexed_nested')
+for name in (*indexed_names, 'indexed_long', 'indexed_constant'):
+    body = assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+
+    if os.environ.get('ZICC_IR') == '1':
+        if name in indexed_names:
+            assert re.search(r'^    lda \[[^\]]+\],y$', body, re.M), body
+            assert ('cpy #$8000' in body) == (name != 'indexed_unsigned'), body
+        elif name == 'indexed_long':
+            assert not re.search(r'^    lda \[[^\]]+\],y$', body, re.M), body
+        else:
+            assert 'cpy #$8000' not in body, body
+    else:
+        assert ('; indexed far byte load:' in body) == (name in indexed_names), name
+
 print(c.emulate(rom,labels,0))
 results={}
 for region in (sys.argv[1],):
@@ -174,7 +197,7 @@ for region in (sys.argv[1],):
   config.GsuClockSpeed=100;config.BsxCustomDate=-1
   for i in range(8):config.ChannelVolumes[i]=100
   core.bind('SetSnesConfig',None,SnesConfig)(config)
-  core.load(rom,home/'check.lua',script);core.start();core.wait_for('PASS',20)
+  core.load(rom,home/'check.lua',script);core.start();core.wait_for('PASS',60)
   results[region]='PASS';print('PASS bank pointers '+region)
  finally:
   core.close_with_log(home/'check.log')

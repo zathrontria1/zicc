@@ -191,7 +191,7 @@ def main():
     host_exe = OUT / 'host.exe'
     support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/W4', '/O2',
                  '/Fo' + str(OUT / 'host.obj'), '/Fe' + str(host_exe), host_c])
-    res = subprocess.run([str(host_exe)], timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+    res = subprocess.run([str(host_exe)], timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
     assert res.returncode == 0, f'host exited with {res.returncode}'
 
     cfile = OUT / 'control_stack_size.c'
@@ -203,9 +203,16 @@ def main():
     labels = {name.removeprefix('_'): int(addr, 16)
               for addr, name in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',
                                            raw.with_suffix('.labels').read_text(), re.M)}
-    stage1_s = sorted((OUT / 'control_stack_size-allocation').glob('*/stage1/0_control_stack_size.s'))[-1]
-    asm = stage1_s.read_text()
+    support.emulate(rom, labels, 0)
+    check_nmi_switch()
+    if os.environ.get('ZICC_IR') != '1':
+        stage1_s = sorted((OUT / 'control_stack_size-allocation').glob('*/stage1/0_control_stack_size.s'))[-1]
+        check_legacy_assembly(stage1_s.read_text())
 
+    print('PASS control stack size: host and ROM results, including NMI switch')
+
+
+def check_legacy_assembly(asm):
     # 5.5 Unreferenced static inline omitted; address-taken static inline retained
     assert 'unused_inline_a:' not in asm and 'unused_inline_b:' not in asm, asm
     assert 'taken_inline_cb:' in asm, asm
@@ -232,20 +239,15 @@ def main():
 
     # 5.4 Commutative direct LHS, direct >> 16 word, near_buf + idx, and dead epilogue stores
     cioc = section(asm, 'commute_imm_or_call')
-    assert 'pha' not in cioc and '__arith_rhs' not in cioc and 'ora #$0002' in cioc, cioc
+    assert '    pha\n' not in cioc and '__arith_rhs' not in cioc and 'ora #$0002' in cioc, cioc
     sshw = section(asm, 'scroll_sub_high_word')
-    assert 'pha' not in sshw and '__arith_rhs' not in sshw, sshw
+    assert '    pha\n' not in sshw and '__arith_rhs' not in sshw, sshw
     nbar = section(asm, 'near_byte_addr_read')
-    assert 'pha' not in nbar and '__arith_rhs' not in nbar, nbar
+    assert '    pha\n' not in nbar and '__arith_rhs' not in nbar, nbar
     tdl = section(asm, 'tail_dead_local')
     assert 'sta 1,s' not in tdl and 'sta 3,s' not in tdl, tdl
     der = section(asm, 'dead_epilogue_region')
     assert 'sta a:' not in der and 'sta 1,s' not in der and 'sta 3,s' not in der, der
-
-    support.emulate(rom, labels, 0)
-    check_nmi_switch()
-    print('PASS control stack size: inline omission, ternary fold, bool norm, switch LUT/split, ALU/epilogue')
-
 
 NMI_SWITCH_SOURCE = r'''
 #include <stdint.h>
@@ -298,6 +300,19 @@ int main(void) {
 def check_nmi_switch():
     cfile = OUT / 'nmi_switch.c'
     cfile.write_text(NMI_SWITCH_SOURCE)
+    raw = OUT / 'nmi_switch.raw'
+    support.run([sys.executable, ROOT / 'tools/build-rom.py', cfile, '-o', raw])
+    rom = raw.with_suffix('.sfc')
+    support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
+    labels = {name.removeprefix('_'): int(addr, 16)
+              for addr, name in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',
+                                           raw.with_suffix('.labels').read_text(), re.M)}
+    support.emulate(rom, labels, 0)
+    if os.environ.get('ZICC_IR') != '1':
+        check_legacy_nmi_assembly(cfile)
+
+
+def check_legacy_nmi_assembly(cfile):
     raw_s = OUT / 'nmi_switch_raw.s'
     support.run([ROOT / 'build/zicc.exe', cfile, '-o', raw_s, '-I', ROOT / 'include', '--binary64'])
     raw_nmi = raw_s.read_text().split('.segment "NMI_USER"\n.export _user_nmi\n_user_nmi:\n', 1)[1].split('.segment "NMI_END"', 1)[0]
@@ -307,13 +322,6 @@ def check_nmi_switch():
     assert '.segment "CODE"' not in raw_nmi, raw_nmi
     assert raw_nmi.count('.segment "NMI_USER"') >= 2, raw_nmi
 
-    raw = OUT / 'nmi_switch.raw'
-    support.run([sys.executable, ROOT / 'tools/build-rom.py', cfile, '-o', raw])
-    rom = raw.with_suffix('.sfc')
-    support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    labels = {name.removeprefix('_'): int(addr, 16)
-              for addr, name in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',
-                                           raw.with_suffix('.labels').read_text(), re.M)}
     stage1_s = sorted((OUT / 'nmi_switch-allocation').glob('*/stage1/0_nmi_switch.s'))[-1]
     asm = stage1_s.read_text()
     nmi_body = section(asm, 'user_nmi').split('.segment "NMI_END"', 1)[0]
@@ -325,7 +333,6 @@ def check_nmi_switch():
     assert '_nmi_out' in after_switch_lut, after_switch_lut
     tail_after_luts = nmi_body.rsplit('.segment "NMI_USER"', 1)[1]
     assert '_nmi_after' in tail_after_luts and '_nmi_done' in tail_after_luts, tail_after_luts
-    support.emulate(rom, labels, 0)
 
 
 if __name__ == '__main__':

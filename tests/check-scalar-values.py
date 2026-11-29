@@ -72,6 +72,48 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
     finally:
         core.close_with_log(home/'check.log')
 
+def check_ir_leaves(assembly):
+    # BRK and COP are injected immediately before each instruction in the trap run
+    assembly = assembly.replace('    .byte $00,$00\n    .byte $02,$00\n', '')
+
+    def body(name):
+        return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+
+    probe = body('probe')
+    assert '    phy\n' not in probe and 'and #$00FF' not in probe, probe
+    assert re.search(r'\.a8\n(?:    [^\n]+\n)*?    cmp (?:z:\S+|\d+,s)\n', probe), probe
+    signed = body('signed_probe')
+    assert signed.count('ora #$FF00') == 1, signed
+    assert signed.index('    cmp ') < signed.index('    ora #$FF00'), signed
+
+    for name in ('store_probe', 'pointer_first', 'pointer_second', 'pointer_last', 'conditional_store',
+                 'alias_store', 'narrow_store'):
+        part = body(name)
+        assert '    phy\n' not in part and '    phx\n' not in part and '    tcs\n' not in part, part
+        assert re.search(r'^    sta (?:a:\$0000,[xy]|\(\S+\))$', part, re.M), part
+
+    for name in ('framed_store', 'intervening_call'):
+        after = body(name).split('jsr .loword(_effect)', 1)[1]
+        assert re.search(r'^    sta (?:a:\$0000,[xy]|\(\S+\))$', after, re.M), after
+
+    part = body('multiple_use')
+    store = re.search(r'    sta (?:a:\$0000,[xy]|\(\S+\))\n', part)
+    assert store and '    lda ' in part[store.end():], part
+    assert 'lda #$0007' in body('changed_source'), body('changed_source')
+    assert re.search(r'    bne \w+', body('repeated_use')), body('repeated_use')
+    part = body('global_snapshot')
+    assert part.index('lda a:.loword(_effects)') < part.index('stx a:.loword(_effects)'), part
+
+    alias = body('alias_store')
+    assert re.search(r'    adc a:\$0000,([xy])\n    eor [^\n]+\n    sta a:\$0000,\1\n    rts', alias), alias
+    scheduled = body('schedule_probe')
+    assert '    phx\n' not in scheduled and '    sta a:$0002,x\n' in scheduled, scheduled
+    snapshot = body('destination_snapshot')
+    before, after = snapshot.split('jsr .loword(_change_destination)', 1)
+    save = re.search(r'lda a:\.loword\(_store_destination\)\n    sta z:(\S+)', before)
+    assert save and 'sta (' + save[1] + ')' in after, snapshot
+
+
 def main():
     import argparse
     p=argparse.ArgumentParser();p.add_argument('--baseline',type=Path);p.add_argument('--worker',type=Path);p.add_argument('--region');args=p.parse_args()
@@ -99,7 +141,9 @@ def main():
             case=source.replace('a<512','a<16').replace('b<512','b<16').replace('i<12000','i<512') if trapped else source
             c.compile_case(name,case,extra_objects=[helper,ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'],flags=['--no-inline'])
             assembly=(OUT/(name+'.s')).read_text();part=assembly.split('_probe:\n',1)[1].split('__size_probe',1)[0]
-            if mode=='optimized':
+            if mode == 'optimized' and os.environ.get('ZICC_IR') == '1':
+                check_ir_leaves(assembly)
+            elif mode == 'optimized':
                 assert 'scalar leaf without Y frame' in part and '    phy\n' not in part and '__arith_' not in part,part
                 assert '    cmp 1,s\n' in part and 'and #$00FF' not in part,part
                 def body(n):return assembly.split('_'+n+':\n',1)[1].split('__size_'+n,1)[0]

@@ -53,5 +53,10 @@ int main(void)
     table[2] = 17;
     table[5] = 29;
     rate = CLOCKS_PER_SEC;
-    return test_driver();
+    // Four BRKs shift a right by 12, four COPs update the comparisons, and four IRQs shift a left by 12
+    if (test_driver()) {
+        return 1;
+    }
+
+    return result != 3 || sa != -4823L || a != 0xdad50000UL;
 }

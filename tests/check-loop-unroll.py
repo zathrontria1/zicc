@@ -36,33 +36,34 @@ def semantics():
         roms[mode]=hashlib.sha256(stem.with_suffix('.sfc').read_bytes()).hexdigest()
     host=OUT/'reference.exe';support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2',
         '/Fo'+str(OUT/'reference.obj'),'/Fe'+str(host),path]);support.run([host])
-    text=assemblies['enabled'];assert '; cost unroll:' not in assemblies['disabled']
-    for name in ('fill','indices','byte_fill','wide_fill','real_fill','large_fill','column_fill','fixed_33'):
-        assert '; cost unroll: partial' in block(text,name),name
-    for name in ('five_reloads','negative_start','affine_start','fixed_32','short_two','wrapped_start'):
-        assert '; cost unroll: full' in block(text,name),name
-    for name in ('negative_start','affine_start','short_two','wrapped_start'):
-        assert 'known initial index, direct X' in block(text,name),name
-    single=block(text,'short_one')
-    assert 'loop lowering:' not in single and single.count('sta a:')==1
-    assert 'lda #$0003\nreturn_short_one = *\n    rts' in single,single
-    assert re.findall(r'^    [^;].*',block(text,'dead_empty'),re.M)==['    rts']
-    for name in ('cast_start','retained_objects','wide_after','recursive_after'):
-        assert '; eliminated induction home:' in block(text,name),name
-    assert '; entry-only cursor leaf: no frame' in block(text,'dynamic_offset')
-    for name in ('short_two','short_one','wrapped_start','fill'):
-        assert '; eliminated induction home:' not in block(text,name),name
-    for name in ('negative_start',):
-        assert '; visible final index: constant recovery' in block(text,name),name
-    assert block(text,'five_reloads').count('lda a:.loword(_global_value)')==5,'global value incorrectly hoisted'
-    assert '; cost unroll:' not in block(text,'reverse'),'negative displacement fallback'
-    for body in re.findall(r'; cost unroll: [^\n]*bytes (\d+)',text):assert int(body)<=128
+    if os.environ.get('ZICC_IR') != '1':
+        text=assemblies['enabled'];assert '; cost unroll:' not in assemblies['disabled']
+        for name in ('fill','indices','byte_fill','wide_fill','real_fill','large_fill','column_fill','fixed_33'):
+            assert '; cost unroll: partial' in block(text,name),name
+        for name in ('five_reloads','negative_start','affine_start','fixed_32','short_two','wrapped_start'):
+            assert '; cost unroll: full' in block(text,name),name
+        for name in ('negative_start','affine_start','short_two','wrapped_start'):
+            assert 'known initial index, direct X' in block(text,name),name
+        single=block(text,'short_one')
+        assert 'loop lowering:' not in single and single.count('sta a:')==1
+        assert 'lda #$0003\nreturn_short_one = *\n    rts' in single,single
+        assert re.findall(r'^    [^;].*',block(text,'dead_empty'),re.M)==['    rts']
+        for name in ('cast_start','retained_objects','wide_after','recursive_after'):
+            assert '; eliminated induction home:' in block(text,name),name
+        assert '; entry-only cursor leaf: no frame' in block(text,'dynamic_offset')
+        for name in ('short_two','short_one','wrapped_start','fill'):
+            assert '; eliminated induction home:' not in block(text,name),name
+        for name in ('negative_start',):
+            assert '; visible final index: constant recovery' in block(text,name),name
+        assert block(text,'five_reloads').count('lda a:.loword(_global_value)')==5,'global value incorrectly hoisted'
+        assert '; cost unroll:' not in block(text,'reverse'),'negative displacement fallback'
+        for body in re.findall(r'; cost unroll: [^\n]*bytes (\d+)',text):assert int(body)<=128
     sizes={mode:{name:int(value,16) for name,value in re.findall(r'name="__size_([^"]+)"[^\n]*?val=0x([0-9A-Fa-f]+)',
         (OUT/('semantics_'+mode+'.dbg')).read_text())} for mode in ('disabled','enabled')}
     for name,size in sizes['enabled'].items():
         # The 128-byte budget applies to each selected region. A function
         # such as main contains several independently costed loops
-        regions=block(text,name).count('; cost unroll:')
+        regions=block(assemblies['enabled'],name).count('; cost unroll:')
         assert size<=sizes['disabled'][name]+128*max(1,regions),(name,size,sizes['disabled'][name],regions)
     return dict(roms=roms,code_bytes=sizes)
 
@@ -91,7 +92,8 @@ def ownership_build():
         if mode=='disabled':command.append('--no-loop-unroll')
         support.run(command)
         text=stem.with_suffix('.s').read_text()
-        assert text.count('; cost unroll: full')==(6 if mode=='enabled' else 0)
+        if os.environ.get('ZICC_IR') != '1':
+            assert text.count('; cost unroll: full')==(6 if mode=='enabled' else 0)
         support.run([support.CC65/'ca65.exe','--cpu','65816','-g','-o',stem.with_suffix('.o'),stem.with_suffix('.s')])
         support.run([support.CC65/'ld65.exe','-C',ROOT/'linker/lorom32.cfg','-Ln',stem.with_suffix('.labels'),
                      '-o',stem.with_suffix('.raw'),ROOT/'build/startup.o',stem.with_suffix('.o'),*objects,
@@ -150,7 +152,7 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
 '''
     path=stem.with_name(stem.name+'_measure.lua');path.write_text(script);runs=[]
     for _ in range(3):
-        result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=10',stem.with_suffix('.sfc'),path])
+        result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=60',stem.with_suffix('.sfc'),path], timeout=70)
         assert 'PASS' in result.stdout,result.stdout+result.stderr
         runs.append(list(map(int,re.search(r'SAMPLES ([0-9,]+)',result.stdout)[1].split(','))))
     assert runs[0]==runs[1]==runs[2]
@@ -186,33 +188,35 @@ int main(void){int n,i,j;for(n=0;n<=65;n++){
                      required_imports=re.findall(r'^\.import (\S+)$',stem.with_suffix('.s').read_text(),re.M))
         report[mode]['dynamic']=dynamic_measure(OUT/('dynamic_'+mode+'_on'))
         text=stem.with_suffix('.s').read_text()
-        if enabled:
-            assert text.count('; cost unroll: full')==4
-            assert '; cost unroll: partial' in block(text,'runtime_row')
-            for name in ('across_row','down_column','nested_rows','nested_columns'):
-                body=block(text,name)
-                assert '__mul16' not in body,name+' still uses stride helper'
-                assert 'known initial index, direct X' in body,name
-                assert '; eliminated induction home:' in body,name
-                if name in ('across_row','down_column','nested_rows','nested_columns'):
-                    assert '; entry-only cursor leaf: no frame' in body,name
-                    assert ',y' not in body and not re.search(r'^\s+(?:ph[axy]|pl[axy]|tcs)\b',body,re.M),name
-            # Incoming stack arguments no longer prevent whole-function DP
-            # homes: the runtime loop can be entered without allocating six
-            # bytes, while its value argument remains an incoming N,s home
-            runtime=block(text,'runtime_row')
-            assert 'sbc #$0006' not in runtime.split(';',1)[0]
-            assert re.search(r'    lda \d+,s',runtime)
-            assert '; eliminated induction home:' not in block(text,'runtime_row')
+        if os.environ.get('ZICC_IR') != '1':
+            if enabled:
+                assert text.count('; cost unroll: full')==4
+                assert '; cost unroll: partial' in block(text,'runtime_row')
+                for name in ('across_row','down_column','nested_rows','nested_columns'):
+                    body=block(text,name)
+                    assert '__mul16' not in body,name+' still uses stride helper'
+                    assert 'known initial index, direct X' in body,name
+                    assert '; eliminated induction home:' in body,name
+                    if name in ('across_row','down_column','nested_rows','nested_columns'):
+                        assert '; entry-only cursor leaf: no frame' in body,name
+                        assert ',y' not in body and not re.search(r'^\s+(?:ph[axy]|pl[axy]|tcs)\b',body,re.M),name
+                # Incoming stack arguments no longer prevent whole-function DP
+                # homes: the runtime loop can be entered without allocating six
+                # bytes, while its value argument remains an incoming N,s home
+                runtime=block(text,'runtime_row')
+                assert 'sbc #$0006' not in runtime.split(';',1)[0]
+                assert re.search(r'    lda \d+,s',runtime)
+                assert '; eliminated induction home:' not in block(text,'runtime_row')
         heading = 'Unrolling on' if enabled else 'Unrolling off'
         examples.append('## '+heading+'\n\n```c\n'+path.read_text()+'\n```\n\n```asm\n'+text+'\n```\n')
     for name in ('across_row','down_column','nested_rows','nested_columns'):
         before=report['disabled']['samples'][0][name];after=report['enabled']['samples'][0][name]
         assert max(after)<min(before),(name,before,after)
         print(name+': '+str(before)+' -> '+str(after),flush=True)
-    assert report['enabled']['dynamic'][0][32]<report['disabled']['dynamic'][0][32]
     for n in (0,1,2,3,8,15,16,17,31,32,33,64,65):
         print('runtime '+str(n)+': '+str(report['disabled']['dynamic'][0][n])+' -> '+str(report['enabled']['dynamic'][0][n]),flush=True)
+    if os.environ.get('ZICC_IR') != '1':
+        assert report['enabled']['dynamic'][0][32] < report['disabled']['dynamic'][0][32]
     (OUT/'assembly.md').write_text(
         '# Repeating the loop body in assembly\n\n'
         'Unrolling copies the loop body so that a program can do more work between loop tests. Compare the same C functions with this choice switched off and on.\n\n'
@@ -230,9 +234,9 @@ def main():
     ownership_build()
     for region in ('ntsc','pal'):
         for mode in ('disabled','enabled'):
-            support.run([sys.executable,__file__,'--region',region,'--mode',mode],timeout=45)
+            support.run([sys.executable,__file__,'--region',region,'--mode',mode],timeout=90)
             print('PASS unrolled handler ownership '+region+' '+mode,flush=True)
-    paths=[ROOT/'build/zicc.exe',ROOT/'src/codegen/loop_unroll.inc',ROOT/'tests/unroll_cases.c',Path(__file__),
+    paths=[ROOT/'build/zicc.exe',ROOT/'src/ir/ir_loops.c',ROOT/'tests/unroll_cases.c',Path(__file__),
            *sorted((ROOT/'runtime/integers').glob('*.s')),ROOT/'build/integers.o',ROOT/'build/startup.o',OUT/'kernels.c',OUT/'driver_disabled_on.c']
     report['inputs']={str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p):
                       hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}

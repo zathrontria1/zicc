@@ -137,12 +137,14 @@ def main():
         ('array','int same(a) int a[][3];{return a[1][2];}',
                  'int same(int a[][3]){return a[1][2];}')]
  identical=[]
+ for spelling in ('old', 'modern'):
+  (OUT / spelling).mkdir(exist_ok=True)
+
  for name,legacy,modern in pairs:
-  _,a,_=compile_source(name+'-old',legacy);_,b,quiet=compile_source(name+'-modern',modern)
+  _,a,_=compile_source('old/'+name,legacy);_,b,quiet=compile_source('modern/'+name,modern)
   assert not quiet,quiet
   def normalize(path):
-   code=re.sub(r'^;.*\n','',path.read_text(),flags=re.M)
-   return re.sub(r'cg_[a-z_]+_relax_', 'cg_fixture_relax_',code)
+   return re.sub(r'^;.*\n','',path.read_text(),flags=re.M)
   assert normalize(a)==normalize(b),name
   identical.append(name)
  # A visible prototype continues to govern calls after a compatible K&R body,

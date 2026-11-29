@@ -45,7 +45,7 @@ __interrupt(irq) void raster(void)
         if(counts[1]==1) {
             irq_status=*(unsigned char * __far)0x4210UL;
             *(unsigned char * __far)0x4200UL=128;
-            while(counts[0]==0) {}
+            while (*(volatile unsigned int *)&counts[0] == 0) {}
             *(unsigned char * __far)0x4200UL=0;
         }
 #endif

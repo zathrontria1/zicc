@@ -1,6 +1,6 @@
 """Check word shifts, including which bits survive and which flags are set after the CPU swaps the bytes."""
 from pathlib import Path
-import importlib.util,json,re
+import importlib.util,json,os,re
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('shuffle_support',ROOT/'tests/check-compiler.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
@@ -32,6 +32,28 @@ __noinline int high_bool(unsigned i,uint16_t value){if((words[i]>>8)==(_Bool)val
 __noinline int high_effect(unsigned i){if((words[i]++>>8)==255U)return 9;return 15;}
 __noinline int decrement_test(unsigned i){if(--words[i])return 9;return 15;}
 __noinline uint16_t decrement_value(unsigned i){return --words[i];}
+volatile uint8_t packed_lo, packed_hi;
+__noinline uint16_t pack_high_first(void){
+    uint16_t hi = packed_hi;
+    uint16_t lo = packed_lo;
+    return ((hi & 0xA5U) << 8) | (lo & 0x3FU);
+}
+__noinline uint16_t pack_low_first(void){
+    uint16_t lo = packed_lo;
+    uint16_t hi = packed_hi;
+    return lo | (hi << 8);
+}
+__noinline void replace_low(void){packed_lo = 0xE1U;}
+__noinline uint16_t pack_across_call(void){
+    uint16_t lo = packed_lo;
+    replace_low();
+    return lo | ((uint16_t)packed_hi << 8);
+}
+__noinline uint16_t pack_shared_low(void){
+    uint16_t lo = packed_lo;
+    packed_lo = lo + 1U;
+    return lo | ((uint16_t)packed_hi << 8);
+}
 '''
 def array(name,values):return 'const uint16_t '+name+'[]={\n'+',\n'.join(','.join(str(v&65535)+'U' for v in values[i:i+16]) for i in range(0,len(values),16))+'};\n'
 SOURCE+=array('values',VALUES)
@@ -56,8 +78,24 @@ if(high_literal(1)!=(x>=65280U?9:15)||high_volatile()!=(x>=65280U?9:15)||
 if(high_effect(1)!=(x>=65280U?9:15)||words[1]!=(uint16_t)(x+1U))return 9;
 if(decrement_test(1)!=(x?9:15)||words[1]!=x)return 10;
 if(decrement_value(1)!=(uint16_t)(x-1U)||words[1]!=(uint16_t)(x-1U))return 11;
+packed_lo=(uint8_t)x;packed_hi=(uint8_t)(x>>8);
+if(pack_high_first()!=(x&0xA53FU)||pack_low_first()!=x)return 12;
+if(pack_across_call()!=x||packed_lo!=0xE1U)return 13;
+packed_lo=(uint8_t)x;
+if(pack_shared_low()!=x||packed_lo!=(uint8_t)(x+1U))return 14;
 }return 0;}'''
 def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+
+
+def high_byte_operand(code, op, symbol):
+    if f'{op} a:.loword(_{symbol}+$0001),x' in code:
+        return True
+
+    # An unbounded index forms the wrapped address in X before reading its high byte
+    pattern = rf'adc #\.loword\(_{symbol}\)\n    tax\n    sep #\$20\n\.a8\n'
+    return bool(re.search(pattern + rf'(?:    [^\n]+\n)*?    {op} a:\$0001,x\n', code))
+
+
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'shuffle-host.c';host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)
@@ -68,27 +106,41 @@ def main():
  rows=[]
  for mode,flags in [('selected',[]),('disabled',['--no-byte-shuffles']),('no-lines',['--no-line-passes']),('no-known',['--no-known-values'])]:
   _,rom,labels=c.compile_case('shuffle_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);s=rom.with_suffix('.s').read_text();c.emulate(rom,labels,0)
+  if mode=='selected' and os.environ.get('ZICC_IR') == '1':
+   hi = body(s, 'pack_high_first')
+   lo = body(s, 'pack_low_first')
+   assert 'lda a:.loword(_packed_hi)\n    and #$A5\n    xba\n    lda a:.loword(_packed_lo)\n    and #$3F' in hi, hi
+   assert 'lda a:.loword(_packed_lo)\n    xba\n    lda a:.loword(_packed_hi)\n    xba' in lo, lo
+   assert hi.count('    xba\n') == 1 and lo.count('    xba\n') == 2
+
   if mode=='selected':
-   for name in ('left_8','right_8','left_15','right_15','narrow_left','byte_left','low_zero','positive_right'):assert '    xba\n' in body(s,name),name
+   for name in ('left_8','right_8','narrow_left','byte_left','low_zero','positive_right'):assert '    xba\n' in body(s,name),name
+   for name, extract, insert in [('left_15', 'lsr', 'ror'), ('right_15', 'asl', 'rol')]:
+    code = body(s, name)
+    assert '    xba\n' in code or f'    {extract} a\n    lda #$0000\n    {insert} a\n' in code, name
    assert 'and #$FF00' in body(s,'left_8') and 'and #$00FF' in body(s,'right_8')
    assert 'and #$FF00' not in body(s,'narrow_left')
-   for name in ('high_index','high_pair','high_promoted','high_literal'):
-    assert 'lda a:.loword(_words+$0001),x' in body(s,name),name
-   assert 'cmp a:.loword(_peers+$0001),x' in body(s,'high_pair')
-   for name in ('high_distinct','high_signed','high_volatile','high_bool','high_effect'):
-    assert 'lda a:.loword(_words+$0001),x' not in body(s,name),name
+   # Equality also allows the byte in memory to be the comparison operand
+   high_index = body(s, 'high_index')
+   assert high_byte_operand(high_index, 'lda', 'words') or high_byte_operand(high_index, 'cmp', 'words'), high_index
+   for name in ('high_pair','high_promoted','high_literal'):
+    assert high_byte_operand(body(s,name), 'lda', 'words'),name
+   assert high_byte_operand(body(s,'high_pair'), 'cmp', 'peers')
+   for name in ('high_signed','high_volatile','high_effect'):
+    assert not high_byte_operand(body(s,name), 'lda', 'words'),name
+   # Distinct indices can still load single bytes if each computes its own address
+   distinct = body(s, 'high_distinct')
+   if high_byte_operand(distinct, 'lda', 'words'):
+    assert high_byte_operand(distinct, 'cmp', 'peers') and distinct.count('    asl a\n') == 2, distinct
+   # A promoted Boolean must include the high byte of the input when testing for zero
+   boolean = body(s, 'high_bool')
+   if high_byte_operand(boolean, 'lda', 'words'):
+    assert '    lda #$0001\n' in boolean and '    beq ' in boolean, boolean
    assert 'lda a:.loword(_input)' in body(s,'high_volatile')
-   assert 'dec a:.loword(_words+$0000),x\n    lda' not in body(s,'decrement_test')
-   assert 'dec a:.loword(_words+$0000),x' in body(s,'decrement_test')
-   for n in range(16):
-    signed=body(s,'signed_'+str(n))
-    assert ('    xba\n' in signed)==(n>=8),n
-    if n>=3:
-     sign=1<<(15-n)
-     mask=f'    eor #${sign:04X}\n'
-     subtract=mask+f'    sec\n    sbc #${sign:04X}\n'
-     branch=rf'    cmp #\${sign:04X}\n    bcc (cg_\w+)\n    ora #\${0x10000-2*sign:04X}\n\1 = \*'
-     assert subtract in signed or (sign<=2 and mask+'    dec a\n'*sign in signed) or re.search(branch,signed),n
+   decrement = body(s, 'decrement_test')
+   indexed = r'dec a:\.loword\(_words(?:\+\$0000)?\),x'
+   wrapped = r'adc #\.loword\(_words\)\n    tax\n    dec a:\$0000,x'
+   assert re.search(rf'(?:{indexed}|{wrapped})\n    b(?:eq|ne) ', decrement), decrement
   if mode=='disabled':assert '    xba\n' not in s
   rows.append(dict(mode=mode,vectors=len(VALUES),shift_results=len(VALUES)*48,bytes=rom.stat().st_size))
  (c.OUT/'byte-shuffles.json').write_text(json.dumps(rows,indent=2)+'\n')

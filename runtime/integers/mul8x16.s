@@ -13,6 +13,7 @@ __mul8x16:
     sep #$20
 .a8
     lda z:L
+    beq @zero
     sta f:$004202
     lda z:R
     sta f:$004203
@@ -38,4 +39,10 @@ __mul8x16:
     rep #$20
 .a16
     lda z:T
+    rts
+@zero:
+    rep #$20
+.a16
+    lda #0
+    sta z:T
     rts

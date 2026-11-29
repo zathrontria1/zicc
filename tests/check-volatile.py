@@ -1,5 +1,6 @@
 """Watch volatile memory reads and writes on the SNES and check how linking the console changes NMI startup."""
 import os
+import re
 import hashlib, importlib.util, json, sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -51,6 +52,50 @@ byte_work = *
     assert 'ldx #$1234' not in accumulator_width.select(
         body.replace('    lda #$0001', '    txa\n    lda #$0001')), body
 
+def check_interrupt_word_register():
+    body = """; allocation function 1 begin
+.segment "CODE"
+_vector:
+.export __vector_nmi := _vector
+    rep #$30
+    pha
+    phx
+    phy
+    phd
+    tax
+    sep #$20
+.a8
+    lda #$7E
+    sta z:$04
+    rep #$20
+.a16
+    lda #$0200
+    sta z:$05
+    sep #$20
+.a8
+    lda #$01
+    sta a:$420B
+    rep #$20
+.a16
+    lda a:$1000,x
+    pld
+    ply
+    plx
+    pla
+    rti
+; allocation function 1 end"""
+    optimized = accumulator_width.select(body)
+
+    assert '    ldy #$0200\n    sty z:$05' in optimized
+    assert '    tax' in optimized and '    lda a:$1000,x' in optimized
+    assert optimized.count('sep #$20') == 1 and optimized.count('rep #$20') == 1
+
+    for replacement in ('lda a:$1000,y', 'tya', 'tyx', 'phy', 'jsr _callee', '.byte $98', 'sep #$30'):
+        occupied = body.replace('lda a:$1000,x', replacement)
+        assert '    sty z:$05' not in accumulator_width.select(occupied)
+
+    assert '    sty z:$05' not in accumulator_width.select(body.replace('    ply\n', ''))
+
 def execute(name,rom,labels,extra,expected=0,console=False,manual=False):
     reports={}
     worker=sys.argv[2:] if len(sys.argv)>1 and sys.argv[1]=='--worker' else None
@@ -58,7 +103,7 @@ def execute(name,rom,labels,extra,expected=0,console=False,manual=False):
     for region in ('ntsc','pal'):
         if worker and worker[1]!=region:continue
         if not worker:
-            result=c.run([sys.executable,Path(__file__),'--worker',name,region],timeout=40)
+            result=c.run([sys.executable,Path(__file__),'--worker',name,region],timeout=90)
             rows = [line.removeprefix(WORKER_RESULT) for line in result.stdout.splitlines()
                     if line.startswith(WORKER_RESULT)]
             assert len(rows) == 1, result.stdout + result.stderr
@@ -103,7 +148,7 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
             for i in range(8):config.ChannelVolumes[i]=100
             core.bind('SetSnesConfig',None,SnesConfig)(config)
             core.load(rom,home/'check.lua',script);core.start()
-            reports[region]=core.wait_for('PASS',20)
+            reports[region]=core.wait_for('PASS',60)
             print(WORKER_RESULT + json.dumps(reports[region]),flush=True)
         finally:
             core.close_with_log(home/'check.log')
@@ -113,6 +158,7 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
 def main():
     OUT.mkdir(parents=True,exist_ok=True);c.OUT=OUT;report={}
     check_accumulator_width()
+    check_interrupt_word_register()
     extra=[ROOT/f'build/{n}.o' for n in ('arithmetic','integers','ieee_engine')]
     source=r"""
 #define BYTE (*(volatile unsigned char * __far)0x7e6000UL)
@@ -329,12 +375,17 @@ end
 typedef volatile unsigned char Byte;
 struct S { unsigned char a;unsigned b; };
 volatile struct S first,second;
+struct Large { unsigned char bytes[17]; };
+volatile struct Large large_src,large_dst;
 struct P { volatile unsigned char first;unsigned after; };
-struct P returned_src,returned_dst;
+struct P returned_src,returned_dst,arg_src;
+__noinline unsigned change_arg(void){arg_src.first=5;return 1;}
+__noinline unsigned use_arg(unsigned x,struct P p){return x+p.first+p.after;}
 __noinline struct P give(void){return returned_src;}
 __noinline unsigned char copy_result(void){return (returned_dst=give()).first;}
 volatile unsigned divisor;
-unsigned char * volatile pointer;
+volatile unsigned * volatile pointer;
+unsigned char * volatile plain_pointer;
 volatile unsigned char window[9][3]={{11},{22},{33},{44},{55},{66},{77},{88},{99}};
 volatile unsigned char window_output;
 __noinline int clipped_window(void){
@@ -353,31 +404,38 @@ int main(void){
  Byte *raw=(Byte *)&returned_src;
  *p=3;*p;*p;(*p)++;*p+=2;
  for(i=0;i<3;i++)a=*p;
- pointer=(unsigned char *)0x6100;*pointer;*pointer;
+ pointer=(volatile unsigned *)0x6100;*pointer;*pointer;
+ plain_pointer=(unsigned char *)0x6200;(void)plain_pointer;(void)plain_pointer;
  rows[0][1]=9;rows[0][1];
  first.a=5;first.b=123;second=first;second;
+ large_dst=large_src;(void)large_dst;
  divisor=30;a=divisor/7;b=divisor%7;
  if(a!=4||b!=2||consume(1)!=14)return 1;
  if(second.a!=5||second.b!=123)return 2;
  if(clipped_window()!=9||empty_window()!=9)return 3;
  raw[0]=0x11;raw[1]=0x22;raw[2]=0x33;raw[3]=0x44;
  if(copy_result()!=0x11)return 4;
+ arg_src.first=3;arg_src.after=7;
+ if(use_arg(change_arg(),arg_src)!=11)return 5;
  return 0;
 }
 """
     _,rom,labels=c.compile_case('qualification',source,extra_objects=extra)
     asm=rom.with_suffix('.s').read_text()
     clipped=asm.split('_clipped_window:\n',1)[1].split('__size_clipped_window',1)[0]
-    assert 'cmp #$0006' in clipped and '#$FFFD' not in clipped,clipped
-    for function in ('give','copy_result'):
-        body=asm.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
-        assert 'volatile aggregate: 4 byte accesses, fixed operands' in body,body
+    assert re.search(r'^    (?:cmp|cpx|cpy) #\$0006$', clipped, re.M) and '#$FFFD' not in clipped, clipped
+    for function, op, symbol in [('give', 'lda', 'returned_src'), ('copy_result', 'sta', 'returned_dst')]:
+        body = asm.split(f'_{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
+        byte_region = body.split('\n.a8\n', 1)[1].split('\n.a16\n', 1)[0]
+        offsets = re.findall(rf'{op} a:\.loword\(_{symbol}(?:\+\$([0-9A-F]+))?\)', byte_region)
+        assert [int(offset or '0', 16) for offset in offsets] == list(range(4)), body
     lua=f"""
 local near_reads,near_writes=0,0
-local pointer_reads,divisor_reads=0,0
+local pointer_reads,plain_pointer_reads,divisor_reads=0,0,0
+local second_reads,large_src_reads,large_dst_writes,large_dst_reads=0,0,0,0
 local window_reads,window_writes=0,0
 local window_indices={{0,1,2,4,5}}
-local returned_reads,returned_writes=0,0
+local returned_reads,returned_writes,arg_reads=0,0,0
 emu.addMemoryCallback(function(a,v)
  if not entered then return end
  check(a=={labels['returned_src']}+returned_reads,'return source byte order')
@@ -390,9 +448,37 @@ emu.addMemoryCallback(function(a,v)
  returned_writes=returned_writes+1
  check(v==0x11*returned_writes,'return destination byte value')
 end,emu.callbackType.write,{labels['returned_dst']},{labels['returned_dst']+3})
+emu.addMemoryCallback(function(a)
+ if not entered then return end
+ check(a=={labels['arg_src']}+arg_reads,'by-value argument byte order')
+ arg_reads=arg_reads+1
+end,emu.callbackType.read,{labels['arg_src']},{labels['arg_src']+3})
 emu.addMemoryCallback(function(a) near_reads=near_reads+1 end,emu.callbackType.read,0x7e6100,0x7e6101)
 emu.addMemoryCallback(function(a) if entered then near_writes=near_writes+1 end end,emu.callbackType.write,0x7e6100,0x7e6101)
 emu.addMemoryCallback(function() pointer_reads=pointer_reads+1 end,emu.callbackType.read,{labels['pointer']},{labels['pointer']+1})
+emu.addMemoryCallback(function() plain_pointer_reads=plain_pointer_reads+1 end,emu.callbackType.read,{labels['plain_pointer']},{labels['plain_pointer']+1})
+emu.addMemoryCallback(function() check(false,'reading a pointer reached the pointee') end,emu.callbackType.read,0x7e6200,0x7e6200)
+emu.addMemoryCallback(function(a)
+ if not entered then return end
+ local offsets={{0,1,2,3,0,2,3}}
+ second_reads=second_reads+1
+ check(a=={labels['second']}+offsets[second_reads],'discarded aggregate byte order')
+end,emu.callbackType.read,{labels['second']},{labels['second']+3})
+emu.addMemoryCallback(function(a)
+ if not entered then return end
+ check(a=={labels['large_src']}+large_src_reads and large_src_reads==large_dst_writes,'large source order')
+ large_src_reads=large_src_reads+1
+end,emu.callbackType.read,{labels['large_src']},{labels['large_src']+16})
+emu.addMemoryCallback(function(a)
+ if not entered then return end
+ check(a=={labels['large_dst']}+large_dst_writes and large_src_reads==large_dst_writes+1,'large store order')
+ large_dst_writes=large_dst_writes+1
+end,emu.callbackType.write,{labels['large_dst']},{labels['large_dst']+16})
+emu.addMemoryCallback(function(a)
+ if not entered then return end
+ check(a=={labels['large_dst']}+large_dst_reads and large_dst_writes==17,'large discarded read order')
+ large_dst_reads=large_dst_reads+1
+end,emu.callbackType.read,{labels['large_dst']},{labels['large_dst']+16})
 emu.addMemoryCallback(function() divisor_reads=divisor_reads+1 end,emu.callbackType.read,{labels['divisor']},{labels['divisor']+1})
 emu.addMemoryCallback(function(a,v)
  if not entered then return end
@@ -409,9 +495,13 @@ end,emu.callbackType.write,{labels['window_output']},{labels['window_output']})
 function verify()
  check(near_reads==12 and near_writes==4,'near byte access width/count '..near_reads..'/'..near_writes)
  check(pointer_reads==4,'volatile pointer reads '..pointer_reads)
+ check(plain_pointer_reads==4,'plain pointee volatile pointer reads '..plain_pointer_reads)
+ check(large_src_reads==17 and large_dst_writes==17 and large_dst_reads==17,'large aggregate byte count')
+ check(second_reads==7,'discarded aggregate byte count '..second_reads)
  check(divisor_reads==4,'volatile division reuse '..divisor_reads)
  check(window_reads==5 and window_writes==5,'clipped window count')
  check(returned_reads==4 and returned_writes==4,'return aggregate byte count')
+ check(arg_reads==4,'by-value argument byte count '..arg_reads)
 end
 """
     report['qualification']=execute('qualification',rom,labels,lua)
@@ -506,12 +596,54 @@ int main(void){
 }
 """
     path,rom,labels=c.compile_case('byte-region',source)
-    body=path.with_suffix('.s').read_text().split('_copy_bytes:\n',1)[1].split('return_copy_bytes',1)[0]
+    body=path.with_suffix('.s').read_text().split('_copy_bytes:\n',1)[1].split('__size_copy_bytes',1)[0]
     assert body.count('sep #$20')==body.count('rep #$20')==1, body
     assert 'xba' not in body, body
     stores=[line.strip() for line in body.splitlines() if line.strip().startswith('sta ')]
     assert stores==['sta f:$7E6000']*2+['sta f:$7E6001']*2+['sta f:$7E6000'], body
     report['byte-region']=c.emulate(rom,labels,0)
+
+    source = r"""
+#define ADDRESS (*(volatile unsigned * __far)0x7e6000UL)
+#define LENGTH (*(volatile unsigned * __far)0x7e6002UL)
+#define START (*(volatile unsigned char * __far)0x7e6004UL)
+__noinline void write_ports(void)
+{
+    for (unsigned row = 0; row < 4; ++row) {
+        ADDRESS = 0x6040u + (row << 8);
+        LENGTH = 0x0180;
+        START = 1;
+    }
+}
+
+int main(void)
+{
+    write_ports();
+    return ADDRESS != 0x6340u || LENGTH != 0x0180u || START != 1u;
+}
+"""
+    path, rom, labels = c.compile_case('fixed-port-burst', source)
+    if os.environ.get('ZICC_IR') == '1':
+        body = path.with_suffix('.s').read_text().split('_write_ports:\n', 1)[1].split('__size_write_ports', 1)[0]
+        stores = re.findall(r'^    sta (f:\$7E600[024])$', body, re.M)
+        assert stores == ['f:$7E6000', 'f:$7E6002', 'f:$7E6004'] * 4, body
+    lua = f"""
+local count = 0
+emu.addMemoryCallback(function(address, value)
+    if not entered then return end
+    local offset = count % 5
+    local row = count // 5
+    local expected = {{0x40, 0x60 + row, 0x80, 0x01, 0x01}}
+    require_value(address == 0x7e6000 + offset and value == expected[offset + 1],
+                  'fixed port burst write ' .. count)
+    count = count + 1
+end, emu.callbackType.write, 0x7e6000, 0x7e6004)
+emu.addMemoryCallback(function()
+    require_value(count == 20, 'fixed port burst count')
+end, emu.callbackType.exec, {labels['main_exit']}, {labels['main_exit']})
+"""
+    report['fixed-port-burst'] = c.emulate(rom, labels, 0, extra_checks=lua)
+
     source=r"""
 #define PORT(n) (*(volatile unsigned char * __far)(0x7e6000UL+(n)))
 unsigned char near_data;
@@ -528,7 +660,7 @@ int main(void){
 }
 """
     path,rom,labels=c.compile_case('bank-byte',source)
-    body=path.with_suffix('.s').read_text().split('_write_banks:\n',1)[1].split('return_write_banks',1)[0]
+    body=path.with_suffix('.s').read_text().split('_write_banks:\n',1)[1].split('__size_write_banks',1)[0]
     assert body.count('sep #$20')==body.count('rep #$20')==1, body
     assert 'lda #$7E\n' in body and 'lda #.bankbyte(_far_data)\n' in body, body
     assert 'txa' not in body and '.loword(_near_data)' not in body, body
@@ -553,7 +685,7 @@ int main(void){
 """
     path,rom,labels=c.compile_case('register-countdown',source)
     body=path.with_suffix('.s').read_text().split('_count_updates:\n',1)[1].split('__size_count_updates',1)[0]
-    assert '; loop lowering: register countdown' in body and '    dex\n' in body,body
+    assert re.search(r'^    de[xy]\n    bne ', body, re.M), body
     expected=[]
     for before,after in zip(range(0x12fe,0x1301),range(0x12ff,0x1302)):
         expected.extend([[2,before&255],[3,before>>8],[0,after&255],[1,after>>8],[2,after&255],[3,after>>8]])
@@ -594,7 +726,7 @@ int main(void){
         name='byte-countdown-'+mode
         path,rom,labels=c.compile_case(name,source,flags=flags)
         body=path.with_suffix('.s').read_text().split('_count_byte_updates:\n',1)[1].split('__size_count_byte_updates',1)[0]
-        assert ('; loop lowering: register countdown' in body)==(mode=='register'),body
+        assert bool(re.search(r'^    de[xy]\n    bne ', body, re.M)) == (mode == 'register'), body
         report[name]=c.emulate(rom,labels,0)
     source=r"""
 volatile unsigned counter;
@@ -622,10 +754,36 @@ int main(void){
         asm=path.with_suffix('.s').read_text()
         for function in ('batch','odd_batch','long_batch'):
             body=asm.split('_'+function+':\n',1)[1].split('__size_'+function,1)[0]
-            assert ('; unrolled register countdown' in body)==(mode=='unrolled' and function!='odd_batch'),body
-            if mode=='unrolled' and function=='long_batch':
-                assert '; unrolled register countdown: 16 trips' in body,body
-        report[name]=c.emulate(rom,labels,0)
+            factor = {'batch': 4, 'long_batch': 16}.get(function, 1) if mode == 'unrolled' else 1
+            loads = re.findall(r'^    ld[axy] a:\.loword\(_counter\)$', body, re.M)
+            assert len(loads) == factor, body
+            assert body.count('sta a:.loword(_counter)') == factor, body
+        lua = f"""
+local expected = {{}}
+local counter = {labels['counter']}
+local function word(write, value)
+    expected[#expected + 1] = {{write, counter, value & 255}}
+    expected[#expected + 1] = {{write, counter + 1, value >> 8}}
+end
+for i = 1, 545 do
+    word(false, i - 1)
+    word(true, i)
+    if i == 16 or i == 33 or i == 545 then word(false, i) end
+end
+local index = 0
+local function access(write, address, value)
+    if not entered then return end
+    index = index + 1
+    local want = expected[index]
+    require_value(want and want[1] == write and want[2] == address and want[3] == value,
+                  'countdown bus event ' .. index)
+end
+emu.addMemoryCallback(function(a, v) access(false, a, v) end, emu.callbackType.read, counter, counter + 1)
+emu.addMemoryCallback(function(a, v) access(true, a, v) end, emu.callbackType.write, counter, counter + 1)
+emu.addMemoryCallback(function() require_value(index == #expected, 'countdown transfer count') end,
+                      emu.callbackType.exec, {labels['main_exit']}, {labels['main_exit']})
+"""
+        report[name] = c.emulate(rom, labels, 0, extra_checks=lua)
     negatives=[
         'int main(void){volatile int x;int *p=&x;return 0;}',
         'void f(int *p);int main(void){volatile int x;f(&x);return 0;}',

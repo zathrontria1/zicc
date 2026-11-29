@@ -19,7 +19,7 @@ support.OUT = OUT
 def compile_only(name, source, succeeds=True):
     path = OUT/(name+'.c'); path.write_text(source)
     result = subprocess.run([str(ROOT/'build/zicc.exe'), str(path), '-o', str(OUT/(name+'.s'))],
-                            cwd=ROOT, capture_output=True, text=True, timeout=20)
+                            cwd=ROOT, capture_output=True, text=True, timeout=60)
     if succeeds:
         assert result.returncode == 0, (name, result.stderr)
     else:

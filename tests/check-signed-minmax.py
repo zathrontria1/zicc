@@ -1,6 +1,6 @@
 """Bounded signed CMP/N selections, result flags and unbounded fallbacks."""
 from pathlib import Path
-import importlib.util,json,hashlib
+import importlib.util,json,hashlib,os,re
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('selection_support',ROOT/'tests/check-compiler.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
@@ -86,6 +86,31 @@ if(clamp_full((int16_t)x)!=packed_expected[index][0]||
 }
 }''')
 def body(s,name):return s.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+
+def check_ir_signed_minmax(assemblies):
+    selected = assemblies['selected']
+
+    for name in (*BOUNDED, 'truth_min', 'zero_max', 'negative_min', 'negative_max', 'cast_min'):
+        code = body(selected, name)
+        assert re.search(r'\bsbc [^\n]+\n    b(?:mi|pl) ', code), name
+        assert '    bvc ' not in code, name
+
+    for name in (*BOUNDED, 'min_full', 'max_full'):
+        fallback = selected if name.endswith('_full') else assemblies['no-known']
+        code = body(fallback, name)
+        assert re.search(r'\bsbc [^\n]+\n    bvc [^\n]+\n    eor #\$8000\n', code), name
+
+    for name, count in (('clamp_full', 1), ('pack_fields', 2)):
+        code = body(selected, name)
+        assert len(re.findall(r'\bcp[xy] #\$0020\n    bcc ', code)) == count, name
+        assert code.count('    bmi ') == count, name
+
+    loop = body(selected, 'selected_mask')
+    assert len(re.findall(r'\beor ', loop)) == 2, loop
+    assert '    cmp #$1000\n    bcc ' in loop, loop
+    assert '    and #$0020\n    beq ' in loop and '    bpl ' in loop, loop
+
+
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True);host=c.OUT/'signed-selection-reference.c'
  host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)
@@ -94,6 +119,14 @@ def main():
  rows=[];assemblies={}
  for mode,flags in [('selected',[]),('no-known',['--no-known-values']),('no-lines',['--no-line-passes']),('no-body',['--no-body-optimizations'])]:
   _,rom,labels=c.compile_case('signed_selection_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);c.emulate(rom,labels,0);assemblies[mode]=rom.with_suffix('.s').read_text();rows.append(dict(mode=mode,rom_sha256=hashlib.sha256(rom.read_bytes()).hexdigest()))
+ if os.environ.get('ZICC_IR') == '1':
+  check_ir_signed_minmax(assemblies)
+ else:
+  check_legacy_signed_minmax(assemblies)
+ (c.OUT/'signed-minmax.json').write_text(json.dumps(dict(vectors=len(VECTORS),runs=rows),indent=2)+'\n')
+ print('PASS bounded signed selections: '+str(len(VECTORS))+' opaque pairs, eight ordering/arm forms, equality, zero/sign flags, byte casts and full signed extremes; Python/host/target agreement')
+
+def check_legacy_signed_minmax(assemblies):
  for name in BOUNDED:
   selected=body(assemblies['selected'],name)
   assert '; bounded signed min/max: CMP/N' in selected,name
@@ -112,6 +145,4 @@ def main():
  assert '    cmp #$1000\n    bcc ' in loop and '; accumulator conditional join' in loop,loop
  assert loop.count('    bit #$8020')==2 and '    bit #$8000' not in loop,loop
  assert loop.count('    clc\n')==body(assemblies['no-known'],'selected_mask').count('    clc\n')-2,loop
- (c.OUT/'signed-minmax.json').write_text(json.dumps(dict(vectors=len(VECTORS),runs=rows),indent=2)+'\n')
- print('PASS bounded signed selections: '+str(len(VECTORS))+' opaque pairs, eight ordering/arm forms, equality, zero/sign flags, byte casts and full signed extremes; Python/host/target agreement')
 if __name__=='__main__':main()

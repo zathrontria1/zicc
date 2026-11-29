@@ -17,7 +17,7 @@ if len(sys.argv)>1 and sys.argv[1]=='--pal-rom':
   config=SnesConfig();config.Region=2;config.Port1.Type=1;config.DisableFrameSkipping=True;config.RamPowerOnState=1;config.GsuClockSpeed=100;config.BsxCustomDate=-1
   for i in range(8):config.ChannelVolumes[i]=100
   core.bind('SetSnesConfig',None,SnesConfig)(config)
-  core.load(rom,home/'test.lua',script);core.start();core.wait_for('PASS',20)
+  core.load(rom,home/'test.lua',script);core.start();core.wait_for('PASS',60)
   log=core.log();assert 'FAIL' not in log,log
   print('PASS PAL '+rom.stem)
  finally:core.close_with_log(home/'result.log')
@@ -25,7 +25,7 @@ if len(sys.argv)>1 and sys.argv[1]=='--pal-rom':
 original_emulate=c.emulate
 def both_regions(rom,labels,expected):
  result=original_emulate(rom,labels,expected)
- result+=c.run([sys.executable,__file__,'--pal-rom',rom],timeout=30).stdout
+ result+=c.run([sys.executable,__file__,'--pal-rom',rom],timeout=90).stdout
  return result
 c.emulate=both_regions
 NEAR_CAPACITY=0x10000-0x0500
@@ -124,6 +124,15 @@ MEMORY=r"""
 #include <string.h>
 unsigned char a[1100],b[1100];
 static union { unsigned char buf[16]; long long align; } member;
+
+__noinline void *fill_three(void *destination, int value) {
+    return memset(destination, value, 3);
+}
+
+__noinline void *fill_eight(void *destination, int value) {
+    return memset(destination, value, 8);
+}
+
 int main(void){
  unsigned i,n,k,shift;void *p;
  unsigned char * __far edge=(unsigned char * __far)0x7efff0UL;
@@ -154,11 +163,11 @@ int main(void){
  if(memset(a,-1,2)!=a||a[0]!=255||a[1]!=255)return 23;
  if(memcpy(a,(void * __far)0,0)!=a||memmove(a,(void * __far)0,0)!=a)return 24;
  a[4]=41;i=324;
- if(memset(a+1,++i,3)!=a+1||i!=325||a[0]!=255||a[4]!=41)return 25;
+ if(fill_three(a+1,++i)!=a+1||i!=325||a[0]!=255||a[4]!=41)return 25;
  if(a[1]!=69||a[2]!=69||a[3]!=69)return 26;
  for(i=1;i<4;++i){
   n=0x1c3u+i;
-  p=memset(member.buf+i,++n,8);
+  p=fill_eight(member.buf+i,++n);
   if(p!=member.buf+i||n!=0x1c4u+i)return 27;
   for(k=0;k<8;++k)if(member.buf[i+k]!=(unsigned char)n)return 28;
   p=memset(member.buf+i,n,0);
@@ -170,9 +179,51 @@ int main(void){
 }
 """
 _,rom,labels=c.compile_case('memory',MEMORY,extra_objects=[ROOT/'build/libc.a',ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
-assert '; inline short memset: 3 bytes' in rom.with_suffix('.s').read_text()
-assert '; inline short memset: 8 bytes' in rom.with_suffix('.s').read_text()
 print(c.emulate(rom,labels,0))
+assembly = rom.with_suffix('.s').read_text()
+
+for name, count in (('fill_three', 3), ('fill_eight', 8)):
+    code = assembly.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    assert '_memset' not in code, code
+    stores = sum(line.strip().startswith('sta a:') for line in code.splitlines())
+    assert stores >= count or (stores and 'mvn #$7E, #$7E' in code), code
+
+# Unknown near destinations can wrap from the last byte of WRAM bank $7e to its first byte
+SHORT_FILL_EDGE = r"""
+#include <string.h>
+
+__noinline void *three(void *dst, int value) {
+    return memset(dst, value, 3);
+}
+
+__noinline void *eight(void *dst, int value) {
+    return memset(dst, value, 8);
+}
+
+int main(void) {
+    volatile unsigned char * __far edge = (volatile unsigned char * __far)0x7effffUL;
+    volatile unsigned char * __far first = (volatile unsigned char * __far)0x7e0000UL;
+    volatile unsigned char * __far other = (volatile unsigned char * __far)0x7f0000UL;
+
+    other[0] = 0x5a;
+    other[1] = 0x35;
+
+    if (three((void *)0xffffU, 0x17a) != (void *)0xffffU ||
+        *edge != 0x7a || first[0] != 0x7a || first[1] != 0x7a) {
+        return 1;
+    }
+
+    if (eight((void *)0xfffaU, 0x2c8) != (void *)0xfffaU ||
+        *edge != 0xc8 || first[0] != 0xc8 || first[1] != 0xc8) {
+        return 2;
+    }
+
+    return other[0] != 0x5a || other[1] != 0x35;
+}
+"""
+_, rom, labels = c.compile_case('short_fill_edge', SHORT_FILL_EDGE, flags=['--ir', '--ir-verify'],
+                                extra_objects=[ROOT / 'build/libc.a'])
+print(c.emulate(rom, labels, 0))
 
 LARGE=r"""
 #include <string.h>

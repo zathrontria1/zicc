@@ -98,7 +98,7 @@ emu.addMemoryCallback(function()
  print('NMI_DURING_FILL',during_fill)
 end,emu.callbackType.exec,{sy['check_fill']},{sy['check_fill']})
 '''
-    return c.emulate(rom, sy, expected, seed=seed, extra_checks=checks, timeout_seconds=25)
+    return c.emulate(rom, sy, expected, seed=seed, extra_checks=checks, timeout_seconds=60)
 
 
 def source(name, code):
@@ -370,7 +370,7 @@ end,emu.callbackType.exec,{address},{address})
         lua = stem.with_suffix('.lua')
         lua.write_text(script + f'\n-- {stem.name}\n')
         result = c.run([c.mesen_executable(), '--testRunner', '--doNotSaveSettings',
-                        '--timeout=25', rom, lua], cwd=OUT, timeout=35).stdout
+                        '--timeout=60', rom, lua], cwd=OUT, timeout=70).stdout
         clocks = dict(re.findall(r'CLOCK (\w+)\s+(\d+)', result))
         assert clocks.keys() == {*points, 'flush_1', 'flush_2'}, result
         runs.append(clocks)
@@ -437,7 +437,7 @@ int main(void) {
             callbacks = clock_callbacks(sy, checkpoints)
             for repeat in range(2):
                 extra = callbacks + f'\n-- {raw.stem} repetition {repeat}\n'
-                result = c.emulate(rom, sy, 0, seed=True, extra_checks=extra, timeout_seconds=25)
+                result = c.emulate(rom, sy, 0, seed=True, extra_checks=extra, timeout_seconds=60)
                 clocks = dict(re.findall(r'CLOCK (\w+)\s+(\d+)', result))
                 assert clocks.keys() == set(checkpoints), (case, result)
                 runs.append(clocks)

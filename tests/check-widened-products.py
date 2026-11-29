@@ -29,12 +29,19 @@ def main():
         sb = b if b<32768 else b-65536
         return (a,b,base,*[v&0xffffffff for v in
             (sa*sb,a*b,sa*b,a*sb,base+sa*sb,base^(sa*sb),
-             base+(sa*sb)*3,(a&255)*(b&255),sa*base,a*base,sa*base*3,base*65535,a*31337)])
+             base+(sa*sb)*3,(a&255)*(b&255),sa*base,a*base,sa*base*3,base*65535,a*31337,sa*sa)])
     for a,b in pairs:
         rows.append(row(a,b,rng.getrandbits(32)))
     long_boundary=(0,1,255,256,65535,65536,65537,0x7fffffff,0x80000000,0x80000001,0xfffffffe,0xffffffff)
     rows += [row(a,65535,value) for a in boundary for value in long_boundary]
-    source = '''unsigned int a,b;unsigned long base,expected[13];
+    source = '''unsigned int a,b;unsigned long base,expected[14];
+long widened_snapshot;
+unsigned long keep_extension(int x,unsigned int y){
+    unsigned long extended=(unsigned long)x;
+    widened_snapshot=(long)extended;
+    return extended*y;
+}
+unsigned long square_word(int x){return (unsigned long)x*(unsigned long)x;}
 unsigned long ss(int x,int y){return (unsigned long)x*(unsigned long)y;}
 unsigned long uu(unsigned int x,unsigned int y){return (unsigned long)x*(unsigned long)y;}
 unsigned long su(int x,unsigned int y){return (long)x*(unsigned long)y;}
@@ -104,6 +111,8 @@ calls=0;if(reversed_effects(base,(int)a)!=expected[10]||calls!=2)return 21;
 mixed.guard=a;mixed.value=base;
 if(mixed_member(&mixed)!=expected[9]||reversed_member(&mixed)!=expected[9])return 22;
 if(long_literal(base)!=expected[11]||word_literal(a)!=expected[12])return 24;
+if(keep_extension((int)a,b)!=expected[2]||widened_snapshot!=(long)(int)a)return 25;
+if(square_word((int)a)!=expected[13])return 26;
 return 0;}
 int main(void){int i;changed=11UL;if(across_call()!=18UL||changed!=99UL)return 11;
 product_left=0x12345678UL;product_right=0xfedcba98UL;
@@ -118,6 +127,10 @@ for(i=0;i<COUNT;i++){if(check())return i+1;}return 0;}
         return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
     for name in ('ss','uu','su','us','scaled','bits','effects','truncation','bytes','member_sum','array_sum','band','bor'):
         assert '__mul16wide' in body(name), name
+    if os.environ.get('ZICC_IR') == '1':
+        for name in ('ss', 'su', 'us', 'scaled', 'word_long', 'long_word', 'square_word'):
+            assert not re.search(r'^    ld[axy] #\$FFFF$', body(name), re.M), name
+
     assert '__mul32' in body('full')
     assert '__mul16x32' in body('long_literal')
     assert '__mul16wide' in body('word_literal')
@@ -168,6 +181,8 @@ local function word_long_products()
  local wram=emu.memType.snesWorkRam
  local high_byte=emu.read({labels['_arith_lhs']+1},wram,false)
  local high_word=emu.read16({labels['_arith_rhs']+2},wram,false)
+ local right_byte=emu.read({labels['_arith_rhs']+1},wram,false)==0
+ if high_word==0 and right_byte then return high_byte==0 and 1 or 2 end
  if high_byte==0 then return high_word==0 and 2 or 4 end
  return high_word==0 and 4 or 7
 end
@@ -184,7 +199,7 @@ end,emu.callbackType.read,0x004216,0x004217)
 emu.addMemoryCallback(function()
  index=index+1;local c=cases[index];if not c then error('extra case') end
  word({labels['a']},c[1]);word({labels['b']},c[2]);long({labels['base']},c[3])
- for i=1,13 do long({labels['expected']}+(i-1)*4,c[i+3]) end
+ for i=1,14 do long({labels['expected']}+(i-1)*4,c[i+3]) end
 end,emu.callbackType.exec,{labels['check']},{labels['check']})
 emu.addMemoryCallback(function()
  local s=emu.getState()
@@ -193,7 +208,7 @@ emu.addMemoryCallback(function()
  if minimum==1000000 then error('no hardware reads') end
  if not verified.word_word or not verified.word_long or not verified.long_long or not verified.long_byte then error('missing hardware count') end
  if not word_word_counts[1] or not word_word_counts[2] or not word_word_counts[4] then error('missing adaptive word multiply path') end
- if not word_long_counts[2] or not word_long_counts[4] or not word_long_counts[7] then error('missing adaptive multiply path') end
+ if not word_long_counts[1] or not word_long_counts[2] or not word_long_counts[4] or not word_long_counts[7] then error('missing adaptive multiply path') end
  emu.log('PASS '..index..' vectors; minimum multiply delay '..minimum);emu.log('DONE');emu.breakExecution()
 end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
 '''
@@ -207,7 +222,7 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
         assert 'PASS' in log,log
     finally:
         core.close_with_log(OUT/'products.log')
-    (OUT/'results.json').write_text(json.dumps(dict(vectors=len(rows),products=len(rows)*28,seed=160032,hardware_products=dict(word_word=[1,2,4],word_long=[2,4,7],long_long=10,long_byte=4)),indent=2))
+    (OUT/'results.json').write_text(json.dumps(dict(vectors=len(rows),products=len(rows)*30,seed=160032,hardware_products=dict(word_word=[1,2,4],word_long=[2,4,7],long_long=10,long_byte=4)),indent=2))
     print(log)
 
 

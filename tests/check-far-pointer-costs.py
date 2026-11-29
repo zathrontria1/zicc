@@ -1,6 +1,6 @@
 """Check far-pointer comparisons, discarded updates and argument passing between separately compiled C files."""
 import os
-import argparse,hashlib,importlib.util,json,sys
+import argparse,hashlib,importlib.util,json,re,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('support',ROOT/'tests/check-compiler.py')
@@ -41,6 +41,42 @@ unsigned far_byte_less(const unsigned char * __far p){if(*p<128)return 1;return 
 struct stride14 { unsigned char data[14]; };
 struct stride6 { unsigned char data[6]; };
 struct stride3 { unsigned char data[3]; };
+struct scan_record {
+    unsigned left, top, spare;
+    unsigned char tile, id;
+};
+static unsigned char scan_selected[3] = {0, 1, 1};
+const struct scan_record * __far scan_base;
+unsigned scan_count;
+void scan_apply(unsigned left, unsigned top, unsigned tile);
+void scan_prepare(void);
+void scan_accept(unsigned id);
+
+__noinline void guarded_far_scan(const struct scan_record * __far cursor, unsigned count)
+{
+    scan_base = cursor;
+    scan_count = count;
+
+    while (count) {
+        if (scan_selected[cursor->id]) {
+            scan_apply(cursor->left >> 4, cursor->top >> 4, cursor->tile);
+        }
+
+        ++cursor;
+        --count;
+    }
+}
+
+__noinline void read_far_fields(struct scan_record *output, const struct scan_record * __far input)
+{
+    scan_prepare();
+    output->left = input->left;
+    output->top = input->top;
+    output->spare = input->tile;
+    scan_accept(input->id);
+    output->tile = 59;
+}
+
 unsigned long far14(unsigned long p,int i){return (unsigned long)((struct stride14 * __far)p+i);}
 unsigned long far6(unsigned long p,unsigned i){return (unsigned long)((struct stride6 * __far)p+i);}
 unsigned long far3(unsigned long p,int i){return (unsigned long)((struct stride3 * __far)p-i);}
@@ -71,6 +107,14 @@ unsigned far_byte_less(const unsigned char * __far);
 unsigned long far14(unsigned long,int);unsigned long far6(unsigned long,unsigned);unsigned long far3(unsigned long,int);
 struct stride14 { unsigned char data[14]; };
 unsigned long far14_loop(struct stride14 * __far,unsigned);
+struct scan_record {
+    unsigned left, top, spare;
+    unsigned char tile, id;
+};
+extern const struct scan_record * __far scan_base;
+extern unsigned scan_count;
+void guarded_far_scan(const struct scan_record * __far cursor, unsigned count);
+void read_far_fields(struct scan_record *output, const struct scan_record * __far input);
 '''
 VALUES=(0,1,0x8000,0xffff,0x10000,0x7dffff,0x7e0000,0x7effff,0x7f0000,0x7f8000,0x7fffff,0x800000,0x80ffff,0xfeffff,0xff0000,0xffffff)
 def vector(name,values,wide):
@@ -80,6 +124,80 @@ const unsigned char fixed_data[2]={'K',0};
 unsigned array_sink(const char * __far p){return (unsigned char)*p;}
 char local[2]={'Y',0};
 __dpage char small[2];
+static unsigned scan_results[2];
+static unsigned scan_calls;
+static struct scan_record scan_source;
+static unsigned scan_id;
+
+void scan_apply(unsigned left, unsigned top, unsigned tile)
+{
+    scan_results[scan_calls++] = left * top + tile;
+}
+
+void scan_prepare(void)
+{
+    scan_source.left = 173;
+    scan_source.top = 911;
+    scan_source.tile = 199;
+    scan_source.id = 233;
+}
+
+void scan_accept(unsigned id)
+{
+    scan_id = id;
+}
+
+static int check_far_fields(void)
+{
+    struct scan_record output;
+
+    read_far_fields(&output, &scan_source);
+
+    if (output.left != 173 || output.top != 911 || output.spare != 199 ||
+        output.tile != 59 || scan_id != 233) {
+        return 23;
+    }
+
+    return 0;
+}
+
+static int check_guarded_far_scan(void)
+{
+    volatile struct scan_record * __far records = (volatile struct scan_record * __far)0x7efff8UL;
+    const struct scan_record * __far start = (const struct scan_record * __far)records;
+
+    guarded_far_scan(start, 0);
+
+    if (scan_base != start || scan_count != 0 || scan_calls != 0) {
+        return 20;
+    }
+
+    records[0].left = 47;
+    records[0].top = 81;
+    records[0].tile = 219;
+    records[0].id = 0;
+    guarded_far_scan(start, 1);
+
+    if (scan_count != 1 || scan_calls != 0) {
+        return 21;
+    }
+
+    records[0].id = 1;
+    records[1].id = 0;
+    records[2].left = 125;
+    records[2].top = 148;
+    records[2].tile = 5;
+    records[2].id = 2;
+    guarded_far_scan(start, 3);
+
+    if (scan_base != start || scan_count != 3 || scan_calls != 2 ||
+        scan_results[0] != 229 || scan_results[1] != 68) {
+        return 22;
+    }
+
+    return 0;
+}
+
 int main(void){
  unsigned i,j;char * __far p;char *near_zero=0;
  small[0]='Z';small[1]=0;
@@ -109,13 +227,18 @@ int main(void){
  {unsigned char data[4]={0,127,128,255};if(!far_byte_less(data)||!far_byte_less(data+1)||far_byte_less(data+2)||far_byte_less(data+3))return 17;}
  if(far14_loop((struct stride14 * __far)0xfffff0UL,0)!=0||far14_loop((struct stride14 * __far)0xfffff0UL,3)!=0x01fffffaUL||
     far14_loop((struct stride14 * __far)0x7efff8UL,2)!=0x00fdfffeUL)return 14;
- return 0;
+ {
+    int scan_error = check_guarded_far_scan();
+
+    return scan_error ? scan_error : check_far_fields();
+ }
 }
 '''
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--baseline',type=Path);a=p.parse_args()
     run=c.run;report={}
+    strict_ir = os.environ.get('ZICC_IR') == '1'
     for mode in (('on','off','baseline') if a.baseline else ('on','off')):
         def command(args,**kwargs):
             args=list(args)
@@ -127,7 +250,7 @@ def main():
         path=c.OUT/(mode+'_kernel.c');path.write_text(KERNEL)
         c.run([ROOT/'build/zicc.exe',path,'-o',path.with_suffix('.s')])
         text=path.with_suffix('.s').read_text()
-        if mode=='on':
+        if mode=='on' and not strict_ir:
             assert '; direct far-pointer comparison:' in text
             assert '; discarded far-byte pointer update' in text
             body=text.split('_post_result:\n',1)[1].split('__size_post_result',1)[0]
@@ -139,14 +262,28 @@ def main():
             assert 'cpx #.bankbyte(_fixed_data)' in compare and '__ucmp32' not in compare,compare
             compare=text.split('_far_byte_equal:\n',1)[1].split('__size_far_byte_equal',1)[0]
             assert 'cmp #$03\n    rep #$20' in compare
-        elif mode=='off':assert '; direct far-pointer comparison:' not in text and '; discarded far-byte pointer update' not in text
+        elif mode=='off' and not strict_ir:assert '; direct far-pointer comparison:' not in text and '; discarded far-byte pointer update' not in text
+        if mode == 'on' and strict_ir:
+            scan = text.split('_guarded_far_scan:\n', 1)[1].split('__size_guarded_far_scan', 1)[0]
+
+            # Access the cursor in its home and advance it only on the branch back to the loop
+            assert 'lda [__arith_lhs],y' not in scan, scan
+            assert re.search(r'    bne (cg_\w+)\n(?:    pl[xy]\n)+    rts\n\1 = \*\n'
+                             r'    lda [^\n]+\n    clc\n    adc #\$0008\n', scan), scan
+            fields = text.split('_read_far_fields:\n', 1)[1].split('__size_read_far_fields', 1)[0]
+            before, after = fields.split('jsr .loword(_scan_prepare)', 1)
+
+            assert not re.search(r'^    (?:pha|phx|lda \d+,s)$', before, re.M), fields
+            assert len(re.findall(r'^    lda \d+,s$', after, re.M)) == 2, fields
+            assert len(re.findall(r'^    lda \[[^\]]+\],y$', after, re.M)) == 3, fields
+
         c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',path.with_suffix('.o'),path.with_suffix('.s')])
         _,rom,labels=c.compile_case(mode,DRIVER,extra_objects=[path.with_suffix('.o'),ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
-        if mode=='on':assert '; register-preserved argument cleanup' in rom.with_suffix('.s').read_text()
+        if mode=='on' and not strict_ir:assert '; register-preserved argument cleanup' in rom.with_suffix('.s').read_text()
         report[mode]=c.emulate(rom,labels,0)
-        report[mode]+=run([sys.executable,ROOT/'tests/check-libc.py','--pal-rom',rom],timeout=30).stdout
+        report[mode]+=run([sys.executable,ROOT/'tests/check-libc.py','--pal-rom',rom],timeout=90).stdout
         print('PASS far pointer costs '+mode+' NTSC/PAL: 256 pairs, six relations, wrapping updates and call ABI')
-    report['sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in (ROOT/'src/codegen/codegen.inc',ROOT/'src/codegen/far.inc',ROOT/'build/zicc.exe')}
+    report['sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in (ROOT/'src/ir/ir_lower.c',ROOT/'src/ir/mir_isel.c',ROOT/'build/zicc.exe')}
     (c.OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')
 
 if __name__=='__main__':main()

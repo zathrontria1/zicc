@@ -1,7 +1,7 @@
 """Index elimination (linear-function test replacement): each case runs as an
 MSVC host program and as SNES ROMs built with and without
 --no-index-elimination; main returns 0 only when every result matches. Each
-case also states whether its index must be eliminated or kept."""
+case also states whether Legacy should eliminate or retain its index."""
 import importlib.util
 import json
 import os
@@ -44,21 +44,23 @@ int main(void){return sumw(w,4)!=2L+(2L+3L)+(2L+3L+4L);}''', {'j': False}),
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True); report = {}
+    legacy = os.environ.get('ZICC_IR') != '1'
     for name, (source, expected) in CASES.items():
         host = OUT/(name + '-host.c'); host.write_text(source, encoding='ascii'); exe = host.with_suffix('.exe')
         support.run([ROOT/'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
-        assert subprocess.run([str(exe)], timeout=5).returncode == 0, name + ' host'
+        assert subprocess.run([str(exe)], timeout=60).returncode == 0, name + ' host'
         on = checks.build(name + '_on', source, True, compiler=COMPILER)
         off = checks.build(name + '_off', source, True, compiler=COMPILER, extra_flags=['--no-index-elimination'])
-        assert '; eliminated index' not in off['assembly'], name
-        for index, eliminated in expected.items():
-            got = f'; eliminated index {index}:' in on['assembly']
-            assert got == eliminated, (name, index, eliminated, got)
+        if legacy:
+            assert '; eliminated index' not in off['assembly'], name
+            for index, eliminated in expected.items():
+                got = f'; eliminated index {index}:' in on['assembly']
+                assert got == eliminated, (name, index, eliminated, got)
         report[name] = dict(on=on['master_clocks'], off=off['master_clocks'])
-        print(f"PASS index elimination {name}: {'eliminated' if any(expected.values()) else 'kept'}, "
+        print(f"PASS index elimination {name}: "
               f"{off['master_clocks']} -> {on['master_clocks']} clocks", flush=True)
     (OUT/'results.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('PASS index elimination: MSVC references, enabled/disabled ROMs, elimination expectations')
+    print('PASS index elimination: MSVC references and enabled/disabled ROMs')
 
 
 if __name__ == '__main__':

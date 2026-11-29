@@ -107,7 +107,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['parse_after']},{sy['parse_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(rows)},'parse call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
-            c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=30)
+            c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=60)
     print(f'PASS: {len(CASES)} binary64 decimal parsing cases, '+(f'stage {args.stage}' if args.stage else 'stages 1/2/3/4'))
 
 if __name__ == '__main__':

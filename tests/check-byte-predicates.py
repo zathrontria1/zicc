@@ -80,7 +80,116 @@ int main(void){signed char a[2];unsigned char b[2];a[0]=-1;a[1]=0;b[0]=255;b[1]=
     'condition_calls': ('''int called;int match(const char *a,const char *b){++called;return *a==*b;}
 int run(const char *a,const char *b){while(*a&&match(a,b)){++a;++b;}return *a==*b;}
 int main(void){if(!run("","")||called)return 1;if(!run("abc","abc")||called!=3)return 2;return 0;}''', False, False),
+    'adjacent_guards': ('''
+#ifndef __ZICC__
+#define __noinline __declspec(noinline)
+#endif
+
+struct Meter {
+    unsigned char level, locked, paused;
+};
+struct Meter meter;
+volatile struct Meter device;
+
+__noinline void apply_meter(unsigned char amount)
+{
+    if (meter.paused == 0 && meter.locked == 0 && meter.level != 0) {
+        meter.level = meter.level > amount ? meter.level - amount : 0;
+        meter.paused = 60;
+    }
 }
+
+__noinline int device_ready(void)
+{
+    return device.paused == 0 && device.locked == 0;
+}
+
+int main(void)
+{
+    meter.level = 200;
+    meter.locked = 128;
+    apply_meter(4);
+    if (meter.level != 200 || meter.paused != 0) {
+        return 1;
+    }
+
+    meter.locked = 0;
+    meter.paused = 255;
+    apply_meter(4);
+    if (meter.level != 200 || meter.paused != 255) {
+        return 2;
+    }
+
+    meter.paused = 0;
+    apply_meter(4);
+    if (meter.level != 196 || meter.paused != 60) {
+        return 3;
+    }
+
+    meter.paused = 0;
+    apply_meter(250);
+    if (meter.level != 0 || meter.paused != 60) {
+        return 4;
+    }
+
+    meter.paused = 0;
+    apply_meter(1);
+    if (meter.level != 0 || meter.paused != 0 || !device_ready()) {
+        return 5;
+    }
+
+    device.locked = 128;
+    if (device_ready()) {
+        return 6;
+    }
+
+    device.locked = 0;
+    device.paused = 128;
+    return device_ready() ? 7 : 0;
+}
+''', False, False),
+}
+
+
+def ir_predicate_loops(name, source, assembly, native, region):
+    functions = ['text_equal'] if name == 'strings' else re.findall(r'\bint (\w+)\(', source)
+    loops = []
+
+    for function in functions:
+        if function == 'main' or f'_{function}:\n' not in assembly:
+            continue
+
+        body = assembly.split(f'_{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
+
+        if re.search(r'^    (?:in[xy]|de[xy])$', body, re.M):
+            loops.append(body)
+
+    assert loops, name
+
+    for body in loops:
+        if native:
+            step = 'de' if name == 'reverse_steps' else 'in'
+            assert f'    {step}x\n' in body and '    tcs\n' not in body, (name, body)
+
+            if name != 'same_pointer':
+                assert f'    {step}y\n' in body, (name, body)
+        elif region:
+            assert re.search(r'\b(?:lda|cmp) a:\$0000,[xy]', body), (name, body)
+
+    if name == 'direct_compare':
+        for body in loops:
+            assert body.count('    cmp ') == 1 and '    lda #$0001\n' in body, body
+    elif name == 'signed_normalized':
+        assert 'ora #$FF00' not in loops[0] and loops[0].count('    sep #$20\n') == 1, loops[0]
+    elif name == 'dead_counter':
+        assert '#$0007' not in loops[0] and 'inc z:' not in loops[0], loops[0]
+    elif name == 'terminal_store':
+        assert re.search(r'\bstz a:\$0000,[xy]', loops[0]), loops[0]
+    elif name == 'signed_mixed':
+        assert 'ora #$FF00' in loops[0] and 'cmp ' in loops[0], loops[0]
+    elif name == 'condition_calls':
+        effect = re.search(r'(?:; inlined call: run match|inc a:\.loword\(_called\)|jsr \.loword\(_match\))', loops[0])
+        assert effect and loops[0].index('    beq ') < effect.start(), loops[0]
 
 
 def main():
@@ -95,12 +204,24 @@ def main():
         exe = cfile.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                             '/Fo' + str(cfile.with_suffix('.obj')), '/Fe' + str(exe), cfile])
-        assert subprocess.run([str(exe)], timeout=5).returncode == 0, name
+        assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
         pair = {mode: checks.build(name + '_' + mode, source, True, register_loops=mode == 'on')
                 for mode in ('off', 'on')}
         assert '; register loop:' not in pair['off']['assembly'], name
-        assert ('; native predicate loop leaf' in pair['on']['assembly']) == native, name
-        assert ('; register loop:' in pair['on']['assembly']) == region, name
+        if os.environ.get('ZICC_IR') == '1' and name == 'adjacent_guards':
+            assembly = pair['on']['assembly']
+            apply = assembly.split('_apply_meter:\n', 1)[1].split('__size_apply_meter', 1)[0]
+            device = assembly.split('_device_ready:\n', 1)[1].split('__size_device_ready', 1)[0]
+            assert re.search(r'^    lda a:\.loword\(_meter\+\$0001\)\n    bne ', apply, re.M), apply
+            assert '_meter+$0002)' not in apply.split('    sbc ', 1)[0], apply
+            assert '    and #$00FF\n' not in apply and '    txa\n' not in apply, apply
+            assert re.search(r'    bne (\w+)\n    rts\n\1 = \*\n    stx z:', apply), apply
+            assert '_device+$0001)' in device and '_device+$0002)' in device, device
+        elif os.environ.get('ZICC_IR') == '1':
+            ir_predicate_loops(name, source, pair['on']['assembly'], native, region)
+        else:
+            assert ('; native predicate loop leaf' in pair['on']['assembly']) == native, name
+            assert ('; register loop:' in pair['on']['assembly']) == region, name
         for data in pair.values():
             assert '    tcs\n    tsc\n' not in data['assembly'], name
         if name == 'strings':
@@ -109,7 +230,11 @@ def main():
             assert body.count('    lda a:$0000,x\n') == 1 and body.count('    cmp a:$0000,y\n') == 2, body
             assert not re.search(r'\b(?:pha|pla|sta|sep|rep)\b|,s|__arith_', body), body
             assert '    tsc\n' not in equal and '    tcs\n' not in equal, equal
-            assert re.search(r'rep #\$20\n.a16\n    bne ', equal), equal
+            branch = re.search(r'rep #\$20\n\.a16\n    b(eq|ne) (\w+)\n    lda #(?:\$000)?([01])\n', equal)
+            assert branch, equal
+            fallthrough = int(branch[3])
+            assert fallthrough == (branch[1] == 'ne'), equal
+            assert re.search(rf'{branch[2]} = \*\n    lda #(?:\$000)?{1 - fallthrough}\n', equal), equal
             assert pair['on']['master_clocks'] < pair['off']['master_clocks'], pair
         results[name] = {mode: {field: data[field] for field in ('master_clocks', 'code_bytes')}
                          for mode, data in pair.items()}

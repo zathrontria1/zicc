@@ -1,5 +1,5 @@
 """Check which array accesses can use indexed instructions and when the compiler needs its usual address calculation."""
-import importlib.util,json,re,subprocess
+import importlib.util,json,os,re,subprocess
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('indexed_support',ROOT/'tests/check-compiler.py')
@@ -19,6 +19,28 @@ int addend;
 __noinline int get_index(void){calls++;return index_value;}
 __noinline int change(void){index_value=7;words[1]=100;return 7;}
 __noinline int read_word(int i){return words[i];}
+__noinline int read_bounded_word(unsigned i)
+{
+    if (i >= 16u) {
+        return -321;
+    }
+
+    return words[i];
+}
+__noinline int add_bounded_word(unsigned i, int add)
+{
+    if (i >= 16u) {
+        return -321;
+    }
+
+    return add + words[i];
+}
+__noinline void write_bounded_word(unsigned i, int value)
+{
+    if (i < 16u) {
+        words[i] = value;
+    }
+}
 __noinline int read_byte(int i){return bytes[i];}
 __noinline int arithmetic(int a,int i){return (a+words[i])^(a-words[i]);}
 __noinline unsigned bitops(unsigned n,int i){return (n+bits[i])^(n-bits[i])^(n&bits[i])^(n|bits[i]);}
@@ -64,6 +86,154 @@ __noinline void append_many(unsigned n){
  unsigned i;writer.next=bits;writer.position=0;writer.sum=0;
  for(i=0;i<n;i++)append_pair(i,i+7);
 }
+unsigned group[32];
+volatile unsigned offsets[3];
+volatile unsigned observed[3];
+__noinline void gather(void)
+{
+    volatile unsigned *index = offsets;
+    volatile unsigned *result = observed;
+
+    do
+    {
+        unsigned off = *index;
+        uint8_t *base = (uint8_t *)group;
+        unsigned value = *(unsigned *)(base + off + 2) +
+                         *(unsigned *)(base + off + 6) +
+                         *(unsigned *)(base + off + 10) +
+                         *(unsigned *)(base + off + 14) +
+                         *(unsigned *)(base + off + 18);
+        *result++ = value;
+        index++;
+    } while (index != offsets + 3);
+}
+
+// A byte offset into a declared object stays inside it, so strict IR folds the field into sym+disp,x
+struct Actor { uint16_t x, y; uint8_t pad[16]; uint8_t kind; uint8_t hp; } actors[8];
+uint16_t glyph_rows[64];
+
+__noinline uint8_t object_field(unsigned offset)
+{
+    return *((uint8_t *)actors + offset + 20);
+}
+
+__noinline void object_rows(unsigned offset, uint16_t value)
+{
+    uint16_t *dest = (uint16_t *)((uint8_t *)glyph_rows + offset);
+
+    dest[0] |= value;
+    dest[1] |= value;
+    dest[8] = value;
+}
+
+// A pointer of unknown origin keeps its 16-bit wrap
+__noinline uint16_t unknown_origin(uint16_t *pointer, unsigned i)
+{
+    return pointer[i + 3];
+}
+
+// A signed index may step back below the displacement
+__noinline uint8_t signed_back(int i)
+{
+    return *((uint8_t *)actors + 22 + i);
+}
+
+// The unsigned index sum wraps to a small subscript, so its constant cannot join the operand
+uint8_t wrap_bytes[64];
+
+__noinline uint8_t wrapped_index(unsigned k)
+{
+    return wrap_bytes[(uint16_t)(k + 40U)];
+}
+
+__noinline int check_object_folds(void)
+{
+    actors[2].kind = 9;
+    actors[2].pad[1] = 4;
+    glyph_rows[3] = 1;
+    glyph_rows[4] = 2;
+
+    object_rows(6, 0x30);
+
+    if (object_field(2 * sizeof(struct Actor)) != 9 || signed_back(2 * sizeof(struct Actor) - 17) != 4)
+        return 1;
+
+    if (glyph_rows[3] != 0x31 || glyph_rows[4] != 0x32 || glyph_rows[11] != 0x30)
+        return 2;
+
+    wrap_bytes[34] = 77;
+
+    if (wrapped_index(65530U) != 77)
+        return 3;
+
+    return unknown_origin(glyph_rows + 1, 7) != 0x30;
+}
+extern uint16_t cursor_positions[4], cursor_ages[4], cursor_velocities[4];
+uint16_t *volatile cursor_end_pointer;
+volatile uint16_t cursor_checksum, cursor_visits, cursor_age_replacements, cursor_velocity_replacements;
+
+__noinline static void cursor_replace_age(uint16_t *age)
+{
+    *age = 7;
+    cursor_end_pointer = cursor_positions + 8;
+    ++cursor_age_replacements;
+}
+
+__noinline static void cursor_replace_velocity(uint16_t *velocity)
+{
+    *velocity = 13;
+    cursor_end_pointer = cursor_positions + 6;
+    ++cursor_velocity_replacements;
+}
+
+__noinline static void cursor_scan(void)
+{
+    uint16_t *position = cursor_positions;
+    uint16_t *age = cursor_ages;
+    uint16_t *velocity = cursor_velocities;
+    uint16_t *end = cursor_end_pointer;
+
+    while (position != end)
+    {
+        if (*age == 2)
+        {
+            cursor_replace_age(age);
+            end = cursor_end_pointer;
+            continue;
+        }
+
+        if (*velocity == 10)
+        {
+            cursor_replace_velocity(velocity);
+            end = cursor_end_pointer;
+            continue;
+        }
+
+        cursor_checksum = (cursor_checksum << 1) ^ *position ^ (*age + *velocity);
+        cursor_visits++;
+        position += 2;
+        age += 2;
+        velocity += 2;
+    }
+}
+
+static int check_parallel_cursor(void)
+{
+    cursor_positions[0] = 1;
+    cursor_positions[2] = 5;
+    cursor_positions[4] = 9;
+    cursor_ages[0] = 2;
+    cursor_ages[2] = 3;
+    cursor_ages[4] = 4;
+    cursor_velocities[0] = 6;
+    cursor_velocities[2] = 10;
+    cursor_velocities[4] = 8;
+    cursor_end_pointer = cursor_positions + 4;
+    cursor_scan();
+
+    return cursor_checksum != 31 || cursor_visits != 3 || cursor_age_replacements != 1 || cursor_velocity_replacements != 1;
+}
+
 int main(void){
  int i,a,b,expected;
  opaque=15;
@@ -71,6 +241,8 @@ int main(void){
  for(i=0;i<=opaque;i++){
   a=i*17-120;b=i*17;expected=b<128?b:b-256;
   if(read_word(i)!=a||read_byte(i)!=expected)return 1;
+  if(read_bounded_word((unsigned)i)!=a)return 20;
+  if(add_bounded_word((unsigned)i,31)!=a+31)return 22;
   if(arithmetic(31,i)!=((31+a)^(31-a)))return 2;
   if(bitops(0xF000U,i)!=((0xF000U+bits[i])^(0xF000U-bits[i])^(0xF000U&bits[i])^(0xF000U|bits[i])))return 15;
   if(compare(a,i)!=4||compare(a-1,i)!=1||compare(a+1,i)!=2)return 3;
@@ -95,6 +267,25 @@ int main(void){
  words[2]=100;words[6]=-19;addend=14;
  indexed_sum(opaque&6);indexed_sum(opaque&2);
  if(words[2]!=114||words[6]!=-5)return 19;
+ if(read_bounded_word((unsigned)opaque+1u)!=-321)return 21;
+ if(add_bounded_word((unsigned)opaque+1u,31)!=-321)return 23;
+ write_bounded_word((unsigned)opaque,401);
+ write_bounded_word((unsigned)opaque|0x8000u,400);
+ if(words[15]!=401)return 24;
+ for (unsigned n = 0; n < 32; ++n)
+     group[n] = 3 * n + 1;
+
+ offsets[0] = 4;
+ offsets[1] = 44;
+ offsets[2] = 0;
+ gather();
+
+ if (observed[0] != 110 || observed[1] != 410 || observed[2] != 80)
+     return 25;
+ if (check_parallel_cursor())
+     return 26;
+ if (check_object_folds())
+     return 27;
  return 0;
 }
 '''
@@ -103,24 +294,50 @@ def body(assembly,name):return assembly.split('_'+name+':',1)[1].split('__size_'
 
 def main():
  OUT.mkdir(parents=True,exist_ok=True)
- external=OUT/'indexed-boundary.s';external.write_text('.export _edge\n_edge = $FFF0\n')
+ external=OUT/'indexed-boundary.s'
+ external.write_text(
+     '.export _edge, _cursor_positions, _cursor_ages, _cursor_velocities\n'
+     '_edge = $FFF0\n'
+     '.segment "BSS"\n'
+     '_cursor_positions: .res 20\n'
+     '_cursor_ages: .res 20\n'
+     '_cursor_velocities: .res 20\n'
+ )
  obj=external.with_suffix('.o');support.run([support.CC65/'ca65.exe','-o',obj,external])
  runtime=ROOT/'build/integers.o'
+ source = SOURCE
  rows=[]
  for name,flags in [('selected',[]),('disabled',['--no-indexed-operands']),
                     ('general',['--no-body-optimizations','--no-line-passes','--no-stack-frames','--no-dp-homes','--no-region-homes'])]:
-  _,rom,labels=support.compile_case('indexed_'+name,SOURCE,extra_objects=[obj,runtime],flags=['-I',ROOT/'include',*flags])
-  assembly=rom.with_suffix('.s').read_text();support.emulate(rom,labels,0)
-  if name=='selected':
-   for fn in ('read_word','read_byte','arithmetic','bitops','compare','scaled','member','compound','snapshot','once','nested','boundary'):
-    assert '; direct indexed operand' in body(assembly,fn),fn
-   for fn in ('volatile_fallback','wide_fallback','local_fallback','pointer_fallback','fixed_fallback'):
-    assert '; direct indexed operand' not in body(assembly,fn),fn
-   assert re.search(r'\b(?:adc|sbc) a:\.loword\(_words\+\$0000\),x',assembly)
-   assert 'adc a:.loword(_words+$0000),x' in body(assembly,'indexed_sum')
-   assert 'adc a:.loword(_dst+$0000),x' in body(assembly,'casted')
-   assert 'lda a:.loword(_src+$0002),x' in body(assembly,'parallel')
-  if name=='disabled':assert '; direct indexed operand' not in assembly
+  _,rom,labels=support.compile_case('indexed_'+name,source,extra_objects=[obj,runtime],flags=['-I',ROOT/'include',*flags])
+  support.emulate(rom,labels,0)
+
+  # Strict IR folds in-object offsets into the symbol and keeps wrapping elsewhere
+  if os.environ.get('ZICC_IR') == '1' and name == 'selected':
+   assembly = rom.with_suffix('.s').read_text()
+
+   assert 'lda a:.loword(_actors+$0014),x' in body(assembly, 'object_field')
+   assert 'ora a:.loword(_glyph_rows+$0002),x' in body(assembly, 'object_rows')
+   assert 'sta a:.loword(_glyph_rows+$0010),x' in body(assembly, 'object_rows')
+   assert 'a:.loword(_group+$0002),x' in body(assembly, 'gather')
+
+   assert '_wrap_bytes+$0028),x' not in body(assembly, 'wrapped_index')
+
+   for fn in ('unknown_origin', 'signed_back'):
+    assert 'a:$0000,' in body(assembly, fn), fn
+
+  if os.environ.get('ZICC_IR') != '1':
+   assembly=rom.with_suffix('.s').read_text()
+   if name=='selected':
+    for fn in ('read_word','read_byte','arithmetic','bitops','compare','scaled','member','compound','snapshot','once','nested','boundary'):
+     assert '; direct indexed operand' in body(assembly,fn),fn
+    for fn in ('volatile_fallback','wide_fallback','local_fallback','pointer_fallback','fixed_fallback'):
+     assert '; direct indexed operand' not in body(assembly,fn),fn
+    assert re.search(r'\b(?:adc|sbc) a:\.loword\(_words\+\$0000\),x',assembly)
+    assert 'adc a:.loword(_words+$0000),x' in body(assembly,'indexed_sum')
+    assert 'adc a:.loword(_dst+$0000),x' in body(assembly,'casted')
+    assert 'lda a:.loword(_src+$0002),x' in body(assembly,'parallel')
+   if name=='disabled':assert '; direct indexed operand' not in assembly
   rows.append(dict(mode=name,rom_bytes=rom.stat().st_size))
  (OUT/'indexed-operands.json').write_text(json.dumps(rows,indent=2)+'\n')
  print('PASS direct indexed loads/stores/ALU/comparisons; signed bytes, odd strides, aliasing/calls, bank end and fallbacks (three emission modes)')

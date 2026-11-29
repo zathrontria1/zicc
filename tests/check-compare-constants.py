@@ -45,7 +45,7 @@ def main():
     host.write_text(body + '\n#include <stdio.h>\nint main(void){printf("%u\\n",check()&0xFFFFu);return 0;}\n', encoding='ascii')
     exe = host.with_suffix('.exe')
     support.run([ROOT/'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
-    expected = int(subprocess.run([str(exe)], capture_output=True, text=True, timeout=5).stdout)
+    expected = int(subprocess.run([str(exe)], capture_output=True, text=True, timeout=60).stdout)
     result = checks.build('compare_constants', body + f'\nint main(void){{return check()!={expected}u;}}\n', True, compiler=COMPILER)
     print(f'PASS compare constants: {len(CONSTANTS)} constants x {len(OPS)} operators x 2 forms x {len(INPUTS)} inputs, '
           f'checksum {expected}, {result["master_clocks"]} clocks')

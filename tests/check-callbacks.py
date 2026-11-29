@@ -36,12 +36,14 @@ int main(void){
     Callback callbacks[2]={&add,global};
     char records[5][3]={{4,40,41},{2,20,21},{9,90,91},{2,22,23},{1,10,11}};
     char key=4;
+    unsigned index=0;
     Callback empty=NULL;
     int (*strings)(const char * __far,const char * __far)=strcmp;
     if(empty!=NULL||NULL!=choose(0)||(key?NULL:global)!=NULL)return 7;
     if(strings("abc","abc")||strings("a","b")>=0)return 8;
     if(sizeof(Callback)!=4||global!=other||callbacks[0]!=callbacks[1])return 1;
-    if(invoke(choose(1),1)!=65539L||(*callbacks[0])(1,2,3L)!=6L)return 2;
+    if(invoke(choose(1),1)!=65539L||(*callbacks[index++])(1,2,3L)!=6L||
+       index!=1||(**callbacks[index])(2,2,3L)!=7L)return 2;
     if(recurse(callbacks[1],3,65536L)!=65545L)return 3;
     if(known_callback(3)!=65541L||changed_callback(0)!=65541L||
        changed_callback(3)!=65531L||escaped_callback(3)!=65531L||

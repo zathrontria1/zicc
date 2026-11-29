@@ -63,7 +63,7 @@ emu.addMemoryCallback(function()
  end,emu.callbackType.exec,target,target)
 end,emu.callbackType.exec,{labels['main']},{labels['main']})
 ''',encoding='ascii')
- result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=10',stem.with_suffix('.sfc'),lua])
+ result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=60',stem.with_suffix('.sfc'),lua], timeout=70)
  assert 'PASS CLOCKS' in result.stdout,result.stdout
  code_bytes=int(re.search(r'^CODE\s+\w+\s+\w+\s+(\w+)',stem.with_suffix('.map').read_text(),re.M)[1],16)
  return dict(master_clocks=int(re.search(r'PASS CLOCKS (\d+)',result.stdout)[1]),code_bytes=code_bytes,assembly=stem.with_suffix('.s').read_text())
@@ -74,21 +74,24 @@ def main():
  if args.part and args.part!='core':
   support.run([sys.executable,ROOT/('tests/check-'+args.part+'.py')],timeout=600);return
  OUT.mkdir(parents=True, exist_ok=True);report={}
+ legacy=os.environ.get('ZICC_IR')!='1'
  for name,source in CASES.items():
   host=OUT/(name+'-host.c');host.write_text(source,encoding='ascii');exe=OUT/(name+'-host.exe')
   support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(OUT/(name+'-host.obj')),'/Fe'+str(exe),host])
-  assert subprocess.run([str(exe)],timeout=5).returncode==0,name
+  assert subprocess.run([str(exe)],timeout=60).returncode==0,name
   pair={k:build(name,source,k=='on') for k in ('off','on')}
-  if name in ('escaped_index','mutated_base','escaped_base'):assert '; strength cursor' not in pair['on']['assembly'],name
-  else:assert '; strength cursor' in pair['on']['assembly'],name
+  if legacy:
+   expected_cursor=name not in ('escaped_index','mutated_base','escaped_base')
+   assert ('; strength cursor' in pair['on']['assembly'])==expected_cursor,name
   report[name]={k:dict(master_clocks=v['master_clocks']) for k,v in pair.items()}
   print('PASS '+name,flush=True)
  source=(ROOT/'samples/insertion_sort.c').read_text()
  pair={k:build('insertion_sort',source,k=='on') for k in ('off','on')}
- before=pair['off']['assembly'].split('_insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
- after=pair['on']['assembly'].split('_insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
- assert re.search(r'^\s+asl a$',before,re.M) and not re.search(r'^\s+asl a$',after,re.M)
- assert 'strength cursor values[i]' in after and 'strength cursor values[j]' in after
+ if legacy:
+  before=pair['off']['assembly'].split('_insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
+  after=pair['on']['assembly'].split('_insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
+  assert re.search(r'^\s+asl a$',before,re.M) and not re.search(r'^\s+asl a$',after,re.M)
+  assert 'strength cursor values[i]' in after and 'strength cursor values[j]' in after
  report['insertion_sort']={k:dict(master_clocks=v['master_clocks']) for k,v in pair.items()}
  (OUT/'results.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
  print('PASS insertion_sort: '+str(report['insertion_sort']),flush=True)

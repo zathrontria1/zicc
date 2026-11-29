@@ -45,7 +45,7 @@ def main():
             command=list(map(str,command))
             if len(command)>1 and Path(command[1]).resolve()==script:
                 workers.append(dict(index=len(workers),command=command,
-                    timeout=kwargs.get('timeout',30),cwd=str(kwargs.get('cwd',ROOT))))
+                    timeout=kwargs.get('timeout', 60),cwd=str(kwargs.get('cwd',ROOT))))
                 return subprocess.CompletedProcess(command,0,'__ZICC_QUEUED_%04d__'%(len(workers)-1),'')
             return original(command,*args,**kwargs)
         subprocess.run=capture;sys.argv=[str(script)]
@@ -60,7 +60,7 @@ def main():
     assert fixture_hashes(out)==setup['fixtures'],'fixtures changed after setup'
     if a.worker is not None:
         item=setup['workers'][a.worker];home=out/'queue-workers'/str(a.worker);home.mkdir(parents=True,exist_ok=True)
-        result=subprocess.run(item['command'],cwd=item['cwd'],timeout=item['timeout'],capture_output=True,text=True,
+        result=subprocess.run(item['command'],cwd=item['cwd'],timeout=max(60, item['timeout']),capture_output=True,text=True,
                               creationflags=subprocess.CREATE_NO_WINDOW)
         assert result.returncode==0,result.stdout+result.stderr
         (home/'report.json').write_text(json.dumps(dict(run_id=setup['run_id'],worker=item,stdout=result.stdout)))

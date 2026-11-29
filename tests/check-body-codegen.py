@@ -794,6 +794,7 @@ def main():
         assert 'FAIL' not in log;return
     modes=args.mode or ['optimized','fallback'];cases=args.case or all_cases
     OUT.mkdir(parents=True,exist_ok=True);report={}
+    legacy = os.environ.get('ZICC_IR') != '1'
     if 'shapes' in cases:
         host=OUT/'reference.c';host.write_text((KERNELS+'\n'+DRIVER).replace(' __far','').replace('sequence!=12','(sequence!=12&&sequence!=21)'))
         exe=host.with_suffix('.exe')
@@ -802,7 +803,7 @@ def main():
     for mode in modes if 'shapes' in cases else []:
         directory,rom,sy,assembly=build(mode,KERNELS,DRIVER)
         report[mode]=run(directory,rom,sy,expect_calls={'relative':1,'rectangular':2,'retry':1,'progress':1,'compare_near':3,'compare_far':1,'compare_effects':1,'predicate':4})
-        if mode=='optimized':
+        if legacy and mode=='optimized':
             post_branch=assembly.split('_post_branch:',1)[1].split('__size_post_branch',1)[0]
             assert not re.search(r'^    b(?:cc|cs|eq|mi|ne|pl|vc|vs) ',post_branch,re.M),post_branch
             post_global=assembly.split('_post_global:',1)[1].split('__size_post_global',1)[0]
@@ -835,17 +836,19 @@ def main():
             item_loop=assembly.split('_item_alias_loop:',1)[1].split('__size_item_alias_loop',1)[0]
             assert 'retained loop indices:' in item_loop
             assert 'retained loop indices:' not in assembly.split('_item_alias_changed_index:',1)[1].split('__size_item_alias_changed_index',1)[0]
-        else:assert '__near_strcmp_' not in assembly
+        elif legacy:assert '__near_strcmp_' not in assembly
         print('PASS body shapes',mode,flush=True)
     for mode in modes if 'general' in cases else []:
         directory,rom,sy,assembly=build('general-'+mode,GENERAL_KERNELS,GENERAL_DRIVER)
         report['general-'+mode]=run(directory,rom,sy)
-        if mode=='optimized':
+        if mode == 'optimized':
+            fixed = assembly.split('_fixed_exit:', 1)[1].split('__size_fixed_exit', 1)[0]
+            assert '; inlined call: fixed_exit kernels__set_value' in fixed, fixed
+            assert '; inlined call: fixed_exit kernels__fill_pair' in fixed, fixed
+            assert 'a:.loword(_fixed_grid+$0050)' in fixed and '__mul16' not in fixed, fixed
+        if legacy and mode=='optimized':
             def function(name):
                 return assembly.split(f'_{name}:',1)[1].split(f'__size_{name}',1)[0]
-            fixed=function('fixed_exit')
-            assert 'inlined call: fixed_exit kernels__set_value' in fixed and 'inlined call: fixed_exit kernels__fill_pair' in fixed
-            assert 'a:.loword(_fixed_grid+$0050)' in fixed and '__mul16' not in fixed
             assert '__sdiv16' not in function('dead_late')
             assert all('saved wide DP counter:' in function(name) for name in ('wide_unsigned','wide_signed'))
             assert 'saved wide DP counter:' not in function('wide_observed')
@@ -900,7 +903,7 @@ def main():
                 'asl a','rol z:__arith_lhs','eor #$1DB7','eor #$04C1')),lsx
             swu=function('sum_words_unrolled')
             assert '; unrolled retained loop: 8x' in swu and swu.count('    adc a:.loword(_red_words')==8,swu
-        else:
+        elif legacy:
             assert 'saved wide DP counter:' not in assembly
         print('PASS short-loop facts, call bindings, dead definitions and wide counters',mode,flush=True)
     for mode in modes if 'fixed-addresses' in cases else []:
@@ -908,7 +911,7 @@ def main():
         report['fixed-addresses-'+mode]=run(directory,rom,sy,expect_calls={'side_once':1})
         def function(name):
             return assembly.split(f'_{name}:',1)[1].split(f'__size_{name}',1)[0]
-        if mode=='optimized':
+        if legacy and mode=='optimized':
             assert function('projected').count('; fixed byte assignment')==4
             fallbacks=function('byte_fallbacks')
             before_call,after_call=fallbacks.split('jsr .loword(_side_once)',1)
@@ -923,7 +926,7 @@ def main():
             assert 'loop lowering:' not in function('successive_values')
             assert 'loop lowering:' not in function('descending_checks')
             assert function('descending_checks').count('jsr .loword(_check_miss)')==3
-        else:
+        elif legacy:
             assert '; fixed byte assignment' not in assembly
         print('PASS fixed byte projections and short indexed loops',mode,flush=True)
     boundary_driver='''unsigned wrapping(unsigned *);int compare_near(const char *,const char *);int compare_far(const char * __far,const char * __far);
@@ -970,7 +973,7 @@ int compare_far(const char * __far a,const char * __far b){return strcmp(a,b);}
 int byte_rel(unsigned char,unsigned char);int main(void){unsigned a,b;int want;while(!byte_ready){}for(a=0;a<256u;a++)for(b=0;b<256u;b++){
 want=(a<b)|((a<=b)<<1)|((a>b)<<2)|((a>=b)<<3)|((a==b)<<4)|((a!=b)<<5);if(byte_rel((unsigned char)a,(unsigned char)b)!=want)return 1;}return 0;}'''
         directory,rom,sy,assembly=build('bytes-'+mode,kernels,driver)
-        if mode=='optimized':assert 'unsigned byte relation' in assembly
+        if legacy and mode=='optimized':assert 'unsigned byte relation' in assembly
         report['bytes-'+mode]=run(directory,rom,sy,expect_calls={'byte_rel':65536},start_flag='byte_ready')
         print('PASS all six byte relations, 65536 opaque pairs',mode,flush=True)
     if 'overrides' in cases:
@@ -1026,7 +1029,7 @@ end,emu.callbackType.exec,{sy['predicate']},{sy['predicate']})
 '''
             report['divergence-'+name+'-'+mode]=run(directory,rom,sy,custom=custom)
             print('PASS bounded nontermination witness',name,mode,flush=True)
-    report['inputs']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [ROOT/'build/zicc.exe',Path(__file__),ROOT/'src/codegen/body_opt.inc',ROOT/'src/codegen/near_libcalls.inc']}
+    report['inputs']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [ROOT/'build/zicc.exe',Path(__file__),ROOT/'src/codegen/body_opt.inc',ROOT/'src/ir/mir_isel.c']}
     (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')
 
 

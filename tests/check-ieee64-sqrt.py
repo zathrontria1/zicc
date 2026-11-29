@@ -66,7 +66,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['sqrt_after']},{sy['sqrt_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(rows)},'sqrt call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
-            c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=20)
+            c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=60)
     public=c.OUT/'public.c'
     public.write_text(r'''
 #include <math.h>

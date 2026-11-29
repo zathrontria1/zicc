@@ -35,7 +35,7 @@ def check(name, source, expected=0, extra=(), *, expected_abort=False):
         return
     _, rom, labels = c.compile_case(name, source, extra_objects=[*extra,*OBJS], flags=FLAGS)
     report[name] = c.emulate(rom, labels, expected, expected_abort=expected_abort, extra_checks=f"emu.addMemoryCallback(function() if not done then print('RESULT '..emu.getState()['cpu.a']) end end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})\n")
-    report[name] += c.run(['python', ROOT/'tests/check-libc.py', '--pal-rom', rom], timeout=30).stdout
+    report[name] += c.run(['python', ROOT/'tests/check-libc.py', '--pal-rom', rom], timeout=90).stdout
     print('PASS '+name+' NTSC/PAL', flush=True)
     return rom
 

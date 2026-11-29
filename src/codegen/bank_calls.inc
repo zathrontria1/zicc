@@ -59,7 +59,7 @@ static int bank_object(Expr *e, unsigned *bytes)
     return 1;
 }
 
-static void bank_reference(Expr *e)
+static void bank_symbol_name(Expr *e, char *name, size_t size)
 {
     Symbol *s;
 
@@ -67,12 +67,20 @@ static void bank_reference(Expr *e)
 
     if (e->kind == EX_STRING) {
         e->string->used = 1;
-        code("str_%s_%u", cg.parser->unit, e->string->id);
+        snprintf(name, size, "str_%s_%u", cg.parser->unit, e->string->id);
     } else {
         s = e->kind == EX_ADDRESS ? e->left->symbol : e->symbol;
         s->used = 1;
-        code("_%s", s->asm_name);
+        snprintf(name, size, "_%s", s->asm_name);
     }
+}
+
+static void bank_reference(Expr *e)
+{
+    char name[140];
+
+    bank_symbol_name(e, name, sizeof name);
+    code("%s", name);
 }
 
 static int bank_reduction_signature(Symbol *s)
@@ -145,7 +153,8 @@ static void bank_find_calls(Expr *e)
     if (!e)
         return;
 
-    if (e->kind == EX_CALL && bank_state.count < 256 && bank_signature(e, &mask, &anchor)) {
+    if (e->kind == EX_CALL && !e->inline_in_zir && bank_state.count < 256 &&
+        bank_signature(e, &mask, &anchor)) {
         for (i = 0; i < bank_state.count; ++i) {
             if (bank_state.variants[i]->function->symbol == e->symbol &&
                 bank_state.variants[i]->mask == mask)
@@ -205,6 +214,7 @@ static void bank_find_calls(Expr *e)
                         snprintf(v->entry, sizeof v->entry, "__bank_%s_%u_%u", cg.parser->unit,
                                  f->id, mask);
                         bank_state.variants[bank_state.count++] = v;
+                        f->has_bank_entries = 1;
                     }
                 }
             }
@@ -248,40 +258,16 @@ static void bank_prepare(void)
     cg.function = NULL;
 }
 
-static int bank_low_constant(Expr *e)
-{
-    e = bank_root(e);
-    return constant_address(e) ||
-           (e->kind == EX_OBJECT && e->symbol->type.array && !e->symbol->owner);
-}
-
-static void bank_low_argument(Expr *e, int x)
-{
-    unsigned bytes;
-
-    if (bank_object(e, &bytes)) {
-        e = bank_root(e);
-
-        if (bank_low_constant(e)) {
-            code("    %s #.loword(", x ? "ldx" : "lda");
-            bank_reference(e);
-            code(")\n");
-            return;
-        }
-    }
-
-    load_argument(e, x);
-}
-
-static int bank_call(Expr *e)
+// The caller and private entry share the same link-time bank proof
+static const char *bank_call_entry(Expr *e)
 {
     unsigned i, j, mask, bytes;
     Expr *anchor;
-
     BankVariant *v;
 
-    if (!bank_state.count || !bank_signature(e, &mask, &anchor))
-        return 0;
+    if (!bank_state.count || !bank_signature(e, &mask, &anchor)) {
+        return NULL;
+    }
 
     for (i = 0; i < bank_state.count; ++i) {
         if (bank_state.variants[i]->function->symbol == e->symbol &&
@@ -290,21 +276,11 @@ static int bank_call(Expr *e)
     }
 
     if (i == bank_state.count) {
-        return 0;
+        return NULL;
     }
 
     v = bank_state.variants[i];
     v->used = 1;
-
-    if (!bank_low_constant(e->args[1])) {
-        bank_low_argument(e->args[1], 0);
-        code("    pha\n");
-        bank_low_argument(e->args[0], 1);
-        code("    pla\n");
-    } else {
-        bank_low_argument(e->args[0], 1);
-        bank_low_argument(e->args[1], 0);
-    }
 
     for (j = 0; j < 2; ++j) {
         if (mask & (1u << j)) {
@@ -321,247 +297,104 @@ static int bank_call(Expr *e)
         }
     }
 
-    e->symbol->used = 1;
-    call_entry(v->entry);
-    narrow_char(e->type);
-    divmod_state.available = 0;
-    return 1;
+    return v->entry;
 }
 
-static void bank_memory(BankVariant *v, const char *op, int reg, int x)
+static MirFunc *bank_select_loop(BankVariant *v, const char *rom_symbol)
 {
-    unsigned parameter = (unsigned)loop_parameter(v->function, v->plan.loop.pointers[reg]);
+    FarLeafPlan *leaf = &v->plan;
+    RegisterLoop *loop = &leaf->loop;
+    BankLoopStore stores[128];
+    BankLoopPlan plan = {
+        .instructions = loop->instructions,
+        .instruction_count = loop->instruction_count,
+        .predicates = loop->predicates,
+        .predicate_count = loop->predicate_count,
+        .sentinel = loop->sentinel,
+        .stores = stores,
+        .store_count = leaf->ns,
+        .result_test = leaf->predicate ? &leaf->result : NULL,
+        .return_cursor = leaf->return_pointer,
+        .coefficient = leaf->coefficient,
+        .constant = leaf->constant,
+        .result_type = v->function->symbol->type,
+    };
 
-    if (v->mask & (1u << parameter)) {
-        code("    %s f:.bankbyte(", op);
-        bank_reference(v->anchor);
-        code(")*$10000,x\n");
-    } else
-        code("    %s a:$0000,%s\n", op, reg == x ? "x" : "y");
-}
-
-static void bank_predicate(BankVariant *v, LoopPredicate *p, int x, int *cached, int *zero_flags)
-{
-    if (*cached != p->reg) {
-        bank_memory(v, "lda", p->reg, x);
-        *cached = p->reg;
-        *zero_flags = 1;
+    if (!v->mask && loop->strides[0] != 1) {
+        plan.cursor_x = 1;
     }
 
-    if (p->kind == LOOP_COMPARE) {
-        bank_memory(v, "cmp", p->other, x);
-        *zero_flags = 0;
-    } else if (!*zero_flags) {
-        code("    cmp #$00\n");
-        *zero_flags = 1;
-    }
-}
+    for (int cursor = 0; cursor < 2; ++cursor) {
+        unsigned parameter = (unsigned)loop_parameter(v->function, loop->pointers[cursor]);
 
-static void bank_emit_variant(BankVariant *v)
-{
-    if (v->is_reduction) {
-        cg.function = v->function;
-        code("; bank specialization: %s %s %s\n", v->entry + 1, v->function->symbol->asm_name,
-             v->mask ? "RW" : "NW");
-
-        if (v->mask) {
-            code("__bank_value_%s = .bankbyte(", v->entry + 1);
-            bank_reference(v->anchor);
-            code(")\n.export __bank_value_%s\n", v->entry + 1);
-        }
-
-        near_counted_reduction(&v->reduction, v->entry, v->mask ? v->anchor : NULL);
-        return;
-    }
-
-    FarLeafPlan *plan = &v->plan;
-    RegisterLoop *loop = &plan->loop;
-
-    unsigned i, k, start = ++cg.label, end = ++cg.label, flags = ++cg.label, done = ++cg.label;
-    int x = 0, x_parameter, cached = -1, zero_flags = 0, reload = 0;
-
-    cg.function = v->function;
-
-    if (!v->mask && loop->strides[0] != 1)
-        x = 1;
-
-    for (i = 0; i < 2; ++i) {
-        if (v->mask & (1u << (unsigned)loop_parameter(v->function, loop->pointers[i])))
-            x = (int)i;
-    }
-
-    x_parameter = loop_parameter(v->function, loop->pointers[x]);
-    code(".segment \"CODE\"\n.export %s\n%s:\n; bank specialization: %s %s %s\n    phy\n", v->entry,
-         v->entry, v->entry + 1, v->function->symbol->asm_name,
-         v->mask == 1   ? "RN"
-         : v->mask == 2 ? "NR"
-                        : "NN");
-
-    if (v->mask) {
-        code("__bank_value_%s = .bankbyte(", v->entry + 1);
-        bank_reference(v->anchor);
-        code(")\n.export __bank_value_%s\n", v->entry + 1);
-    }
-
-    if (plan->coefficient)
-        code("    %s\n", x_parameter == 0 ? "phx" : "pha");
-
-    code(x_parameter == 0 ? "    tay\n" : "    txy\n    tax\n");
-    code("    sep #$20\n.a8\n");
-    label(start);
-
-    if (loop->predicate_count) {
-        for (i = 0; i < loop->predicate_count; ++i) {
-            LoopPredicate *p = &loop->predicates[i];
-
-            bank_predicate(v, p, x, &cached, &zero_flags);
-            loop_predicate_branch(p, plan->predicate && loop_same_test(p, &plan->result) ? flags
-                                                                                         : end);
-
-            if (plan->predicate && !loop_same_test(p, &plan->result) && p->reg != plan->result.reg)
-                reload = 1;
-        }
-    } else {
-        bank_memory(v, "lda", loop->sentinel, x);
-        code("    bne :+\n");
-        jump(end);
-        code(":\n");
-        cached = loop->sentinel;
-
-        if (plan->predicate)
-            reload = loop->sentinel != plan->result.reg;
-    }
-
-    for (i = 0; i < loop->instruction_count; ++i) {
-        LoopInstruction *instruction = &loop->instructions[i];
-
-        switch (instruction->kind) {
-        case LOOP_LOAD:
-            if (cached != instruction->reg)
-                bank_memory(v, "lda", instruction->reg, x);
-
-            cached = instruction->reg;
-            break;
-        case LOOP_STORE:
-            bank_memory(v, "sta", instruction->reg, x);
-            cached = -1;
-            break;
-        case LOOP_STEP:
-            code("    %s%s\n", instruction->op > 0 ? "in" : "de",
-                 instruction->reg == x ? "x" : "y");
-
-            if (cached == instruction->reg)
-                cached = -1;
-
-            break;
-        case LOOP_LITERAL:
-            code("    lda #$%02X\n", instruction->value);
-            cached = -1;
-            break;
-        case LOOP_ALU:
-            if (instruction->op == '+' || instruction->op == '-')
-                code("    %s\n", instruction->op == '+' ? "clc" : "sec");
-
-            code("    %s #$%02X\n",
-                 instruction->op == '+'   ? "adc"
-                 : instruction->op == '-' ? "sbc"
-                 : instruction->op == '&' ? "and"
-                 : instruction->op == '|' ? "ora"
-                                          : "eor",
-                 instruction->value);
-            cached = -1;
-            break;
-        case LOOP_SAVE:
-        case LOOP_RESTORE:
-            code("    xba\n");
-            cached = -1;
-            break;
+        if (v->mask & (1u << parameter)) {
+            plan.cursor_x = cursor;
         }
     }
 
-    jump(start);
-    label(end);
+    plan.parameter_x = loop_parameter(v->function, loop->pointers[plan.cursor_x]);
 
-    for (i = 0; i < plan->ns; ++i) {
-        Expr *e = plan->stores[i]->expression;
+    for (unsigned i = 0; i < leaf->ns; ++i) {
+        Expr *expr = leaf->stores[i]->expression;
         uint32_t value;
 
-        unsigned reg;
-        integer_constant(e->right, &value);
-
-        for (reg = 0; reg < 2; ++reg) {
-            if (loop->pointers[reg] == e->left->left->symbol)
-                break;
-        }
-
-        if (i || loop->predicate_count || (value & 255)) {
-            code("    lda #$%02X\n", value & 255);
-        }
-
-        bank_memory(v, "sta", (int)reg, x);
+        integer_constant(expr->right, &value);
+        stores[i].value = value & 255;
+        stores[i].cursor = loop->pointers[0] == expr->left->left->symbol ? 0 : 1;
     }
 
-    if (plan->predicate) {
-        cached = reload ? -1 : plan->result.reg;
-        zero_flags = 0;
-        bank_predicate(v, &plan->result, x, &cached, &zero_flags);
-        label(flags);
-        code("    rep #$20\n.a16\n    %s :+\n    lda #1\n",
-             plan->result.op == TOK_EQ ? "bne" : "beq");
-        jump(done);
-        code(":\n    lda #0\n");
-        label(done);
-    } else {
-        code("    rep #$20\n.a16\n");
-
-        if (plan->return_pointer >= 0)
-            code("    %s\n", plan->return_pointer == x ? "txa" : "tya");
-        else if (plan->coefficient) {
-            unsigned magnitude =
-                (unsigned)((int16_t)plan->coefficient < 0 ? -(int16_t)plan->coefficient
-                                                          : (int16_t)plan->coefficient);
-            code("    txa\n    sec\n    sbc 1,s\n");
-
-            if (magnitude > 1) {
-                code("    pha\n");
-
-                for (k = 1; k <= magnitude / 2; k *= 2) {
-                }
-
-                for (k /= 2; k; k /= 2) {
-                    code("    asl a\n");
-
-                    if (magnitude & k)
-                        code("    clc\n    adc 1,s\n");
-                }
-
-                code("    plx\n");
-            }
-
-            if ((int16_t)plan->coefficient < 0)
-                code("    eor #$FFFF\n    inc a\n");
-            if (plan->constant)
-                code("    clc\n    adc #$%04X\n", plan->constant);
-        } else
-            code("    lda #$%04X\n", plan->constant);
-    }
-
-    narrow_char(v->function->symbol->type);
-
-    if (plan->coefficient)
-        code("    plx\n");
-
-    code("    ply\n    rts\n__size_%s = * - %s\n", v->entry + 1, v->entry);
+    return mir_select_bank_loop(v->entry + 1, rom_symbol, &plan, cg.parser->long_return);
 }
 
-static void bank_emit(void)
+static void bank_emit_variant(BankVariant *v, const IrEmitCallbacks *cb)
 {
-    unsigned i;
+    const char *entry = v->entry + 1;
+    const char *banks;
+    const char *rom_symbol = NULL;
+    char anchor[140];
+    MirFunc *mir;
 
-    for (i = 0; i < bank_state.count; ++i) {
-        if (bank_state.variants[i]->used)
-            bank_emit_variant(bank_state.variants[i]);
+    if (v->mask) {
+        bank_symbol_name(v->anchor, anchor, sizeof anchor);
+        rom_symbol = anchor;
+        code("__bank_value_%s = .bankbyte(%s)\n.export __bank_value_%s\n", entry, anchor, entry);
+    }
 
-        free(bank_state.variants[i]);
+    if (v->is_reduction) {
+        ReductionPlan *plan = &v->reduction;
+
+        banks = rom_symbol ? "RW" : "NW";
+        cb->need_helper(NULL, "__mul16x32");
+        mir = mir_select_bank_reduction(entry, rom_symbol, plan->stride, plan->lo, plan->ro,
+                                         cg.parser->long_return);
+    } else {
+        banks = v->mask == 1 ? "RN" : v->mask == 2 ? "NR" : "NN";
+        mir = bank_select_loop(v, rom_symbol);
+    }
+
+    if (cg.parser->ir_verify && !mir_func_verify(mir, stderr)) {
+        mir_func_print(mir, stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    if (cg.parser->ir_dump & IR_DUMP_MIR) {
+        mir_func_print(mir, stderr);
+    }
+
+    code("; bank specialization: %s %s %s\n", entry, v->function->symbol->asm_name, banks);
+    mir_emit_function(mir, cg.parser, cb, NULL);
+    mir_func_destroy(mir);
+}
+
+static void bank_emit(const IrEmitCallbacks *cb)
+{
+    for (unsigned i = 0; i < bank_state.count; ++i) {
+        BankVariant *variant = bank_state.variants[i];
+
+        if (variant->used) {
+            bank_emit_variant(variant, cb);
+        }
+
+        free(variant);
     }
 }

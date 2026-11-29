@@ -35,45 +35,6 @@ static int reduction_zero(Expr *e)
     return e && integer_constant(e, &value) && !value;
 }
 
-static void far_counted_reduction(Function *f, unsigned stride, unsigned lo, unsigned ro)
-{
-    unsigned empty = ++cg.label, loop = ++cg.label, positive = ++cg.label, done = ++cg.label;
-    f->frame = 6;
-    cg.arithmetic = 1;
-    code(".segment \"CODE\"\n.export _%s\n_%s:\n; far counted reduction: stride %u, frame 6\n",
-         f->symbol->asm_name, f->symbol->asm_name, stride);
-    code("    cmp #0\n    beq cg_%s_%u\n    bmi cg_%s_%u\n", cg.parser->unit, empty,
-         cg.parser->unit, empty);
-    /* Sum at 1/3,Y, remaining at 5,Y. Arithmetic scratch is call-clobbered.
-     * __mul16x32 uses scratch offsets 0-11; the private cursor occupies 16-19. */
-    code("    phy\n    pha\n    lda %u,s\n    and #$00FF\n    sta z:__arith_lhs+18\n    lda %u,s\n "
-         "   sta z:__arith_lhs+16\n    pea $0000\n    pea $0000\n    tsc\n    tay\n",
-         9 + cg.parser->long_return, 7 + cg.parser->long_return);
-    label(loop);
-    code("    stz z:__arith_lhs+2\n    phy\n    ldy #$%04X\n    lda [__arith_lhs+16],y\n    sta "
-         "z:__arith_lhs\n    bpl cg_%s_%u\n    dec z:__arith_lhs+2\n",
-         lo, cg.parser->unit, positive);
-    label(positive);
-    code("    ldy #$%04X\n    lda [__arith_lhs+16],y\n    sta z:__arith_rhs\n    iny\n    iny\n    "
-         "lda [__arith_lhs+16],y\n    sta z:__arith_rhs+2\n    ply\n",
-         ro);
-    helper("__mul16x32");
-    code("    clc\n    adc a:$0001,y\n    sta a:$0001,y\n    txa\n    adc a:$0003,y\n    sta "
-         "a:$0003,y\n");
-    code("    lda a:$0005,y\n    dec a\n    sta a:$0005,y\n    beq cg_%s_%u\n    lda "
-         "z:__arith_lhs+16\n    clc\n    adc #$%04X\n    sta z:__arith_lhs+16\n    bcc cg_%s_%u\n  "
-         "  inc z:__arith_lhs+18\n    lda z:__arith_lhs+18\n    and #$00FF\n    sta "
-         "z:__arith_lhs+18\n",
-         cg.parser->unit, done, stride, cg.parser->unit, loop);
-    jump(loop);
-    label(done);
-    code("    ldx a:$0003,y\n    lda a:$0001,y\n    sta a:$0005,y\n    tya\n    clc\n    adc "
-         "#$0004\n    tcs\n    pla\n    ply\n    rts\n");
-    label(empty);
-    code("    lda #0\n    ldx #0\n    rts\n__size_%s = * - _%s\n", f->symbol->asm_name,
-         f->symbol->asm_name);
-}
-
 typedef struct {
     unsigned stride, lo, ro;
     Symbol *base, *bound;
@@ -179,71 +140,5 @@ static int reduction_plan(Function *f, ReductionPlan *plan)
     plan->stride = stride;
     plan->lo = lo;
     plan->ro = ro;
-    return 1;
-}
-
-static void bank_reference(Expr *e);
-
-static void reduction_load(unsigned offset, Expr *bank)
-{
-    if (bank) {
-        code("    lda f:.bankbyte(");
-        bank_reference(bank);
-        code(")*$10000+$%04X,x\n", offset);
-    } else
-        code("    lda a:$%04X,x\n", offset);
-}
-
-static void near_counted_reduction(ReductionPlan *plan, const char *entry, Expr *bank)
-{
-    unsigned empty = ++cg.label, loop = ++cg.label, positive = ++cg.label, done = ++cg.label;
-    unsigned stride = plan->stride, lo = plan->lo, ro = plan->ro;
-    cg.arithmetic = 1;
-    code(".segment \"CODE\"\n.export %s\n%s:\n; %scounted reduction: stride %u, frame 8\n", entry,
-         entry, bank ? "ROM bank " : "", stride);
-    code("    cmp #$0000\n    beq cg_%s_%u\n    bmi cg_%s_%u\n", cg.parser->unit, empty,
-         cg.parser->unit, empty);
-    /* Y+1/3 sum, Y+5 cursor, Y+7 remaining; saved Y follows the frame.
-     * Guard first, then push incoming registers and known zero words. */
-    code("    phy\n    pha\n    phx\n    pea $0000\n    pea $0000\n    tsc\n    tay\n");
-    label(loop);
-    code("    ldx a:$0005,y\n    stz z:__arith_lhs+2\n");
-    reduction_load(lo, bank);
-    code("    sta z:__arith_lhs\n    bpl cg_%s_%u\n    dec z:__arith_lhs+2\n", cg.parser->unit,
-         positive);
-    label(positive);
-    reduction_load(ro, bank);
-    code("    sta z:__arith_rhs\n");
-    reduction_load(ro + 2, bank);
-    code("    sta z:__arith_rhs+2\n");
-    helper("__mul16x32");
-    code("    clc\n    adc a:$0001,y\n    sta a:$0001,y\n    txa\n    adc a:$0003,y\n    sta "
-         "a:$0003,y\n");
-    code("    lda a:$0007,y\n    dec a\n    sta a:$0007,y\n    beq cg_%s_%u\n    lda a:$0005,y\n   "
-         " clc\n    adc #$%04X\n    sta a:$0005,y\n    bra cg_%s_%u\n",
-         cg.parser->unit, done, stride, cg.parser->unit, loop);
-    label(done);
-    code("    ldx a:$0003,y\n    lda a:$0001,y\n    sta a:$0007,y\n    tya\n    clc\n    adc "
-         "#$0006\n    tcs\n    pla\n    ply\n    rts\n");
-    label(empty);
-    code("    lda #$0000\n    ldx #$0000\n    rts\n__size_%s = * - %s\n", entry + 1, entry);
-}
-
-static int counted_reduction(Function *f)
-{
-    ReductionPlan plan;
-    char entry[132];
-
-    if (!reduction_plan(f, &plan))
-        return 0;
-
-    if (far_pointer(plan.base->type))
-        far_counted_reduction(f, plan.stride, plan.lo, plan.ro);
-    else {
-        f->frame = 8;
-        snprintf(entry, sizeof entry, "_%s", f->symbol->asm_name);
-        near_counted_reduction(&plan, entry, NULL);
-    }
-
     return 1;
 }

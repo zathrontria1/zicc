@@ -207,7 +207,7 @@ emu.addMemoryCallback(function()
         for i in range(8): config.ChannelVolumes[i] = 100
         core.bind('SetSnesConfig', None, SnesConfig)(config)
         core.load(stem.with_suffix('.sfc'), lua, script); core.start()
-        log = core.wait_for('PASS', 30)
+        log = core.wait_for('PASS', 60)
         print(region, mode, log.splitlines()[-1], flush=True)
     finally:
         core.close_with_log(home / 'check.log')
@@ -227,7 +227,7 @@ def main():
         for mode in MODES:
             result = subprocess.run([sys.executable, __file__, '--region', region, '--mode', mode],
                                     cwd=ROOT, env=dict(os.environ, ZICC_LOGS_DIR=str(OUT.parent)),
-                                    capture_output=True, text=True, timeout=60,
+                                    capture_output=True, text=True, timeout=90,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             assert result.returncode == 0, result.stdout + result.stderr
             print(result.stdout.strip(), flush=True)

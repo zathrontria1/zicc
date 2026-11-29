@@ -14,34 +14,67 @@ def worker(region,mode):
     sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     script=r'''
 local returns,entries,nested,depth=0,0,0,0
+local stream_calls=0
+local lookahead_calls=0
+local address_calls={far_stream_end=0,far_bounded_end=0}
 local active=nil
 local active_entry=nil
 local specialized={}
 local interrupted={copy_far=0,scan_far=0,equal_far=0,reduce_far=0}
+-- Install one callback per return address, then release each completed assertion
+local returns_at={}
+local function on_return(target, check)
+ local waiting=returns_at[target]
+ if not waiting then
+  waiting={}
+  returns_at[target]=waiting
+  emu.addMemoryCallback(function()
+   local checks=returns_at[target]
+   if #checks==0 then return end
+   returns_at[target]={}
+   for i=1,#checks do checks[i]() end
+  end,emu.callbackType.exec,target,target)
+ end
+ waiting[#waiting+1]=check
+end
 local function word(a) return emu.read16(a&0x1ffff,emu.memType.snesWorkRam,false) end
 local function byte(a) return emu.read(a&0x1ffff,emu.memType.snesWorkRam,false) end
-local function seed(a,n,v)
- for i=0,n-1 do emu.write((a+i)&0x1ffff,v,emu.memType.snesWorkRam) end
- emu.write((a+n)&0x1ffff,0,emu.memType.snesWorkRam)
-end
 '''
-    script+=f'''emu.addMemoryCallback(function()
- seed(0x8000,65793,1);seed(0x1a000,12000,3)
-end,emu.callbackType.exec,{sy['main']},{sy['main']})
-'''
-    targets=[(name,sy[name],False) for name in ('copy_far','scan_far','equal_far','reduce_far')]
-    for entry,logical,banks in re.findall(r'^; bank specialization: (\w+) (\w+) ([NRW]{2})$',stem.with_suffix('.s').read_text(),re.M):
-        if logical in ('copy_far','equal_far','reduce_far'):targets.append((logical,sy[entry],True))
-    for name,address,private in targets:
+    script+=f"""emu.addMemoryCallback(function()
+ stream_calls=stream_calls+1
+end,emu.callbackType.exec,{sy['last_stream_pair']},{sy['last_stream_pair']})
+"""
+    script+=f"""emu.addMemoryCallback(function()
+ lookahead_calls=lookahead_calls+1
+end,emu.callbackType.exec,{sy['next_far_sum']},{sy['next_far_sum']})
+"""
+    for name in ('far_stream_end', 'far_bounded_end'):
+        script+=f"""emu.addMemoryCallback(function()
+ address_calls.{name}=address_calls.{name}+1
+end,emu.callbackType.exec,{sy[name]},{sy[name]})
+"""
+    names = ('copy_far', 'scan_far', 'equal_far', 'reduce_far')
+    targets = [(name, sy[name]) for name in names]
+    variants = re.findall(r'^; bank specialization: (\w+) (\w+) ([NRW]{2})$',
+                          stem.with_suffix('.s').read_text(), re.M)
+    expected = {('copy_far', 'NR'), ('equal_far', 'NR'), ('reduce_far', 'NW'),
+                ('reduce_far', 'RW')} if mode == 'optimized' else set()
+    observed = {(name, banks) for _, name, banks in variants if name in names}
+    assert observed == expected, (observed, expected)
+
+    for entry, logical, banks in variants:
+        if (logical, banks) in expected:
+            targets.append((logical, sy[entry]))
+            script += f"specialized[{sy[entry]}]=0\n"
+
+    for name, address in targets:
         script+=f'''emu.addMemoryCallback(function()
  active='{name}';active_entry={address}
- if {'true' if private else 'false'} then specialized[{address}]=specialized[{address}] or 0 end
  local s=emu.getState();local sp=s['cpu.sp'];local target=0x800000|((word(sp+1)+1)&65535)
- local saved={{}};for i=0,15 do saved[i]=word(0x02+i*2) end;local finished=false
- emu.addMemoryCallback(function()
-  if finished then return end;finished=true;active=nil;active_entry=nil
+ on_return(target,function()
+  active=nil;active_entry=nil
   local after=emu.getState();assert(after['cpu.sp']==sp+2 and after['cpu.y']==s['cpu.y'],'callee stack/Y')
- end,emu.callbackType.exec,target,target)
+ end)
 end,emu.callbackType.exec,{address},{address})
 '''
     for name in ('loop_irq','loop_nmi'):
@@ -50,18 +83,21 @@ end,emu.callbackType.exec,{address},{address})
  if active then interrupted[active]=interrupted[active]+1 end
  if active_entry and specialized[active_entry] then specialized[active_entry]=specialized[active_entry]+1 end
  local s=emu.getState();local sp=s['cpu.sp'];local ps=byte(sp+1);local bank=byte(sp+4)
- local target=(bank<<16)|word(sp+2);local saved={{}};for i=0,15 do saved[i]=word(0x02+i*2) end;local finished=false
- emu.addMemoryCallback(function()
-  if finished then return end;finished=true;returns=returns+1;depth=depth-1
+ local target=(bank<<16)|word(sp+2);local saved={{}};for i=0,15 do saved[i]=word(0x02+i*2) end
+ on_return(target,function()
+  returns=returns+1;depth=depth-1
   local after=emu.getState()
   for _,key in ipairs({{'a','x','y','d','dbr'}}) do assert(after['cpu.'..key]==s['cpu.'..key],'interrupt '..key) end
   assert(after['cpu.sp']==sp+4 and after['cpu.ps']==ps and after['cpu.k']==bank,'interrupt stack/status/bank')
   for i=0,15 do assert(word(0x02+i*2)==saved[i],'interrupt private DP '..i) end
- end,emu.callbackType.exec,target,target)
+ end)
 end,emu.callbackType.exec,{sy[name]&65535},{sy[name]&65535})
 '''
     script+=f'''emu.addMemoryCallback(function()
  local s=emu.getState();assert(s['cpu.a']==0,'return '..s['cpu.a']);assert(s['cpu.sp']==1279,'main stack')
+ assert(stream_calls==3,'expected three checked far stream calls')
+ assert(lookahead_calls==1,'expected one checked lookahead call')
+ assert(address_calls.far_stream_end==2 and address_calls.far_bounded_end==3,'far exit address calls')
  assert(entries==returns and depth==0 and nested>0,'nested interrupt coverage')
  for name,count in pairs(interrupted) do assert(count>0,'no interrupts in '..name) end
  for entry,count in pairs(specialized) do assert(count>0,'no interrupts in specialized entry '..entry) end
@@ -94,6 +130,9 @@ for mode in ('optimized','unoptimized'):
         source+='\n'+(ROOT/'tests/far_loop_kernels.c').read_text().replace('struct Record { short quantity; unsigned long price; };','',1);objects=[]
     c.compile_case(mode,source,extra_objects=[*objects,helper,ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
     for region in ('ntsc','pal'):
-        report[mode+'-'+region]=c.run([sys.executable,__file__,'--mode',mode,'--region',region],timeout=150 if mode=='unoptimized' else 90).stdout
+        result = c.run([sys.executable, __file__, '--mode', mode, '--region', region],
+                       timeout=150 if mode == 'unoptimized' else 90)
+        # The worker validates the PASS line, and queued setup supplies a placeholder here
+        report[mode+'-'+region] = result.stdout.strip()
         print(report[mode+'-'+region])
 (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')

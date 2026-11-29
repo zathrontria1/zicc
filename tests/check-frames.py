@@ -152,51 +152,12 @@ def guard_fixture():
     return source, values, columns
 
 
-def worker(args):
-    out = args.output.resolve() / args.worker
-    out.mkdir(parents=True, exist_ok=True)
-    support.OUT = out
-    original_run = support.run
-    def run(command, **kw):
-        command = list(command)
-        if Path(command[0]) == ROOT / 'build/zicc.exe':
-            # These assertions describe Y-frame layouts; direct-page homes
-            # are checked by tests/check-dp-homes.py and stack-relative
-            # frames by tests/check-stack-frames.py
-            command[0] = args.compiler.resolve();command += ['--no-dp-homes', '--no-stack-frames','--no-inline']
-        return original_run(command, **kw)
-    support.run = run
-    if args.worker == 'guards':
-        source, guard_values, guard_columns = guard_fixture()
-    else:
-        fixtures = dict(abi=ABI, forwarding=FORWARDING, reloads=RELOADS,
-                        stack_arguments=(ROOT/'tests/stack_argument_cases.c').read_text(),
-                        register_arguments=(ROOT/'tests/register_argument_cases.c').read_text(),
-                        entry_cursors=(ROOT/'tests/entry_cursor_cases.c').read_text(),
-                        bank7e_loops=(ROOT/'tests/bank7e_loop_cases.c').read_text())
-        source = fixtures[args.worker] if args.worker in fixtures else (ROOT / 'samples' / (args.worker + '.c')).read_text()
-    workspace = out / 'workspace.s'
-    workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'
-                         '__arith_lhs: .res 4\n__arith_rhs: .res 28\n')
-    run([support.CC65 / 'ca65.exe', '-o', out / 'workspace.o', workspace])
-    extra = [out / 'workspace.o', args.runtime_object.resolve()]
-    if args.worker == 'stack_arguments':
-        extra = [ROOT/'build/arithmetic.o',ROOT/'build/ieee_engine.o',ROOT/'build/tables.o',args.runtime_object.resolve()]
-    if args.worker == 'integer_operations_runtime':
-        run([args.compiler, ROOT / 'samples/integer_kernels.c', '-o', out / 'kernels.s'])
-        run([support.CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', out / 'kernels.o', out / 'kernels.s'])
-        extra.insert(-1, out / 'kernels.o')
-    _, rom, labels = support.compile_case(args.worker, source, extra_objects=extra)
-    if args.worker in ('stack_arguments','register_arguments','entry_cursors','bank7e_loops'):
-        host=out/'reference.exe'
-        run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2',
-             '/Fo'+str(out/'reference.obj'),'/Fe'+str(host),out/(args.worker+'.c')])
-        run([host])
-    main, end = labels['main'], labels['main_exit']
-    assembly = (out / (args.worker + '.s')).read_text()
+def check_frame_assembly(args, assembly, labels, guard_columns):
+    strict_ir = os.environ.get('ZICC_IR') == '1'
+
     if args.worker=='bank7e_loops':
         assert 0x7e6000<=labels['high']<=0x7effff,labels['high']
-        if args.expect_small_frames:
+        if args.expect_small_frames and not strict_ir:
             def body(name):return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
             for name in ('bank7e_row','bank7e_nested','bank7e_byte','bank7e_wide'):
                 assert '; entry-only cursor leaf: no frame' in body(name),name
@@ -205,7 +166,7 @@ def worker(args):
                 assert '; entry-only cursor leaf' not in body(name),name
             assert '; eliminated induction home' not in body('switch_loops')
             assert 'lda f:_rom+' in body('named_far_scaled')
-    if args.worker=='entry_cursors' and args.expect_small_frames:
+    if args.worker=='entry_cursors' and args.expect_small_frames and not strict_ir:
         def body(name):return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
         for name in ('row_fill','column_fill','nonzero_start','negative_start_leaf','negative_coefficient',
                      'doubled_row','small_stride','literal_value','stack_offset','unsigned_value',
@@ -232,7 +193,12 @@ def worker(args):
             region=body(name).split('; direct pointer scale: no stack staging',1)[1]
             assert '    pha\n' not in region and '    pla\n' not in region,name
         assert body('global_reload').count('lda a:.loword(_global_value)')==3
-    if args.worker == 'register_arguments' and args.expect_small_frames:
+    if args.worker == 'register_arguments' and args.expect_small_frames and strict_ir:
+        text = assembly.split('_forward_nested_words:', 1)[1].split('__size_forward_nested_words', 1)[0]
+        assert len(re.findall(r'jsr \.loword\(_bump\)\s+pha\n', text)) == 4, text
+        assert re.search(r'tax\s+pla\s+jsr \.loword\(_combine_nested_words\)', text), text
+
+    if args.worker == 'register_arguments' and args.expect_small_frames and not strict_ir:
         def body(name):
             return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
         masks={'unused_both':(0,0),'unused_x':(2,2),'unused_a':(1,1),
@@ -264,15 +230,38 @@ def worker(args):
             return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
         for name in ('stack_only','stack_only_word','stack_only_void','stack_only_float'):
             text=body(name)
-            assert text.split(';',1)[0]=='\n    phy\n    tsc\n    tay\n',text
+            assert text.startswith('\n    phy\n    tsc\n    tay\n'),text
             assert '    ply\n    rts\n' in text and '    tcs\n' not in text,text
-        for name,push in (('wide_then_word','pha'),('word_then_wide','phx'),('recursive_stack','pha')):
-            assert body(name).split(';',1)[0]=='\n    phy\n    '+push+'\n    tsc\n    tay\n',name
+        if os.environ.get('ZICC_IR') == '1':
+            for name in ('stack_only', 'stack_only_subtract', 'wide_then_word', 'word_then_wide'):
+                text = body(name)
+                if name == 'wide_then_word' and text.startswith('\n    sta z:__arith_rhs\n'):
+                    text = text.removeprefix('\n    sta z:__arith_rhs')
+                assert text.startswith('\n    phy\n    tsc\n    tay\n'), text
+                assert text.count('    pha\n') == 1, text
+                assert '    tax\n    pla\n    ply\n    rts\n' in text, text
+            recursive = body('recursive_stack')
+            entry = recursive.removeprefix('\n    sta z:__arith_rhs')
+            assert entry.startswith('\n    phy\n    tsc\n    tay\n'), recursive
+            assert '    adc 3,s\n    sta 3,s\n' in recursive, recursive
+            assert '    jsr .loword(_recursive_stack)\n' + '    ply\n' * 3 in recursive, recursive
+            assert re.search(r'    inc a\n    bne \S+\n    inx\n', recursive), recursive
+            mixed = body('mixed_eight')
+            # The signed byte is tested in word mode, so no width switch surrounds it
+            assert re.search(r'    lda a:\$[0-9A-F]{4},y\n    and #\$00FF\n    cmp #\$00FE\n', mixed), mixed
+        else:
+            for name,push in (('wide_then_word','pha'),('word_then_wide','phx')):
+                assert body(name).split(';',1)[0]=='\n    phy\n    '+push+'\n    tsc\n    tay\n',name
+            assert body('recursive_stack').split(';',1)[0] == '\n    phy\n    pha\n    tsc\n    tay\n'
         for name,push in (('wide_word_local','pha'),('word_wide_local','phx'),('two_words','phx'),('mixed_eight','phx')):
-            assert body(name).split(';',1)[0]=='\n    phy\n    pha\n    '+push+'\n    tsc\n    tay\n',name
+            text = body(name)
+            if os.environ.get('ZICC_IR') == '1':
+                assert re.match(r'\n    phy\n    ph[ax]\n    ph[ax]\n    tsc\n    tay\n', text), name
+            else:
+                assert text.split(';',1)[0]=='\n    phy\n    pha\n    '+push+'\n    tsc\n    tay\n',name
     if args.worker == 'function_calls' and args.expect_small_frames:
         text = assembly.split('_factorial:', 1)[1].split('__size_factorial', 1)[0]
-        assert '    phy\n    phx\n    tsc\n    tay\n' in text, text
+        assert re.search(r'    phy\n    ph[ax]\n    tsc\n    tay\n', text), text
         assert text.count('lda a:$0001,y') == 1, text
         assert '    plx\n    ply\n    rts' in text, text
     if args.worker == 'reloads' and args.expect_reloads:
@@ -281,10 +270,16 @@ def worker(args):
         assert 'lda a:$0001,y' not in body('immediate'), body('immediate')
         assert 'lda a:$0003,y' not in body('assign'), body('assign')
         for name in ('join','loop'):
-            assert 'lda a:$0003,y' in body(name), body(name)
+            text = body(name)
+            constant_paths = (
+                'lda #$0007' in text and 'lda #$0008' in text and
+                not re.search(r'^    (?:ph[axy]|sta|tsc)\b', text, re.M)
+            )
+            assert 'lda a:$0003,y' in text or constant_paths, text
         # The result remains in A; its private store may be dead. A retained
         # reload must use that same home before the return
-        assert re.search(r'(?:jsr|jmp) \.loword\(_identity\)\s+(?:sta a:\$0003,y\s+(?:lda a:\$0003,y\s+)?)?(?:;[^\n]*\s+)*return_call_result',
+        tail_return = body('call_result').strip() == 'jmp .loword(_identity)'
+        assert tail_return or re.search(r'(?:jsr|jmp) \.loword\(_identity\)\s+(?:sta a:\$0003,y\s+(?:lda a:\$0003,y\s+)?)?(?:;[^\n]*\s+)*return_call_result',
                          body('call_result')),body('call_result')
         # The copy in after_call may disappear, but clobber() still invalidates
         # A. Require an actual reload/restore afterward, from the copy, input home, or stack save
@@ -294,77 +289,180 @@ def worker(args):
     if args.worker == 'forwarding' and args.expect_forwarding:
         def body(name):
             return assembly.split('_' + name + ':', 1)[1].split('__size_' + name, 1)[0]
+        def one_word_frame(text):
+            return ('    phy\n    pha\n    tsc\n    tay\n' in text and
+                    '    plx\n    ply\n    rts' in text)
+
         for name, instruction in (('sum','adc'),('swapped','adc'),('bits_and','and'),('bits_or','ora'),('bits_xor','eor')):
             text = body(name)
-            assert re.search(r'jsr \.loword\(_identity\)\s+(?:clc\s+)?' + instruction + r' a:\$0003,y', text), text
-            if args.expect_small_frames:
+            compact = one_word_frame(text)
+            slot = '0001' if compact else '0003'
+            pattern = r'jsr \.loword\(_identity\)\s+(?:clc\s+)?' + instruction + r' a:\$' + slot + ',y'
+            assert re.search(pattern, text), text
+
+            if args.expect_small_frames and not compact:
                 assert '    phy\n    pha\n    phx\n    tsc\n    tay\n' in text, text
                 assert '    plx\n    plx\n    ply\n    rts' in text, text
-            else:
+            elif not args.expect_small_frames:
                 assert 'sbc #$0004' in text, text
+
             assert 'sta a:$0005,y' not in text, text
+
         assert 'tcs' not in body('zero'), body('zero')
-        assert 'sbc #$0006' in body('hole') and 'adc a:$0005,y' in body('hole'), body('hole')
-        for name in ('observed','address_taken','difference'):
-            assert 'sta a:$0005,y' in body(name), body(name)
-        assert 'sta a:$0003,y' in body('twice'), body('twice')
+        hole = body('hole')
+        assert (one_word_frame(hole) and 'adc a:$0001,y' in hole or
+                'sbc #$0006' in hole and 'adc a:$0005,y' in hole), hole
+
+        # An observable result must reach the global or the escaped local
+        observed = body('observed')
+        assert 'sta a:$0005,y' in observed or re.search(
+            r'jsr \.loword\(_identity\)\s+sta a:\.loword\(_global\)', observed), observed
+        escaped = body('address_taken')
+        assert 'sta a:$0005,y' in escaped or re.search(
+            r'adc #\$0002\s+sta a:\.loword\(_escaped\)\s+jsr \.loword\(_identity\)\s+'
+            r'(?:sta a:\$[0-9A-F]+,y\s+)*sta a:\$0002,y',
+            escaped), escaped
+        difference = body('difference')
+        assert 'sta a:$0005,y' in difference or re.search(
+            r'sta a:\$0003,y\s+sec\s+lda a:\$0001,y\s+sbc a:\$0003,y', difference), difference
+        twice = body('twice')
+        assert 'sta a:$0003,y' in twice or re.search(
+            r'sta a:\$0001,y\s+clc\s+adc a:\$0001,y', twice), twice
+    if args.worker == 'guards':
+        covered = 0
+
+        for name, _ in guard_columns:
+            body = assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+            before_frame = '; entry guard before frame allocation' in body
+            frameless = (
+                re.search(r'^    b(?:cc|cs|eq|mi|ne|pl) ', body, re.M) and
+                '    rts\n' in body and
+                not re.search(r'^    (?:ph[axy]|pl[axy]|tsc|tcs)\b|,s\b', body, re.M)
+            )
+            covered += int(bool(before_frame or frameless))
+
+        if args.expect_guards or '; entry guard before frame allocation' in assembly:
+            assert covered == len(guard_columns), covered
+    if args.worker == 'abi' and args.expect_guards:
+        for fn in ('initialized', 'two'):
+            body = assembly.split('_' + fn + ':', 1)[1].split('__size_' + fn, 1)[0]
+            assert '; entry guard' not in body, fn
+
+
+def worker(args):
+    out = args.output.resolve() / args.worker
+    out.mkdir(parents=True, exist_ok=True)
+    support.OUT = out
+    original_run = support.run
+    def run(command, **kw):
+        command = list(command)
+        if Path(command[0]) == ROOT / 'build/zicc.exe':
+            # These assertions describe Y-frame layouts; direct-page homes
+            # are checked by tests/check-dp-homes.py and stack-relative
+            # frames by tests/check-stack-frames.py
+            command[0] = args.compiler.resolve();command += ['--no-dp-homes', '--no-stack-frames','--no-inline']
+        return original_run(command, **kw)
+    support.run = run
+    guard_columns = []
+
+    if args.worker == 'guards':
+        source, guard_values, guard_columns = guard_fixture()
+    else:
+        fixtures = dict(abi=ABI, forwarding=FORWARDING, reloads=RELOADS,
+                        stack_arguments=(ROOT/'tests/stack_argument_cases.c').read_text(),
+                        register_arguments=(ROOT/'tests/register_argument_cases.c').read_text(),
+                        entry_cursors=(ROOT/'tests/entry_cursor_cases.c').read_text(),
+                        bank7e_loops=(ROOT/'tests/bank7e_loop_cases.c').read_text())
+        source = fixtures[args.worker] if args.worker in fixtures else (ROOT / 'samples' / (args.worker + '.c')).read_text()
+    workspace = out / 'workspace.s'
+    workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'
+                         '__arith_lhs: .res 4\n__arith_rhs: .res 28\n')
+    run([support.CC65 / 'ca65.exe', '-o', out / 'workspace.o', workspace])
+    extra = [out / 'workspace.o', args.runtime_object.resolve()]
+    if args.worker == 'stack_arguments':
+        extra = [ROOT/'build/arithmetic.o',ROOT/'build/ieee_engine.o',ROOT/'build/tables.o',args.runtime_object.resolve()]
+    if args.worker == 'integer_operations_runtime':
+        run([args.compiler, ROOT / 'samples/integer_kernels.c', '-o', out / 'kernels.s'])
+        run([support.CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', out / 'kernels.o', out / 'kernels.s'])
+        extra.insert(-1, out / 'kernels.o')
+    _, rom, labels = support.compile_case(args.worker, source, extra_objects=extra)
+    if args.worker in ('stack_arguments','register_arguments','entry_cursors','bank7e_loops'):
+        host=out/'reference.exe'
+        run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2',
+             '/Fo'+str(out/'reference.obj'),'/Fe'+str(host),out/(args.worker+'.c')])
+        run([host])
+    end = labels['main_exit']
+    assembly = (out / (args.worker + '.s')).read_text()
     functions = re.findall(r'^\.export _(\w+)$', assembly, re.M)
     script = '''local start=0
 local expected_sp=0
 local frames={}
 local targets={}
+local active_returns={}
 local calls=0
 local lowest=65535
 local instruction_lowest=65535
+local costs={}
+local function record_cost(f, clock)
+ local cost=costs[f.name]
+ if not cost then
+  cost={calls=0,clocks=0,stack=0}
+  costs[f.name]=cost
+ end
+ cost.calls=cost.calls+1
+ cost.clocks=cost.clocks+clock-f.clock
+ cost.stack=math.max(cost.stack,f.entry_sp-f.lowest_sp)
+end
 local function entry(is_main,name)
  local s=emu.getState()
  assert(s['cpu.dbr']==0x7e,'C entry DBR')
  local sp=s['cpu.sp']
+ if is_main then
+  start=s.masterClock
+  expected_sp=sp+3
+ end
  lowest=math.min(lowest,sp)
  local ret=emu.read16(((sp+1)&0x1ffff),emu.memType.snesWorkRam,false)
  local bank=is_main and emu.read(((sp+3)&0x1ffff),emu.memType.snesWorkRam,false) or s['cpu.k']
  local target=(bank<<16)|((ret+1)&65535)
- frames[#frames+1]={target=target,sp=sp+(is_main and 3 or 2),y=s['cpu.y'],d=s['cpu.d'],dbr=s['cpu.dbr'],name=name}
+ frames[#frames+1]={target=target,sp=sp+(is_main and 3 or 2),y=s['cpu.y'],d=s['cpu.d'],dbr=s['cpu.dbr'],
+                   name=name,clock=s.masterClock,entry_sp=sp,lowest_sp=sp}
  calls=calls+1
+ active_returns[target]=(active_returns[target] or 0)+1
  if not targets[target] then
   targets[target]=true
   emu.addMemoryCallback(function()
+   -- A caller can branch back to its continuation after the call has returned
+   if active_returns[target]==0 then return end
    local f=frames[#frames]
    if not f or f.target~=target then error('return order') end
    local s=emu.getState()
-   if s['cpu.sp']~=f.sp or s['cpu.y']~=f.y or s['cpu.d']~=f.d or s['cpu.dbr']~=f.dbr then error('ABI preservation') end
-   if (f.name=='real' or f.name=='real_short') and (s['cpu.a']~=0 or s['cpu.x']~=0x3fc0) then error('float return') end
-   frames[#frames]=nil
+   -- Tail calls share a return address and stack level with their caller
+   repeat
+    if s['cpu.sp']~=f.sp or s['cpu.y']~=f.y or s['cpu.d']~=f.d or s['cpu.dbr']~=f.dbr then error('ABI preservation') end
+    if (f.name=='real' or f.name=='real_short') and (s['cpu.a']~=0 or s['cpu.x']~=0x3fc0) then error('float return') end
+    record_cost(f,s.masterClock)
+    active_returns[target]=active_returns[target]-1
+    frames[#frames]=nil
+    f=frames[#frames]
+   until not f or f.target~=target or f.sp~=s['cpu.sp']
   end,emu.callbackType.exec,target,target)
  end
 end
 '''
     for fn in functions:
         script += f'emu.addMemoryCallback(function() entry({str(fn == "main").lower()},"{fn}") end,emu.callbackType.exec,{labels[fn]},{labels[fn]})\n'
-    if args.worker in ('stack_arguments','register_arguments','entry_cursors','bank7e_loops'):
+    track_instruction_stack = args.worker in ('stack_arguments', 'register_arguments', 'entry_cursors', 'bank7e_loops')
+    if track_instruction_stack:
         script += '''emu.addMemoryCallback(function()
- if #frames>0 then instruction_lowest=math.min(instruction_lowest,emu.getState()['cpu.sp']) end
+ local f=frames[#frames]
+ if f then
+  local sp=emu.getState()['cpu.sp']
+  instruction_lowest=math.min(instruction_lowest,sp)
+  f.lowest_sp=math.min(f.lowest_sp,sp)
+ end
 end,emu.callbackType.exec,0x808000,0x80ffbf)
 '''
-    if args.worker == 'guards':
-        assembly_guards = assembly.count('; entry guard before frame allocation')
-        # The signed != case can also compare the incoming X directly and
-        # return a literal on its known n==2 fallthrough without any frame
-        signed_ne=assembly.split('\n_s5:\n',1)[1].split('__size_s5',1)[0]
-        frameless=(
-            '; scalar leaf without Y frame' in signed_ne and
-            re.search(r'^    cpx #\$0002\n    beq ',signed_ne,re.M) and
-            '    txa\n    rts' in signed_ne and '    lda #$1355\n    rts' in signed_ne and
-            not re.search(r'^    (?:ph[axy]|tsc|tcs)\b',signed_ne,re.M)
-        )
-        covered=assembly_guards+int(bool(frameless))
-        assert assembly_guards==0 or covered==12,covered
-        if args.expect_guards:
-            assert covered==12,covered
-    if args.worker == 'abi' and args.expect_guards:
-        for fn in ('initialized', 'two'):
-            body = assembly.split('_' + fn + ':', 1)[1].split('__size_' + fn, 1)[0]
-            assert '; entry guard' not in body, fn
     if args.worker == 'guards':
         rows = []
         for i, value in enumerate(guard_values):
@@ -378,11 +476,13 @@ end,emu.callbackType.exec,0x808000,0x80ffbf)
         script += f'end,emu.callbackType.exec,{labels["check"]},{labels["check"]})\n'
     script += f'''
 emu.addMemoryCallback(function()
- local s=emu.getState();start=s.masterClock;expected_sp=s['cpu.sp']+3
-end,emu.callbackType.exec,{main},{main})
-emu.addMemoryCallback(function()
  local s=emu.getState()
- if s['cpu.a']~=0 or s['cpu.sp']~=expected_sp then error('result/stack '..s['cpu.a']) end
+ if #frames>1 or (#frames==1 and frames[1].name~='main') then error('missing return') end
+ if s['cpu.a']~=0 or s['cpu.sp']~=expected_sp then error('result '..s['cpu.a']..', stack '..s['cpu.sp']..', expected '..expected_sp) end
+ if #frames==1 then record_cost(frames[1],s.masterClock) end
+ for name,cost in pairs(costs) do
+  emu.log('FUNCTION_COST '..name..' '..cost.calls..' '..cost.clocks..' '..cost.stack)
+ end
  emu.log('RESULT '..(s.masterClock-start)..' '..calls..' '..lowest)
  emu.log('MIN_SP '..instruction_lowest)
  emu.log('DONE');emu.breakExecution()
@@ -394,8 +494,14 @@ end,emu.callbackType.exec,{end},{end})
     try:
         core.load(rom, scriptfile, script)
         core.start()
-        log = core.wait_for('DONE', 45)
+        log = core.wait_for('DONE', 60)
         clocks, calls, lowest = map(int, re.search(r'RESULT (\d+) (\d+) (\d+)', log).groups())
+        function_costs = {
+            name: dict(calls=int(count), inclusive_master_clocks=int(total), max_stack_bytes_below_entry=int(stack) if track_instruction_stack else None)
+            for name, count, total, stack in re.findall(r'FUNCTION_COST (\w+) (\d+) (\d+) (\d+)', log)
+        }
+        assert sum(cost['calls'] for cost in function_costs.values()) == calls
+        check_frame_assembly(args, assembly, labels, guard_columns)
         # CODE size excludes startup, runtime objects and ROM padding
         segments = run([support.CC65 / 'od65.exe', '--dump-segments', out / (args.worker + '.o')]).stdout
         code_bytes = int(re.search(r'Name:\s+"CODE".*?Size:\s+(\d+)', segments, re.S)[1])
@@ -405,6 +511,7 @@ end,emu.callbackType.exec,{end},{end})
         result = dict(run_id=os.environ.get('ZICC_VERIFICATION_RUN_ID'),master_clocks=clocks, calls=calls, lowest_entry_sp=lowest,
                       lowest_instruction_sp=int(re.search(r'MIN_SP (\d+)',log)[1]),
                       application_code_bytes=code_bytes, return_value=0,
+                      function_costs=function_costs,
                       compiler=str(args.compiler.resolve()),
                       compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest(),
                       runtime_sha256=hashlib.sha256(args.runtime_object.read_bytes()).hexdigest(),

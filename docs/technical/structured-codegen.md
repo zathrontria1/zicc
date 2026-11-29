@@ -32,6 +32,8 @@ The benchmark C and runtime code stayed the same. See the
   Volatile operations retain their access contracts.
 - Small near pointer offsets use wrapping INX/DEX. An internal annotation stops
   later displacement folding from turning 16-bit pointer wrap into a bank carry.
+  Strict IR treats accesses through addresses built from a declared near
+  object as inside that object and folds their offsets into `sym+disp,x`.
 - Pure word argument pairs can load X first and A second when the second load
   preserves X. Effectful arguments retain the existing snapshot/evaluation
   order. Basic-block register reuse observes writes, base-register changes,

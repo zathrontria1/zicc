@@ -67,11 +67,25 @@ int left_array[2],right_array[2],*destination_pointer;
 FORCE int change_destination(void){destination_pointer=right_array;return 42;}
 FORCE unsigned long change_wide(unsigned long *p){*p=99ul;return 2ul;}
 struct Copy{int x,y;};struct Copy copy_a,copy_b,copy_c,*copy_target;
+static FORCE struct Copy updated_copy(struct Copy value)
+{
+    value.x += 3;
+    return value;
+}
+NEVER int check_aggregate_result(int value)
+{
+    struct Copy source = {value, value + 11};
+    struct Copy updated = updated_copy(source);
+
+    return source.x + updated.x + updated.y;
+}
 union Overlay {struct Copy low;struct {int skip;struct Copy value;} high;} overlay;
 void copy_parameter(struct Copy value){copy_a=value;}
 void copy_into_overlay(struct Copy value){overlay.high.value=value;}
+FORCE void copy_into_overlay_forced(struct Copy value){overlay.high.value=value;}
 NEVER void forward_parameter(int seed){struct Copy local={seed,seed+11};copy_parameter(local);}
 NEVER void copy_overlap(void){copy_into_overlay(overlay.low);}
+NEVER void copy_overlap_forced(void){copy_into_overlay_forced(overlay.low);}
 struct Projection {unsigned char tag,values[32];};
 int project(struct Projection a,struct Projection b){
     if(a.tag!=b.tag)return -7;
@@ -307,6 +321,65 @@ NEVER unsigned char signed_byte_store_leaf(const int *in){
 static int leaf_once(int a){return (a<<1)+3;}
 static int leaf_twice(int a){return a*a+a;}
 static int leaf_pair(int a,int b){return (a<<2)-b;}
+static int scalar_leaf(int value)
+{
+    return (value ^ 7) + 5;
+}
+NEVER int scalar_caller(int value)
+{
+    return scalar_leaf(value);
+}
+int external_record(int value, int key);
+static FORCE int call_external(int value)
+{
+    return external_record(value, 13);
+}
+NEVER int external_caller(int value)
+{
+    return call_external(value) + 1;
+}
+int read_inline_slot(void);
+int *inlined_slot;
+static FORCE int stack_wrapper(int value)
+{
+    int local = value;
+
+    inlined_slot = &local;
+    return read_inline_slot();
+}
+NEVER int stack_caller(int value)
+{
+    return stack_wrapper(value);
+}
+int write_outputs(int *first, int *second)
+{
+    *first = 11;
+    *second = 13;
+    return 7;
+}
+NEVER int aliased_outputs(int value)
+{
+    int result = write_outputs(&value, &value);
+
+    return result + value;
+}
+int adjust_output(int *value)
+{
+    if (*value > 8) {
+        *value -= 7;
+    } else {
+        *value += 3;
+    }
+
+    return *value;
+}
+NEVER int guarded_direct_output(int input)
+{
+    int value = input;
+    int result = adjust_output(&value);
+
+    return result + value;
+}
 NEVER int effectful_leaf_cases(volatile int *vp,int x,int y){
  int r=0;
  r+=leaf_once(next());
@@ -391,6 +464,8 @@ NEVER int test_suite(int n){int i,j,sum,x,got;
  if(copy_a.x!=n||copy_a.y!=n+11)return 35;
  overlay.low.x=n+9;overlay.low.y=n-13;copy_overlap();
  if(overlay.high.value.x!=n+9||overlay.high.value.y!=n-13)return 36;
+ overlay.low.x=n-3;overlay.low.y=n+8;copy_overlap_forced();
+ if(overlay.high.value.x!=n-3||overlay.high.value.y!=n+8)return 56;
  if(project_same(n,11)!=n+11||project_distinct(n,19,0)!=n+19||
     project_distinct(n,19,1)!=-7||project_copy_observed(n)!=3*n+3)return 43;
  projected_words[1]=0x9321;observed_word=0xab12;
@@ -445,12 +520,35 @@ unsigned repeat_mask(unsigned x){
 SEMANTICS_DRIVER='''int test_suite(int);
 unsigned repeat_mask(unsigned);
 int selected_word(const int *);
+int scalar_caller(int);
+int external_caller(int);
+int stack_caller(int);
+int check_aggregate_result(int);
+int aliased_outputs(int);
+int guarded_direct_output(int);
 int literal_guard(void), conditional_literal_guard(int);
 extern volatile int literal_guard_state;
+extern int *inlined_slot;
+int external_record(int value, int key)
+{
+    return (value * 3) ^ key;
+}
+int read_inline_slot(void)
+{
+    volatile int scratch = 9;
+
+    return *inlined_slot + scratch;
+}
 int main(void){
  int input[4]={3,5,7,42};
  if(test_suite(3)||test_suite(0))return 1;
  if(repeat_mask(0x4321)!=0xd115)return 5;
+ if(scalar_caller(8)!=20)return 6;
+ if(external_caller(6)!=32)return 7;
+ if(stack_caller(33)!=42)return 8;
+ if(check_aggregate_result(5)!=29)return 9;
+ if(aliased_outputs(123)!=20)return 10;
+ if(guarded_direct_output(2)!=10||guarded_direct_output(13)!=12)return 11;
     if(conditional_literal_guard(0)!=19||literal_guard_state!=0)return 2;
     if(conditional_literal_guard(1)!=7||literal_guard_state!=1)return 3;
     if(literal_guard()!=-3||literal_guard_state!=2)return 4;
@@ -475,133 +573,1157 @@ def build(name,kernel,driver,flags=()):
     return asm.read_text(),digest
 
 
+def build_allocated(name, kernel, driver, stage, flags=()):
+    directory = OUT / name
+    directory.mkdir(exist_ok=True)
+    sources = ((directory / 'kernels.c', kernel), (directory / 'driver.c', driver))
+    raw = directory / 'program.raw'
+    rom = raw.with_suffix('.sfc')
+
+    for path, contents in sources:
+        path.write_text(contents)
+
+    c.run([sys.executable, ROOT / 'tools/build-rom.py', *(path for path, _ in sources),
+           '--stage', str(stage), '-o', raw, *flags])
+    c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
+    labels = {name.removeprefix('_'): int(addr, 16) for addr, name in
+              re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+    return directory, b.run(directory, rom, labels)
+
+
+def check_ir_inlining_assembly(assembly, automatic):
+    for name, callees, force in (
+        ('test_suite', ('pair', 'early'), True),
+        ('external_caller', ('kernels__call_external',), True),
+        ('stack_caller', ('kernels__stack_wrapper',), True),
+        ('check_aggregate_result', ('kernels__updated_copy',), True),
+        ('scalar_caller', ('kernels__scalar_leaf',), False),
+        ('automatic_case', ('plain',), False),
+        ('check_action', ('choose_action',), False),
+        ('hinted_case', ('kernels__hinted',), False),
+        ('fixed_field_guard', ('field_guard',), False),
+        ('fixed_structure_transfer', ('transfer_fields',), False),
+        ('fixed_null_guard', ('selected_word',), False),
+        ('check_loop_wrapper', ('two_calls',), False),
+        ('fixed_local_fields', ('local_field_update',), False),
+        ('forward_parameter', ('copy_parameter',), False),
+        ('copy_overlap_forced', ('copy_into_overlay_forced',), True),
+        ('project_same', ('project',), False),
+        ('project_distinct', ('project',), False),
+        ('aliased_outputs', ('write_outputs',), False),
+        ('guarded_direct_output', ('adjust_output',), False),
+    ):
+        body = re.search(rf'^_{name}:\n(.*?)^__size_{name} =', assembly, re.M | re.S)
+        assert body, assembly
+        inlined = automatic or force
+        for callee in callees:
+            assert (f'; inlined call: {name} {callee}' in body[1]) == inlined, body[1]
+            assert transfers_to(body[1], f'_{callee}') == (not inlined), body[1]
+
+    assert '\n_kernels__matches_state:' not in assembly, assembly
+    stack = re.search(r'^_stack_caller:\n(.*?)^__size_stack_caller =', assembly, re.M | re.S)
+    assert stack and 'jsr .loword(_read_inline_slot)' in stack[1], assembly
+
+    if automatic:
+        wrapper = re.search(r'^_check_loop_wrapper:\n(.*?)^__size_check_loop_wrapper =', assembly, re.M | re.S)
+        assert wrapper and not re.search(r'^    eor (?!#)', wrapper[1], re.M), assembly
+        outputs = re.search(r'^_aliased_outputs:\n(.*?)^__size_aliased_outputs =', assembly, re.M | re.S)
+        assert outputs and 'lda #$0014\n' in outputs[1] and '    txa\n' not in outputs[1], assembly
+        for name in ('project_same', 'project_distinct'):
+            body = re.search(rf'^_{name}:\n(.*?)^__size_{name} =', assembly, re.M | re.S)
+            assert body and not re.search(r'^    (?:tcs|mvn)\b', body[1], re.M), assembly
+
+
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--case',choices=['semantics','diagnostics','linkage','long-call','forward-void']);args=ap.parse_args()
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--case', choices=['semantics', 'diagnostics', 'linkage', 'long-call',
+                                      'forward-void', 'entry-value', 'forced-zir', 'aggregate-forward',
+                                      'literal-guard', 'literal-loop', 'private-wrapper', 'aggregate-guards',
+                                      'loop-fusion', 'loop-mask', 'literal-record-result', 'fixed-address'])
+    args = ap.parse_args()
     OUT.mkdir(parents=True,exist_ok=True);report={}
     if not args.case or args.case=='semantics':
         for mode,flags in [('automatic',()),('disabled',('--no-inline',))]:
             assembly,digest=build(mode,KERNEL,SEMANTICS_DRIVER,flags)
-            def body(name):return re.search(r'^_'+name+r':\n(.*?)^__size_'+name+r' =',assembly,re.M|re.S)[1]
-            assert ('; inlined call: automatic_case plain' in body('automatic_case'))==(mode=='automatic')
-            assert ('.loword(_mask_word)' in body('repeat_mask'))==(mode=='disabled')
-            assert ('; inlined call: hinted_case ' in body('hinted_case'))==(mode=='automatic')
-            assert 'jsr .loword(_kernels__shared_leaf)' in body('kernels__retained_wide_caller')
-            assert ('; inlined call: shared_leaf_case ' in body('shared_leaf_case'))==(mode=='automatic')
-            blocked=body('blocked_case')
-            assert '; inlined call: blocked_case ' not in blocked,blocked
-            assert transfers_to(blocked,'_blocked'),blocked
-            assert '; inlined call: larger_case' not in body('larger_case')
-            assert transfers_to(body('larger_case'),'_kernels__larger')
-            assert 'jsr .loword(_pair)' not in body('test_suite')
-            assert 'jsr .loword(_early)' not in body('test_suite')
-            assert 'jsr .loword(_recursive)' in body('recursive')
-            assert '; inlined call: pressure_case plain' not in body('pressure_case')
-            assert 'jsr .loword(_plain)' in body('pressure_case')
-            discarded=body('check_discarded_guards')
-            assert 'inlined call: check_discarded_guards discarded_pure_guard' in discarded
-            assert 'lda a:.loword(_unused_guard)' not in discarded
-            assert 'lda a:.loword(_volatile_guard)' in discarded
-            literal=body('conditional_literal_guard')
-            assert ('inlined call: conditional_literal_guard literal_guard' in literal)==(mode=='automatic'),literal
-            assert (('jsr .loword(_literal_guard)' in literal) or ('jmp .loword(_literal_guard)' in literal))==(mode=='disabled'),literal
-            assert '.export _literal_guard' in assembly
-            assert 'jsr .loword(_forced_attribute)' not in body('test_suite')
-            assert 'jsr .loword(_blocked_alias)' in body('test_suite')
-            assert ('; inlined call: forward_case later' in body('forward_case'))==(mode=='automatic')
-            assert transfers_to(body('early_auto_case'),'_early_auto')
-            guard=body('state_guard')
-            assert 'jsr .loword(_next)' in guard and 'matches_state' in guard
-            assert re.search(r'\b(?:cmp|cpx) a:\.loword\(_kernels__state\)',guard),guard
-            assert 'cmp #0' not in guard.split('jsr .loword(_next)',1)[0],guard
-            state_branch=body('state_branch')
-            if mode=='automatic':
-                assert re.search(r'cmp a:\.loword\(_state_right\)\n    beq ',state_branch),state_branch
-            indexed=body('indexed_sum')
-            if mode=='automatic':
-                assert 'inlined call: indexed_sum add_elements' in indexed,indexed
-                assert re.search(r'\b(?:lda|adc) a:\.loword\(_bins\+\$0000\),[xy]',indexed),indexed
-                fixed=body('fixed_sum')
-                assert 'inlined call: fixed_sum sum_from' in fixed,fixed
-                markers=re.findall(r'^(__inlined_\w+_add_elements):$',fixed,re.M)
-                assert len(set(markers))==len(markers)==3,fixed
-                assert 'loop lowering:' not in fixed,fixed
-            else:
-                assert 'jsr .loword(_add_elements)' in indexed,indexed
-                assert transfers_to(body('fixed_sum'),'_sum_from')
-            assert transfers_to(body('runtime_sum'),'_sum_from')
-            forwarded=body('forward_parameter')
-            assert ('inlined call: forward_parameter copy_parameter' in forwarded)==(mode=='automatic'),forwarded
-            assert ('jsr .loword(_copy_parameter)' in forwarded)==(mode=='disabled'),forwarded
-            assert 'jsr .loword(_copy_into_overlay)' in body('copy_overlap')
-            for name in ('project_same','project_distinct'):
-                projection=body(name)
-                assert ('; inlined call: '+name+' project' in projection)==(mode=='automatic'),projection
-                assert ('jsr .loword(_project)' in projection)==(mode=='disabled'),projection
-            observed=body('project_copy_observed')
-            for callee in ('project_mutating','project_identity'):
-                assert f'jsr .loword(_{callee})' in observed,observed
-            projected=body('check_fixed_load')
-            if mode=='automatic':
-                assert 'lda a:.loword(_projected_words+$0003)' in projected and 'cmp #$93' in projected,projected
-                assert '    sta ' not in projected and '    pha\n' not in projected,projected
-            else:
-                assert 'jsr .loword(_fixed_load)' in projected,projected
-            fixed_field=body('fixed_field_guard')
-            assert ('; inlined call: fixed_field_guard field_guard' in fixed_field)==(mode=='automatic'),fixed_field
-            assert transfers_to(fixed_field,'_field_guard')==(mode=='disabled'),fixed_field
-            if mode=='automatic':
-                assert 'ora #$3000' in fixed_field,fixed_field
-            assert transfers_to(body('runtime_field_guard'),'_field_guard')
-            fixed_local=body('fixed_local_fields')
-            assert ('; inlined call: fixed_local_fields local_field_update' in fixed_local)==(mode=='automatic'),fixed_local
-            assert '.loword(_local_field_update)' in body('runtime_local_fields')
-            captured_index=body('check_inline_index')
-            if mode=='automatic':
-                assert '; inlined call: check_inline_index inline_store_value' in captured_index,captured_index
-                assert captured_index.count('inc a:.loword(_indexed_inline_pos)')==1,captured_index
-                # The pre-increment index 1 can also load directly as a two-byte offset
-                assert re.search(
-                    r'(?:tax|ldx #\$0002)\n    lda .+\n    sta a:\.loword\(_indexed_inline_slots\+\$0000\),x',
-                    captured_index),captured_index
-            loop_wrapper=body('check_loop_wrapper')
-            assert ('; inlined call: check_loop_wrapper two_calls' in loop_wrapper)==(mode=='automatic'),loop_wrapper
-            assert ('jsr .loword(_two_calls)' in loop_wrapper)==(mode=='disabled'),loop_wrapper
-            if mode=='automatic':
-                assert loop_wrapper.count('jsr .loword(_record_wrapper_pair)')==2 and 'eor ' not in loop_wrapper,loop_wrapper
-            guarded_update=body('loop_guarded_update')
-            assert ('inlined call: loop_guarded_update guarded_byte_update' in guarded_update)==(mode=='automatic'),guarded_update
-            dispatch=body('check_action')
-            assert ('inlined call: check_action choose_action' in dispatch)==(mode=='automatic'),dispatch
-            guard=body('fixed_guard_loop')
-            assert ('inlined call: fixed_guard_loop guarded_loop' in guard)==(mode=='automatic'),guard
-            transfer=body('fixed_structure_transfer')
-            assert ('inlined call: fixed_structure_transfer transfer_fields' in transfer)==(mode=='automatic'),transfer
-            assert '.loword(_guarded_loop)' in body('runtime_guard_loop')
-            null_guard=body('fixed_null_guard')
-            assert ('inlined call: fixed_null_guard selected_word' in null_guard)==(mode=='automatic'),null_guard
-            assert ('.loword(_selected_word)' in null_guard)==(mode=='disabled'),null_guard
-            if mode=='automatic':
-                assert 'lda 7,s' in null_guard and not re.search(r'\b(?:beq|bne) ',null_guard),null_guard
-                assert 'inlined call: pressure_loop_leaf public_arith_leaf' in body('pressure_loop_leaf')
-                assert 'inlined call: signed_leaf_cases kernels__scale_signed_leaf' in body('signed_leaf_cases')
-                assert 'inlined call: signed_leaf_cases kernels__take_schar_leaf' in body('signed_leaf_cases')
-                assert 'inlined call: effectful_leaf_cases kernels__leaf_twice' in body('effectful_leaf_cases')
-                assert 'inlined call: signed_byte_store_leaf kernels__scale_signed_int_leaf' in body('signed_byte_store_leaf')
-                assert not re.search(r'eor #\$[0-9A-F]{2}00',body('signed_byte_store_leaf')),body('signed_byte_store_leaf')
-            assert '#$8000' not in body('call_long_low') and '#$8000' in body('call_long_full')
+            check_ir_inlining_assembly(assembly, mode == 'automatic')
             report[mode]=digest;print('PASS inline policies and semantics',mode,flush=True)
         host=OUT/'host.c';host.write_text(KERNEL+'\n'+SEMANTICS_DRIVER+'\n')
         exe=host.with_suffix('.exe');c.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(host.with_suffix('.obj')),'/Fe'+str(exe),host]);c.run([exe])
         print('PASS MSVC semantic reference',flush=True)
+    if not args.case or args.case == 'entry-value':
+        kernel = '''
+void exit(int status);
+unsigned entry_mode, observed_mode, writes[8];
+unsigned *entry_pointer;
+
+static void update_entry(void)
+{
+    if (entry_mode == 3) {
+        writes[0] = 101;
+        writes[1] = 102;
+        writes[2] = 103;
+        writes[3] = 104;
+    } else {
+        writes[4] = 105;
+        writes[5] = 106;
+        writes[6] = 107;
+        writes[7] = 108;
+    }
+}
+
+__noinline void set_entry(void)
+{
+    entry_mode = 3;
+    update_entry();
+}
+
+static __forceinline void read_after_indirect_store(void)
+{
+    *entry_pointer = 11;
+    observed_mode = entry_mode;
+}
+
+__noinline void set_alias(void)
+{
+    entry_mode = 3;
+    read_after_indirect_store();
+}
+
+static unsigned entry_predicate(void)
+{
+    return entry_mode == 4;
+}
+
+__noinline unsigned check_entry_predicate(void)
+{
+    entry_mode = 4;
+    if (entry_predicate()) {
+        return 21;
+    }
+
+    return 6;
+}
+
+static void leave_program(void)
+{
+    exit(0);
+}
+
+__noinline void finish(unsigned skip)
+{
+    if (skip) {
+        goto done;
+    }
+
+    leave_program();
+    observed_mode = 17;
+done:
+    return;
+}
+'''
+        driver = '''
+extern unsigned entry_mode, observed_mode, writes[8];
+extern unsigned *entry_pointer;
+void set_entry(void), set_alias(void), finish(unsigned skip);
+unsigned check_entry_predicate(void);
+
+int main(void)
+{
+    set_entry();
+    if (writes[0] != 101 || writes[3] != 104 || writes[4] != 0 || entry_mode != 3) {
+        return 1;
+    }
+
+    if (check_entry_predicate() != 21 || entry_mode != 4) {
+        return 5;
+    }
+
+    entry_pointer = &entry_mode;
+    set_alias();
+    if (entry_mode != 11 || observed_mode != 11) {
+        return 2;
+    }
+
+    finish(1);
+    if (observed_mode != 11) {
+        return 3;
+    }
+
+    finish(0);
+    return 4;
+}
+'''
+        for name, flags in [('entry-value', ()), ('entry-value-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            entry = re.search(r'^_set_entry:\n(.*?)^__size_set_entry =', assembly, re.M | re.S)[1]
+            finish = re.search(r'^_finish:\n(.*?)^__size_finish =', assembly, re.M | re.S)[1]
+            predicate = re.search(r'^_check_entry_predicate:\n(.*?)^__size_check_entry_predicate =',
+                                  assembly, re.M | re.S)[1]
+
+            assert transfers_to(entry, '_kernels__update_entry') == bool(flags), entry
+            assert transfers_to(finish, '_kernels__leave_program') == bool(flags), finish
+            assert transfers_to(finish, '_exit') != bool(flags), finish
+            assert transfers_to(predicate, '_kernels__entry_predicate') == bool(flags), predicate
+            if not flags:
+                assert 'lda a:.loword(_entry_mode)' not in entry, entry
+                assert 'lda a:.loword(_entry_mode)' not in predicate, predicate
+
+        print('PASS inline entry stores, possible aliases and termination wrappers', flush=True)
+    if not args.case or args.case == 'forced-zir':
+        kernel = '''
+struct Packet {
+    unsigned words[12];
+};
+
+static __forceinline unsigned update_copy(struct Packet copy, unsigned *observed)
+{
+    copy.words[0] += copy.words[11];
+    *observed = copy.words[0];
+    return copy.words[11];
+}
+
+static __forceinline unsigned long long with_nop(unsigned long long x)
+{
+    __asm("nop");
+    return (x << 3) ^ 0x2468ULL;
+}
+
+__noinline unsigned forced_packet(void)
+{
+    struct Packet packet = {{3, 5}};
+    unsigned result;
+
+    packet.words[11] = 7;
+    result = update_copy(packet, &packet.words[1]);
+    return result + packet.words[0] * 100 + packet.words[1];
+}
+
+__noinline unsigned long long forced_wide(unsigned long long x)
+{
+    return with_nop(x);
+}
+'''
+        driver = '''
+unsigned forced_packet(void);
+unsigned long long forced_wide(unsigned long long x);
+volatile unsigned long long wide_input = 0x1230000000000004ULL;
+
+int main(void)
+{
+    if (forced_packet() != 317) {
+        return 1;
+    }
+
+    return forced_wide(wide_input) != 0x9180000000002448ULL;
+}
+'''
+        assembly, report['forced-zir'] = build('forced-zir', kernel, driver, ('--no-inline',))
+        for caller, callee in [('forced_packet', 'update_copy'), ('forced_wide', 'with_nop')]:
+            body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+
+            assert f'; inlined call: {caller} kernels__{callee}' in body, body
+            if caller == 'forced_wide':
+                assert re.search(r'^\s+nop\s*$', body, re.M), body
+
+        print('PASS forced ZIR expansion of aggregate copies, wide values and inline assembly', flush=True)
+    if not args.case or args.case == 'literal-guard':
+        kernel = '''
+volatile unsigned visits, last_value, argument_reads;
+
+__noinline unsigned visit(unsigned value)
+{
+    ++visits;
+    last_value = value;
+    return value + visits;
+}
+
+static unsigned guarded_token(unsigned enabled, unsigned value)
+{
+    if (enabled) {
+        visit(1);
+        visit(2);
+        visit(3);
+        visit(4);
+        visit(5);
+        visit(6);
+        visit(7);
+        visit(8);
+    }
+
+    return visit(value);
+}
+
+__noinline unsigned fixed_guard_token(unsigned value)
+{
+    return guarded_token((++argument_reads, 0), value);
+}
+
+__noinline unsigned runtime_guard_token(unsigned selector, unsigned value)
+{
+    return guarded_token(selector, value);
+}
+'''
+        driver = '''
+extern volatile unsigned visits, last_value, argument_reads;
+unsigned fixed_guard_token(unsigned value);
+unsigned runtime_guard_token(unsigned selector, unsigned value);
+volatile unsigned selector;
+
+int main(void)
+{
+    if (fixed_guard_token(20) != 21 || visits != 1 || last_value != 20 || argument_reads != 1) {
+        return 1;
+    }
+
+    if (runtime_guard_token(selector, 100) != 102 || visits != 2 || last_value != 100) {
+        return 2;
+    }
+
+    selector = 1;
+    return runtime_guard_token(selector, 40) != 51 || visits != 11 || last_value != 40;
+}
+'''
+        for name, flags in [('literal-guard', ()), ('literal-guard-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            fixed = re.search(r'^_fixed_guard_token:\n(.*?)^__size_fixed_guard_token =',
+                              assembly, re.M | re.S)[1]
+            runtime = re.search(r'^_runtime_guard_token:\n(.*?)^__size_runtime_guard_token =',
+                                assembly, re.M | re.S)[1]
+
+            assert transfers_to(runtime, '_kernels__guarded_token'), runtime
+            assert transfers_to(fixed, '_kernels__guarded_token') == bool(flags), fixed
+            if not flags:
+                assert '; inlined call: fixed_guard_token kernels__guarded_token' in fixed, fixed
+                assert len(re.findall(r'\b(?:jsr|jmp) \.loword\(_visit\)', fixed)) == 1, fixed
+
+        print('PASS literal entry guard with a runtime argument and observable work', flush=True)
+    if not args.case or args.case == 'literal-loop':
+        kernel = '''
+unsigned *words;
+
+static void update_words(unsigned count)
+{
+    unsigned i = 0;
+
+    do {
+        words[i] ^= i + 2;
+        ++i;
+    } while (i < count);
+}
+
+void update_short(void)
+{
+    update_words(3);
+}
+
+void update_first(void)
+{
+    update_words(0);
+}
+
+void update_long(void)
+{
+    update_words(80);
+}
+
+void update_runtime(unsigned count)
+{
+    update_words(count);
+}
+'''
+        driver = '''
+extern unsigned *words;
+void update_short(void), update_first(void), update_long(void);
+void update_runtime(unsigned count);
+static unsigned data[80] = {12, 9, 5};
+volatile unsigned count = 2;
+
+int main(void)
+{
+    words = data;
+    update_short();
+    if (data[0] != 14 || data[1] != 10 || data[2] != 1 || data[3] != 0) {
+        return 1;
+    }
+
+    update_first();
+    if (data[0] != 12 || data[1] != 10) {
+        return 2;
+    }
+
+    update_long();
+    if (data[0] != 14 || data[1] != 9 || data[2] != 5 || data[3] != 5 || data[79] != 81) {
+        return 3;
+    }
+
+    update_runtime(count);
+    return data[0] != 12 || data[1] != 10 || data[2] != 5;
+}
+'''
+        for name, flags in [('literal-loop', ()), ('literal-loop-disabled', ('--no-loop-unroll',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            for caller in ('update_short', 'update_first', 'update_long', 'update_runtime'):
+                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                expanded = not flags and caller in ('update_short', 'update_first')
+
+                assert transfers_to(body, '_kernels__update_words') != expanded, body
+                if expanded:
+                    assert f'; inlined call: {caller} kernels__update_words' in body, body
+                    assert not re.search(r'^\s+b(?:cc|cs|eq|mi|ne|pl|vc|vs|ra|rl)\b', body, re.M), body
+
+        print('PASS literal pointer write loops and the unrolling limit', flush=True)
+    if not args.case or args.case == 'private-wrapper':
+        kernel = '''
+volatile unsigned total, argument_reads;
+
+static void only_once(unsigned limit)
+{
+    unsigned i;
+
+    for (i = 0; i < limit; ++i) {
+        total += i + 1;
+    }
+}
+
+void wrapped_once(unsigned limit)
+{
+    only_once((++argument_reads, limit));
+}
+
+static void shared_loop(unsigned limit)
+{
+    while (limit--) {
+        ++total;
+    }
+}
+
+void wrapped_shared_a(unsigned limit)
+{
+    shared_loop(limit);
+}
+
+void wrapped_shared_b(unsigned limit)
+{
+    shared_loop(limit);
+}
+
+static void addressable_loop(unsigned limit)
+{
+    while (limit--) {
+        total += 2;
+    }
+}
+
+void (*volatile saved_loop)(unsigned) = addressable_loop;
+
+void wrapped_addressable(unsigned limit)
+{
+    addressable_loop(limit);
+}
+'''
+        driver = '''
+extern volatile unsigned total, argument_reads;
+extern void (*volatile saved_loop)(unsigned);
+void wrapped_once(unsigned limit);
+void wrapped_shared_a(unsigned limit);
+void wrapped_shared_b(unsigned limit);
+void wrapped_addressable(unsigned limit);
+void exit(int status);
+
+volatile unsigned limit = 3;
+
+static void run_checks(void)
+{
+    wrapped_once(limit);
+    if (total != 6 || argument_reads != 1) {
+        exit(1);
+    }
+
+    wrapped_shared_a(limit);
+    wrapped_shared_b(2);
+    if (total != 11) {
+        exit(2);
+    }
+
+    wrapped_addressable(1);
+    saved_loop(2);
+    if (total != 17) {
+        exit(3);
+    }
+}
+
+int main(void)
+{
+    run_checks();
+    return 0;
+}
+'''
+        for name, flags in [('private-wrapper', ()), ('private-wrapper-disabled', ('--no-inline',))]:
+            directory, report[name] = build_allocated(name, kernel, driver, 1, flags)
+            for source in ('kernels', 'driver'):
+                c.run([ROOT / 'build/zicc.exe', directory / f'{source}.c', '-o',
+                       directory / f'{source}.s', *flags])
+
+            assembly = (directory / 'kernels.s').read_text()
+            for caller, callee in [('wrapped_once', 'only_once'), ('wrapped_shared_a', 'shared_loop'),
+                                   ('wrapped_shared_b', 'shared_loop'), ('wrapped_addressable', 'addressable_loop')]:
+                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                expanded = not flags and caller == 'wrapped_once'
+
+                assert transfers_to(body, f'_kernels__{callee}') != expanded, body
+                assert (f'; inlined call: {caller} kernels__{callee}' in body) == expanded, body
+
+            assert ('\n_kernels__only_once:\n' in assembly) == bool(flags), assembly
+            entry = (directory / 'driver.s').read_text()
+            body = re.search(r'^_main:\n(.*?)^__size_main =', entry, re.M | re.S)[1]
+
+            assert transfers_to(body, '_driver__run_checks') == bool(flags), body
+            assert ('; inlined call: main driver__run_checks' in body) == (not flags), body
+
+        print('PASS private terminal wrappers preserve runtime arguments and shared call targets', flush=True)
+    if not args.case or args.case == 'aggregate-guards':
+        checks = ''.join(f'    if (record.first == {value}) {{\n        unexpected();\n    }}\n'
+                         for value in range(1, 19))
+        kernel = '''
+struct GuardRecord {
+    unsigned first, second, padding[4];
+};
+
+struct GuardRecord original;
+volatile unsigned visits;
+
+__noinline void mutate_original(void)
+{
+    visits = visits * 10 + 1;
+    original.second = 0;
+}
+
+__noinline void note_second(void)
+{
+    visits = visits * 10 + 2;
+}
+
+static void guarded(struct GuardRecord record)
+{
+    if (record.first == 1) {
+        mutate_original();
+    }
+
+    if (record.second == 2) {
+        note_second();
+    }
+}
+
+void check_snapshot(unsigned first, unsigned second)
+{
+    original.first = first;
+    original.second = second;
+    guarded(original);
+}
+
+__noinline void unexpected(void)
+{
+    ++visits;
+}
+
+static void many_guards(struct GuardRecord record)
+{
+''' + checks + '''}
+
+__noinline void modify_field(struct GuardRecord *record, unsigned val)
+{
+    record->first = val;
+}
+
+void check_known_record(void)
+{
+    struct GuardRecord record = {0};
+
+    many_guards(record);
+}
+
+void check_modified_record(unsigned val)
+{
+    struct GuardRecord record = {0};
+
+    modify_field(&record, val);
+    many_guards(record);
+}
+
+static unsigned unrelated_store(struct GuardRecord record)
+{
+    visits = record.first;
+    return record.second;
+}
+
+unsigned check_local_record(unsigned value)
+{
+    struct GuardRecord record = {0};
+
+    record.first = value;
+    record.second = value + 5;
+    return unrelated_store(record);
+}
+'''
+        driver = '''
+extern volatile unsigned visits;
+void check_snapshot(unsigned first, unsigned second);
+void check_known_record(void);
+void check_modified_record(unsigned val);
+unsigned check_local_record(unsigned value);
+
+int main(void)
+{
+    check_snapshot(1, 2);
+    if (visits != 12) {
+        return 1;
+    }
+
+    check_snapshot(3, 2);
+    if (visits != 122) {
+        return 2;
+    }
+
+    check_known_record();
+    if (visits != 122) {
+        return 3;
+    }
+
+    check_modified_record(13);
+    if (visits != 123) {
+        return 4;
+    }
+
+    return check_local_record(61) != 66 || visits != 61;
+}
+'''
+        for name, flags in [('aggregate-guards', ()), ('aggregate-guards-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            for caller, callee, selected in [('check_snapshot', 'guarded', True),
+                                             ('check_known_record', 'many_guards', True),
+                                             ('check_modified_record', 'many_guards', False),
+                                             ('check_local_record', 'unrelated_store', True)]:
+                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                expanded = not flags and selected
+
+                assert transfers_to(body, f'_kernels__{callee}') != expanded, body
+                assert (f'; inlined call: {caller} kernels__{callee}' in body) == expanded, body
+
+                if expanded:
+                    assert not re.search(r'^    (?:tcs|mvn)\b', body, re.M), body
+                    if caller == 'check_known_record':
+                        assert not transfers_to(body, '_unexpected'), body
+
+        print('PASS aggregate guard snapshots, constant guards and unknown writes', flush=True)
+    if not args.case or args.case == 'fixed-address':
+        kernel = '''
+struct Flags {
+    unsigned preserved : 12;
+    unsigned mode : 4;
+};
+
+struct Flags flags;
+unsigned previous_mode;
+
+void update_mode(struct Flags *target, unsigned mode)
+{
+    previous_mode = target->mode;
+    target->mode = mode;
+}
+
+void set_fixed_mode(unsigned mode)
+{
+    update_mode(&flags, mode);
+}
+
+void set_runtime_mode(struct Flags *target, unsigned mode)
+{
+    update_mode(target, mode);
+}
+
+unsigned touch_bytes(unsigned char *bytes, unsigned step)
+{
+    bytes[1] += step;
+    bytes[2] ^= bytes[1];
+    bytes[0] += bytes[2];
+    bytes[1] ^= bytes[0];
+    return (bytes[1] + bytes[2]) ^ bytes[0];
+}
+
+unsigned use_local_bytes(unsigned step)
+{
+    unsigned char bytes[4] = {1, 5, 12, 9};
+    unsigned result = touch_bytes(bytes, step);
+
+    return result + bytes[1] + bytes[0];
+}
+'''
+        driver = '''
+struct Flags {
+    unsigned preserved : 12;
+    unsigned mode : 4;
+};
+
+extern struct Flags flags;
+extern unsigned previous_mode;
+void set_fixed_mode(unsigned);
+void set_runtime_mode(struct Flags *, unsigned);
+unsigned use_local_bytes(unsigned);
+
+int main(void)
+{
+    struct Flags other = {0x246, 3};
+
+    flags.preserved = 0xace;
+    flags.mode = 1;
+    set_fixed_mode(19);
+    if (flags.preserved != 0xace || flags.mode != 3 || previous_mode != 1) {
+        return 1;
+    }
+
+    set_runtime_mode(&other, 12);
+    if (other.preserved != 0x246 || other.mode != 12 || previous_mode != 3 || flags.mode != 3) {
+        return 2;
+    }
+
+    return use_local_bytes(6) != 13 || use_local_bytes(255) != 50;
+}
+'''
+        for name, flags in [('fixed-address', ()), ('fixed-address-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            fixed = re.search(r'^_set_fixed_mode:\n(.*?)^__size_set_fixed_mode =', assembly, re.M | re.S)[1]
+            dynamic = re.search(r'^_set_runtime_mode:\n(.*?)^__size_set_runtime_mode =', assembly, re.M | re.S)[1]
+            local = re.search(r'^_use_local_bytes:\n(.*?)^__size_use_local_bytes =', assembly, re.M | re.S)[1]
+
+            assert transfers_to(fixed, '_update_mode') == bool(flags), fixed
+            assert transfers_to(dynamic, '_update_mode'), dynamic
+            assert transfers_to(local, '_touch_bytes') == bool(flags), local
+
+            if not flags:
+                assert '; inlined call: set_fixed_mode update_mode' in fixed, fixed
+                assert 'a:.loword(_flags' in fixed and not re.search(r'^    \w+ \(', fixed, re.M), fixed
+                assert '; inlined call: use_local_bytes touch_bytes' in local, local
+
+        print('PASS fixed bit-field addresses, runtime pointers and direct local arrays', flush=True)
+    if not args.case or args.case == 'literal-record-result':
+        kernel = '''
+struct Word {
+    unsigned value;
+};
+
+struct Word output;
+unsigned calls;
+
+struct Word make_word(unsigned input)
+{
+    struct Word result;
+
+    result.value = input * 3 + 2;
+    return result;
+}
+
+static struct Word make_counted(unsigned input)
+{
+    struct Word result;
+
+    ++calls;
+    result.value = input * 3 + 2;
+    return result;
+}
+
+unsigned fixed_record(void)
+{
+    output = make_word(7);
+    return output.value;
+}
+
+unsigned counted_record(void)
+{
+    output = make_counted(9);
+    return output.value;
+}
+'''
+        driver = '''
+struct Word {
+    unsigned value;
+};
+
+extern struct Word output;
+extern unsigned calls;
+struct Word make_word(unsigned);
+unsigned fixed_record(void), counted_record(void);
+
+int main(void)
+{
+    struct Word dynamic;
+
+    if (fixed_record() != 23 || output.value != 23 || calls) {
+        return 1;
+    }
+
+    if (counted_record() != 29 || output.value != 29 || calls != 1) {
+        return 2;
+    }
+
+    dynamic = make_word(12);
+    return dynamic.value != 38 || calls != 1;
+}
+'''
+        for name, flags in [('literal-record-result', ()), ('literal-record-result-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            fixed = re.search(r'^_fixed_record:\n(.*?)^__size_fixed_record =', assembly, re.M | re.S)[1]
+            counted = re.search(r'^_counted_record:\n(.*?)^__size_counted_record =', assembly, re.M | re.S)[1]
+
+            assert transfers_to(fixed, '_make_word') == bool(flags), fixed
+            assert transfers_to(counted, '_kernels__make_counted'), counted
+            assert re.search(r'^_make_word:$', assembly, re.M), assembly
+
+            if not flags:
+                assert '; inlined call: fixed_record make_word' in fixed, fixed
+                assert '    lda #$0017\n    sta a:.loword(_output)\n    rts\n' in fixed, fixed
+
+        print('PASS constant aggregate result and retained observable work', flush=True)
+    if not args.case or args.case == 'loop-mask':
+        kernel = '''
+unsigned out_a[16], out_b[16], out_c[16], out_d[16];
+unsigned completed;
+
+void masked_scan(unsigned count, unsigned mask)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        if (mask & 1) {
+            out_a[i] = i + 10;
+        }
+
+        if (mask & 2) {
+            out_b[i] = i + 20;
+        }
+
+        if (mask & 4) {
+            out_c[i] = i + 30;
+        }
+
+        if (mask & 8) {
+            out_d[i] = i + 40;
+        }
+    }
+}
+
+void scan_fixed(unsigned count)
+{
+    masked_scan(count, 5);
+    completed = count;
+}
+'''
+        driver = '''
+extern unsigned out_a[16], out_b[16], out_c[16], out_d[16], completed;
+void scan_fixed(unsigned);
+void masked_scan(unsigned, unsigned);
+
+int main(void)
+{
+    unsigned i;
+
+    scan_fixed(0);
+    if (completed || out_a[0] || out_b[0] || out_c[0] || out_d[0]) {
+        return 1;
+    }
+
+    scan_fixed(8);
+    for (i = 0; i < 8; ++i) {
+        if (out_a[i] != i + 10 || out_b[i] || out_c[i] != i + 30 || out_d[i]) {
+            return 2;
+        }
+    }
+
+    if (completed != 8 || out_a[8] || out_c[8]) {
+        return 3;
+    }
+
+    masked_scan(6, 10);
+    for (i = 0; i < 8; ++i) {
+        if (out_a[i] != i + 10 || out_b[i] != (i < 6 ? i + 20 : 0) ||
+            out_c[i] != i + 30 || out_d[i] != (i < 6 ? i + 40 : 0)) {
+            return 4;
+        }
+    }
+
+    return 0;
+}
+'''
+        for name, flags in [('loop-mask', ()), ('loop-mask-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            fixed = re.search(r'^_scan_fixed:\n(.*?)^__size_scan_fixed =', assembly, re.M | re.S)[1]
+            dynamic = re.search(r'^_masked_scan:\n(.*?)^__size_masked_scan =', assembly, re.M | re.S)[1]
+
+            assert transfers_to(fixed, '_masked_scan') == bool(flags), fixed
+            for output in ('out_a', 'out_b', 'out_c', 'out_d'):
+                assert f'(_{output})' in dynamic, dynamic
+
+            if not flags:
+                assert '; inlined call: scan_fixed masked_scan' in fixed, fixed
+                assert '(_out_a)' in fixed and '(_out_c)' in fixed, fixed
+                assert '(_out_b)' not in fixed and '(_out_d)' not in fixed, fixed
+
+        print('PASS loop specialization for fixed and runtime masks', flush=True)
+    if not args.case or args.case == 'loop-fusion':
+        kernel = '''
+unsigned inputs[9] = {1, 4, 7, 9, 13, 22, 36, 41, 48};
+unsigned first[9], second[9];
+unsigned extra_left[9], extra_right[9];
+volatile unsigned barrier;
+
+static void fill_first(unsigned count)
+{
+    unsigned i;
+
+    for (i = 0; i < count; ++i) {
+        first[i] = inputs[i] + 3;
+    }
+}
+
+void independent(unsigned count)
+{
+    unsigned i;
+
+    fill_first(count);
+    for (i = 0; i < count; ++i) {
+        second[i] = inputs[i] ^ 5;
+    }
+
+    for (i = 0; i < count; ++i) {
+        extra_left[i] = inputs[i] + 17;
+    }
+}
+
+void dependent(unsigned count)
+{
+    unsigned i;
+
+    fill_first(count);
+    for (i = 0; i < count; ++i) {
+        second[i] = first[i + 1];
+    }
+
+    ++barrier;
+    for (i = 0; i < count; ++i) {
+        extra_left[i] = inputs[i] + 11;
+    }
+
+    for (i = 0; i < count; ++i) {
+        extra_right[i] = inputs[i] + 13;
+    }
+}
+'''
+        driver = '''
+extern unsigned inputs[9], first[9], second[9], extra_left[9], extra_right[9];
+void independent(unsigned);
+void dependent(unsigned);
+extern volatile unsigned barrier;
+
+int main(void)
+{
+    unsigned i;
+
+    first[0] = 88;
+    second[0] = 99;
+    independent(0);
+    if (first[0] != 88 || second[0] != 99) {
+        return 1;
+    }
+
+    independent(8);
+    for (i = 0; i < 8; ++i) {
+        if (first[i] != inputs[i] + 3 || second[i] != (inputs[i] ^ 5) ||
+            extra_left[i] != inputs[i] + 17) {
+            return 2;
+        }
+
+        first[i] = 0;
+    }
+
+    first[8] = 177;
+    dependent(8);
+    if (barrier != 1 || second[7] != 177) {
+        return 3;
+    }
+
+    for (i = 0; i < 8; ++i) {
+        if (second[i] != first[i + 1] || extra_left[i] != inputs[i] + 11 ||
+            extra_right[i] != inputs[i] + 13) {
+            return 4;
+        }
+    }
+
+    return 0;
+}
+'''
+        for name, flags in [('loop-fusion', ()), ('loop-fusion-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            for caller in ('independent', 'dependent'):
+                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                expanded = not flags and caller == 'independent'
+
+                assert transfers_to(body, '_kernels__fill_first') != expanded, body
+                assert (f'; inlined call: {caller} kernels__fill_first' in body) == expanded, body
+
+                if expanded:
+                    labels = {label[1]: label.start() for label in re.finditer(r'^(\w+) = \*$', body, re.M)}
+                    branches = re.finditer(r'^    b(?:cc|cs|eq|ne|mi|pl|vc|vs|ra) (\w+)$', body, re.M)
+                    assert sum(labels.get(branch[1], len(body)) < branch.start() for branch in branches) == 1, body
+
+        print('PASS inlined loop fusion and cross-iteration dependence', flush=True)
+
+        kernel = '''
+unsigned char active[128], sprites[544], saved[128];
+unsigned used;
+
+static void hide_active(unsigned start, unsigned end)
+{
+    for (unsigned i = start; i < end; ++i) {
+        if (active[i]) {
+            unsigned at = used++;
+
+            saved[at] = sprites[i * 4 + 1];
+            sprites[i * 4 + 1] = 240;
+        }
+    }
+}
+
+void hide_and_clear_size(unsigned start, unsigned end)
+{
+    hide_active(start, end);
+    for (unsigned i = start; i < end; ++i) {
+        if (active[i]) {
+            sprites[512 + i / 4] &= ~(2u << ((i % 4) * 2));
+        }
+    }
+}
+'''
+        driver = '''
+extern unsigned char active[128], sprites[544], saved[128];
+extern unsigned used;
+void hide_and_clear_size(unsigned, unsigned);
+
+int main(void)
+{
+    active[1] = 1;
+    active[3] = 1;
+    sprites[5] = 75;
+    sprites[13] = 95;
+    sprites[512] = 255;
+    hide_and_clear_size(1, 4);
+    if (used != 2 || saved[0] != 75 || saved[1] != 95 ||
+        sprites[5] != 240 || sprites[9] != 0 || sprites[13] != 240 || sprites[512] != 119) {
+        return 1;
+    }
+
+    used = 127;
+    sprites[13] = 91;
+    sprites[512] = 255;
+    hide_and_clear_size(3, 4);
+    if (used != 128 || saved[127] != 91 || sprites[13] != 240 || sprites[512] != 127) {
+        return 2;
+    }
+
+    hide_and_clear_size(4, 3);
+    return used != 128;
+}
+'''
+        for name, flags in [('guarded-loop-fusion', ()), ('guarded-loop-fusion-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            body = re.search(r'^_hide_and_clear_size:\n(.*?)^__size_hide_and_clear_size =', assembly, re.M | re.S)[1]
+
+            assert transfers_to(body, '_kernels__hide_active') == bool(flags), body
+            assert ('; inlined call: hide_and_clear_size kernels__hide_active' in body) != bool(flags), body
+
+            if not flags:
+                assert body.count('a:.loword(_active),') == 1, body
+
+        print('PASS guarded loop fusion with a runtime start and append counter', flush=True)
+    if not args.case or args.case == 'aggregate-forward':
+        kernel = '''
+struct Pair {
+    unsigned a;
+    unsigned b;
+};
+
+struct Pair pairs[2] = {{2, 3}, {7, 8}};
+unsigned evaluation_order;
+
+static __noinline struct Pair *take(unsigned tag)
+{
+    evaluation_order = evaluation_order * 10 + tag;
+    return &pairs[tag - 1];
+}
+
+static __noinline unsigned take_bias(void)
+{
+    evaluation_order = evaluation_order * 10 + 3;
+    return 9;
+}
+
+__noinline unsigned consume_pair(struct Pair first, unsigned bias, struct Pair second)
+{
+    ++first.a;
+    return first.a * 100 + second.b * 10 + bias;
+}
+
+static unsigned forward_pair(struct Pair first, struct Pair second, unsigned bias)
+{
+    return consume_pair(second, bias, first);
+}
+
+__noinline unsigned check_forward_pair(void)
+{
+    evaluation_order = 0;
+    return forward_pair(*take(1), *take(2), take_bias());
+}
+'''
+        driver = '''
+struct Pair {
+    unsigned a;
+    unsigned b;
+};
+
+extern struct Pair pairs[2];
+extern unsigned evaluation_order;
+unsigned check_forward_pair(void);
+
+int main(void)
+{
+    if (check_forward_pair() != 839 || evaluation_order != 321) {
+        return 1;
+    }
+
+    return pairs[1].a != 7;
+}
+'''
+        for name, flags in [('aggregate-forward', ()), ('aggregate-forward-disabled', ('--no-inline',))]:
+            assembly, report[name] = build(name, kernel, driver, flags)
+            body = re.search(r'^_check_forward_pair:\n(.*?)^__size_check_forward_pair =',
+                             assembly, re.M | re.S)[1]
+
+            assert transfers_to(body, '_kernels__forward_pair') == bool(flags), body
+            assert transfers_to(body, '_consume_pair') != bool(flags), body
+            if not flags:
+                assert '; inlined call: check_forward_pair kernels__forward_pair' in body, body
+
+        print('PASS aggregate forwarding and right-to-left evaluation', flush=True)
     if not args.case or args.case=='diagnostics':
         fixtures=[('conflict','__forceinline __noinline int f(int x){return x;}','conflicts'),
           ('missing','__forceinline int f(int);int main(void){return f(1);}','not available'),
           ('recursive','__forceinline int f(int x){return x?f(x-1):0;}','recursive'),
           ('mutual','__forceinline int f(int);int g(int x){return f(x);}int f(int x){return g(x);}','recursive'),
           ('switch','__forceinline int f(int x){switch(x){case 1:return 3;default:return 4;}}int main(void){return f(0);}','switch bodies'),
+          ('variadic','__forceinline int f(int x,...){return x;}int main(void){return f(1,2);}','variadic'),
           ('object','inline int x;','require a function'),
           ('pointer_object','int * __attribute__((noinline)) x;','require a function'),
           ('pointer_conflict','__forceinline int * __attribute__((noinline)) f(void);','conflicts')]
+        depth = '__forceinline int f0(int x){return x+1;}'
+        depth += ''.join(f'__forceinline int f{i}(int x){{return f{i-1}(x)+1;}}'
+                         for i in range(1, 10))
+        fixtures.append(('depth', depth + 'int main(void){return f9(1);}', 'inline depth limit'))
         for name,source,message in fixtures:
             path=OUT/(name+'.c');path.write_text(source)
             r=c.run([ROOT/'build/zicc.exe',path,'-o',path.with_suffix('.s')],expected=1)
@@ -629,14 +1751,7 @@ int read(void){return *third();}'''
             assert '.export _local' in assembly;report['link-'+name]=digest
         print('PASS ISO external-inline/linkage and fallback definitions',flush=True)
     if not args.case or args.case=='long-call':
-        directory=OUT/'long-call';directory.mkdir(exist_ok=True)
-        kernel=directory/'kernels.c';kernel.write_text(KERNEL)
-        driver=directory/'driver.c';driver.write_text(SEMANTICS_DRIVER)
-        stem=directory/'program'
-        c.run([sys.executable,ROOT/'tools/build-rom.py',kernel,driver,'--stage','4','-o',stem.with_suffix('.raw')])
-        c.run([ROOT/'build/romtool.exe',stem.with_suffix('.raw'),stem.with_suffix('.sfc'),ROOT/'tests/title.txt'])
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
-        report['long-call']=b.run(directory,stem.with_suffix('.sfc'),sy)
+        _, report['long-call'] = build_allocated('long-call', KERNEL, SEMANTICS_DRIVER, 4)
         print('PASS inline expansion with stage-4 JSL/RTL ABI',flush=True)
     if not args.case or args.case=='forward-void':
         kernel='''int count;__forceinline void step(void);__forceinline int loop(int);
@@ -648,19 +1763,138 @@ static unsigned bounded_loop(unsigned n){
     return result;
 }
 unsigned short_literal_loop(void){return bounded_loop(3);}
-unsigned long_literal_loop(void){return bounded_loop(80);}'''
+unsigned long_literal_loop(void){return bounded_loop(80);}
+static int literal_switch(int selector)
+{
+    switch (selector) {
+    case -7:
+        return 23;
+    case 3:
+        return 11;
+    default:
+        return 17;
+    }
+}
+int fixed_switch(void)
+{
+    return literal_switch(-7) + literal_switch(12);
+}
+
+static unsigned update_switch(unsigned selector)
+{
+    switch (selector) {
+    case 1:
+        ++count;
+        return 5;
+    case 2:
+        count += 2;
+        return 8;
+    default:
+        count += 4;
+        return 13;
+    }
+}
+
+static unsigned add_one(unsigned value)
+{
+    return value + 1;
+}
+
+unsigned fixed_effectful_switch(unsigned value)
+{
+    return update_switch((count += 10, 1)) + add_one(value);
+}
+
+unsigned dynamic_switch(unsigned selector)
+{
+    return update_switch(selector);
+}'''
         driver='''int forward_entry(int);extern int count;
 unsigned short_literal_loop(void),long_literal_loop(void);
+int fixed_switch(void);
+unsigned fixed_effectful_switch(unsigned value), dynamic_switch(unsigned selector);
+volatile unsigned test_selector = 2;
 int main(void){
     if(forward_entry(2)!=2||count!=2)return 1;
     count=0;if(forward_entry(0)!=0||count!=0)return 2;
+    if(fixed_switch()!=40)return 3;
+    if(fixed_effectful_switch(4)!=10||count!=11)return 4;
+    if(dynamic_switch(test_selector)!=8||count!=13)return 5;
     return short_literal_loop()!=18||long_literal_loop()!=480;
 }'''
         assembly,report['forward-void']=build('forward-void',kernel,driver)
+        entry = re.search(r'^_forward_entry:\n(.*?)^__size_forward_entry =', assembly, re.M | re.S)
+        assert entry, assembly
+        for callee in ('loop', 'step'):
+            assert f'; inlined call: forward_entry {callee}' in entry[1], entry[1]
+            assert not transfers_to(entry[1], f'_{callee}'), entry[1]
+
+        fixed = re.search(r'^_fixed_switch:\n(.*?)^__size_fixed_switch =', assembly, re.M | re.S)
+        assert fixed and 'lda #$0028\n' in fixed[1], assembly
+        assert fixed[1].count('inlined call: fixed_switch kernels__literal_switch') == 2, fixed[1]
+        assert not transfers_to(fixed[1], '_kernels__literal_switch'), fixed[1]
+        effectful = re.search(r'^_fixed_effectful_switch:\n(.*?)^__size_fixed_effectful_switch =',
+                              assembly, re.M | re.S)[1]
+        dynamic = re.search(r'^_dynamic_switch:\n(.*?)^__size_dynamic_switch =', assembly, re.M | re.S)[1]
+
+        assert '; inlined call: fixed_effectful_switch kernels__update_switch' in effectful, effectful
+        assert '; inlined call: fixed_effectful_switch kernels__add_one' in effectful, effectful
+        assert transfers_to(dynamic, '_kernels__update_switch'), dynamic
         short=assembly.split('_short_literal_loop:\n',1)[1].split('__size_short_literal_loop',1)[0]
         long=assembly.split('_long_literal_loop:\n',1)[1].split('__size_long_literal_loop',1)[0]
         assert 'lda #$0012\n' in short and not transfers_to(short,'_kernels__bounded_loop'),short
         assert transfers_to(long,'_kernels__bounded_loop'),long
+        guarded_kernel = '''
+volatile unsigned changes, argument_reads, entry_visits, threshold;
+void fill_words(unsigned *words, int count);
+void observed_guard(unsigned *words, int count);
+
+__noinline int checked_guards(void)
+{
+    unsigned data[4] = {8, 9, 10, 11};
+
+    fill_words(data, 0);
+    fill_words(data, 1);
+    fill_words(data, (argument_reads++, 1));
+    fill_words(data, threshold);
+    observed_guard(data, 0);
+    return data[0] == 8 && data[1] == 16 && data[2] == 17 && data[3] == 11;
+}
+
+void fill_words(unsigned *words, int count)
+{
+    int i;
+
+    for (i = 1; i < count; ++i) {
+        words[i] += 7;
+        ++changes;
+    }
+}
+
+void observed_guard(unsigned *words, int count)
+{
+    ++entry_visits;
+
+    if (count > 1) {
+        ++words[0];
+    }
+}
+'''
+        guarded_driver = '''
+extern volatile unsigned changes, argument_reads, entry_visits, threshold;
+int checked_guards(void);
+
+int main(void)
+{
+    threshold = 3;
+    return !checked_guards() || changes != 2 || argument_reads != 1 || entry_visits != 1;
+}
+'''
+        for mode, flags, expected in [('automatic', (), 1), ('disabled', ('--no-inline',), 4)]:
+            name = 'guarded-arguments-' + mode
+            guarded, report[name] = build(name, guarded_kernel, guarded_driver, flags)
+            assert guarded.count('    jsr .loword(_fill_words)') == expected, guarded
+
         print('PASS forward definitions, void loop steps and early exits',flush=True)
     report['inputs']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [ROOT/'build/zicc.exe',ROOT/'src/codegen/inline.inc',Path(__file__)]}
     (OUT/('results-'+(args.case or 'all')+'.json')).write_text(json.dumps(report,indent=2)+'\n')

@@ -1,6 +1,120 @@
 // Translation-unit emission driver, wide validation, WRAM/SRAM/RODATA, and relaxation
 
-#include "line_passes.inc"
+#include "../ir/ir_backend.h"
+
+static struct {
+    char name[132];
+    uint32_t writes;
+} dp_summaries[1024];
+
+static unsigned dp_summary_count;
+
+static void ir_cb_append_asm(void *ctx, const char *text, size_t len)
+{
+    (void)ctx;
+    code("%.*s", (int)len, text);
+}
+
+static void ir_cb_need_helper(void *ctx, const char *name)
+{
+    unsigned i;
+
+    (void)ctx;
+
+    for (i = 0; i < cg.helper_count; ++i) {
+        if (!strcmp(cg.helpers[i], name)) {
+            return;
+        }
+    }
+
+    if (cg.helper_count < 64) {
+        cg.helpers[cg.helper_count++] = name;
+    }
+}
+
+static void ir_cb_need_arithmetic(void *ctx)
+{
+    (void)ctx;
+    cg.arithmetic = 1;
+}
+
+static void ir_cb_need_float_format(void *ctx)
+{
+    (void)ctx;
+    cg.require_float_format = 1;
+}
+
+static void ir_cb_need_int64_format(void *ctx)
+{
+    (void)ctx;
+    cg.require_int64_format = 1;
+}
+
+static unsigned ir_cb_alloc_label(void *ctx)
+{
+    (void)ctx;
+    return ++cg.label;
+}
+
+static unsigned ir_cb_alloc_inline_label(void *ctx)
+{
+    (void)ctx;
+    return ++cg.inline_label;
+}
+
+static int ir_cb_lookup_dp_summary(void *ctx, const char *name, uint32_t *writes)
+{
+    unsigned i;
+
+    (void)ctx;
+
+    for (i = 0; i < dp_summary_count; ++i) {
+        if (!strcmp(dp_summaries[i].name, name)) {
+            if (writes) {
+                *writes = dp_summaries[i].writes;
+            }
+
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void ir_cb_record_dp_summary(void *ctx, const char *name, uint32_t writes)
+{
+    unsigned i;
+
+    (void)ctx;
+
+    for (i = 0; i < dp_summary_count; ++i) {
+        if (!strcmp(dp_summaries[i].name, name)) {
+            dp_summaries[i].writes = writes;
+            return;
+        }
+    }
+
+    if (dp_summary_count < 1024) {
+        snprintf(dp_summaries[dp_summary_count].name, sizeof dp_summaries[dp_summary_count].name,
+                 "%s", name);
+        dp_summaries[dp_summary_count].writes = writes;
+        ++dp_summary_count;
+    }
+}
+
+static const IrEmitCallbacks ir_cb = {
+    ir_cb_append_asm,
+    ir_cb_need_helper,
+    ir_cb_need_arithmetic,
+    ir_cb_need_float_format,
+    ir_cb_need_int64_format,
+    ir_cb_alloc_label,
+    ir_cb_alloc_inline_label,
+    ir_cb_lookup_dp_summary,
+    ir_cb_record_dp_summary,
+    bank_call_entry,
+    callback_signature_matches
+};
 
 static int lto_provided_function(Parser *p, Symbol *s)
 {
@@ -323,7 +437,7 @@ static void emit_program(FILE *out, Parser *p)
         f->uses_wide = function_uses_wide(f);
     }
 
-    inline_translation_unit(p);
+    prepare_zir_bodies(p);
     narrow_rodata_struct_arrays(p);
     resolve_near_memcpy(p);
 
@@ -333,6 +447,8 @@ static void emit_program(FILE *out, Parser *p)
         if (s->wram && s->wram < WRAM_SRAM_FIRST && !s->owner)
             s->wram_near = wram_placement_known(p, s);
     }
+
+    ir_prepare_inlining(p, prepare_zir_inline_caller, error_at);
 
     code("; ABI: near7e-far24pad32\n");
 
@@ -513,43 +629,20 @@ static void emit_program(FILE *out, Parser *p)
     if (runtime_size)
         code(".export __runtime_runtime_bss_size := %u\n", runtime_size);
 
-    static_ipa_prepare(p);
     bank_prepare();
 
-    for (f = p->functions; f; f = f->next) {
-        size_t at;
+    ir_prepare_private_arguments(p);
+    ir_plan_private_abi(p);
+    ir_seed_static_ranges(p);
 
+    for (f = p->functions; f; f = f->next) {
         if (f->symbol->inline_omit ||
             (f->symbol->inline_hint && !f->symbol->internal && !f->symbol->inline_external))
             continue;
 
         code("; allocation function %u begin\n", f->id);
 
-        if (frame_address_visible(f->body))
-            code("%s", frame_address_marker);
-
-        at = cg.length;
-        emit_function(f);
-
-        /* These passes currently treat arithmetic scratch as dead at a C
-         * return; an eight-byte result deliberately lives there across it. */
-        if (!f->uses_wide) {
-            if (!volatile_statements(f->body))
-                drop_reloads(at);
-
-            drop_push_pairs(at);
-            merge_byte_stores(at);
-
-            if (stack_frames(f, at) && lp_prune_before_frames(f, at))
-                stack_frames(f, at);
-
-            line_passes(f, at);
-        } else
-            lp_wide_runtime_exit(f, at);
-
-        /* Summarized last: line passes may give the function workspace words */
-        dp_summarize(f, at);
-        emit_block_copy_payloads(at);
+        ir_compile_function(p, f, frame_address_visible(f->body), &ir_cb, NULL);
 
         if (f->symbol->interrupt)
             interrupt_statement_lvalues(f->body);
@@ -557,8 +650,8 @@ static void emit_program(FILE *out, Parser *p)
         code("; allocation function %u end\n", f->id);
     }
 
-    bank_emit();
-    emit_near_library();
+    ir_release_private_arguments(p);
+    bank_emit(&ir_cb);
 
     for (i = 0; i < p->symbol_count; ++i) {
         if (p->symbols[i].adapter_used)
@@ -746,8 +839,6 @@ static void emit_program(FILE *out, Parser *p)
             }
         }
     }
-
-    near_relocations();
 
     if (!relax_assembly(out, cg.assembly, p->unit, !p->no_branch_relaxation))
         exit(EXIT_FAILURE);

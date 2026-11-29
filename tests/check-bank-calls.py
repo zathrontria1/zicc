@@ -56,9 +56,23 @@ for mode in ('on','off'):
         for body in asm.split('; bank specialization:')[1:]:assert '    rts\n' in body
     else:assert '; bank specialization:' not in asm
     report[mode]=c.emulate(rom,labels,0)
-    report[mode]+=run([sys.executable,ROOT/'tests/check-libc.py','--pal-rom',rom],timeout=30).stdout
+    report[mode]+=run([sys.executable,ROOT/'tests/check-libc.py','--pal-rom',rom],timeout=90).stdout
     print('PASS bank calls '+mode+' NTSC/PAL')
 c.run=run
+
+# The private entry goes through MIR verification and uses the selected return ABI
+long_asm = c.OUT / 'long-bank-calls.s'
+trace = run([ROOT/'build/zicc.exe', c.OUT/'on.c', '-o', long_asm,
+             '--long-return', '--ir-verify', '--ir-dump=mir'])
+assembly = long_asm.read_text()
+entries = re.findall(r'^; bank specialization: (\w+)', assembly, re.M)
+assert len(entries) == 6, entries
+for entry in entries:
+    assert f'mir_func @{entry} ' in trace.stderr, entry
+    assert f'    jsl _{entry}\n' in assembly, entry
+    body = assembly.split(f'\n_{entry}:\n', 1)[1].split(f'\n__size_{entry}', 1)[0]
+    assert body.rstrip().endswith('    rtl'), body
+
 # Only a declaration in a separate translation unit marks guarded. Its twin
 # must still specialize in the very same source-LTO build
 declarations=c.OUT/'noclone-declarations.c'

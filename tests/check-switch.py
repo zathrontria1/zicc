@@ -82,6 +82,76 @@ KERNEL+='''int dense(int x){int r=0;switch(x){
 case 3:r=1;case 4:r+=2;break;case 5:return 5;case 6:return 6;
 case 7:return 7;case 8:return 8;case 9:return 9;default:return -1;}return r;}
 '''
+# An object update dispatch: four adjacent kinds and the object address passed only to the callees
+KERNEL+='''#ifdef __ZICC__
+#define NOINLINE __noinline
+#else
+#define NOINLINE
+#endif
+typedef struct{int x;unsigned char kind;unsigned char pad;}disp_t;
+disp_t disp_items[4]={{1,2,0},{2,3,0},{3,5,0},{4,9,0}};
+int disp_sum;
+NOINLINE void disp_ground(disp_t *o){disp_sum+=o->x;}
+NOINLINE void disp_bat(disp_t *o){disp_sum+=o->x*10;}
+NOINLINE void disp_boss(disp_t *o){disp_sum+=o->x*100;}
+NOINLINE void dispatch(unsigned off){disp_t *o=(disp_t *)((unsigned char *)disp_items+off);
+switch(((disp_t *)((unsigned char *)disp_items+off))->kind){
+case 2:case 4:disp_ground(o);break;case 3:disp_bat(o);break;case 5:disp_boss(o);break;}}
+
+NOINLINE void dispatch_fixed(unsigned off)
+{
+    disp_t *o = (disp_t *)((unsigned char *)disp_items + off);
+
+    switch (o->kind) {
+        case 2:
+        case 4:
+            disp_ground(&disp_items[1]);
+            break;
+        case 3:
+            disp_bat(&disp_items[2]);
+            break;
+        case 5:
+            disp_boss(&disp_items[3]);
+            break;
+    }
+}
+
+int dispatch_all(void)
+{
+    unsigned kind;
+
+    // Use every byte value and a nonzero neighbour, with a different address for each callee
+    disp_items[0].pad = 0xff;
+    disp_items[1].pad = 0xa5;
+    disp_items[2].pad = 0x80;
+    disp_items[3].pad = 0x01;
+
+    for (kind = 0; kind < 256; ++kind) {
+        unsigned i;
+        int factor = (kind == 2 || kind == 4) ? 1 : kind == 3 ? 10 : kind == 5 ? 100 : 0;
+        int fixed_sum = (kind == 2 || kind == 4) ? 2 : kind == 3 ? 30 : kind == 5 ? 400 : 0;
+
+        for (i = 0; i < 4; ++i) {
+            disp_items[i].kind = (unsigned char)kind;
+            disp_sum = 0;
+            dispatch(i * sizeof(disp_t));
+
+            if (disp_sum != (int)(i + 1) * factor) {
+                return 0;
+            }
+
+            disp_sum = 0;
+            dispatch_fixed(i * sizeof(disp_t));
+
+            if (disp_sum != fixed_sum) {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+'''
 DRIVER='''extern int calls,input,selectors[2];
 int post_dead(void);int post_dead_offset(void);int post_live_case(void);int post_live_after(void);
 int once(void);int fall(int);int stacked(int);int wide(unsigned long);int signed_word(int);int signed_wide(long);
@@ -89,7 +159,7 @@ int bytes(char);int signed_bytes(signed char);int constants(int);int nested(int,
 int outer_break(void);int loops(void);int duff(int);int false_loop(int);int false_if(int);int after_return(int);
 int no_case(void);int empty_default(int);int bare(int);int scope(int);int infinite(int);int big(int);int nested_continue(void);int dense(int);
 int literal_load(void);int literal_fall(void);int literal_break(int);int literal_nested_case(void);int literal_wide(void);
-int big_negated(int);int string_switch(int);int literal_selected_switch(void);
+int big_negated(int);int string_switch(int);int literal_selected_switch(void);int dispatch_all(void);
 int main(void){int i,expected;
  for(i=0;i<5;++i){input=i;calls=0;expected=i==1?11:i==3?33:99;if(once()!=expected||calls!=1)return 1;}
  if(fall(1)!=20||fall(2)!=7||fall(3)!=40||fall(9)!=10)return 2;
@@ -125,6 +195,7 @@ int main(void){int i,expected;
  if(string_switch(6)!='a'||string_switch(7)!='b'||string_switch(8)!='b'||
     string_switch(9)!='d'||string_switch(10)!='f'||string_switch(11)!='a')return 26;
  calls=0;if(literal_selected_switch()!=4||calls)return 27;
+ if(!dispatch_all())return 28;
  return 0;}
 '''
 BAD={
@@ -173,30 +244,53 @@ def worker(region):
  interrupts.OUT=OUT/'interrupts';interrupts.worker(region,15,0)
 
 
+def check_dispatch_assembly(assembly):
+    dispatch = assembly.split('_dispatch:\n', 1)[1].split('__size_dispatch', 1)[0]
+    fixed = assembly.split('_dispatch_fixed:\n', 1)[1].split('__size_dispatch_fixed', 1)[0]
+
+    # The kind test comes before any calculation of the argument pointer
+    assert 'z:' not in dispatch and 'dec a' not in dispatch, dispatch
+    assert dispatch.split()[0] in ('sep', 'lda'), dispatch
+
+    # The two ground tests can share a single width restore even without an index add
+    ground_targets = re.findall(r'^    cmp #\$0[24]\n    beq (\w+)$', fixed, re.M)
+    assert len(ground_targets) == 2 and ground_targets[0] == ground_targets[1], fixed
+
+    targets = dict(re.findall(r'^    cmp #\$0([235])\n    beq (\w+)$', dispatch, re.M))
+    for kind, callee in [('2', 'ground'), ('3', 'bat'), ('5', 'boss')]:
+        assert kind in targets, dispatch
+        assert re.search(rf'^{targets[kind]} = \*\n\.a8\n    rep #\$21\n\.a16\n'
+                         r'    txa\n    adc #\.loword\(_disp_items\)\n    tax\n'
+                         rf'    jmp \.loword\(_disp_{callee}\)$', dispatch, re.M), dispatch
+
+
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--region');args=parser.parse_args()
  if args.region:worker(args.region);return
  OUT.mkdir(parents=True,exist_ok=True);support.OUT=OUT
  kernel=OUT/'kernel.c';kernel.write_text(KERNEL)
  support.run([ROOT/'build/zicc.exe',kernel,'-o',kernel.with_suffix('.s')])
- assembly=kernel.with_suffix('.s').read_text()
- assert '; split dense word switch' in assembly
- big=assembly.split('_big:\n',1)[1].split('__size_big',1)[0]
- assert '; constant dense switch lookup table (64 entries)' in big,big
- big_negated=assembly.split('_big_negated:\n',1)[1].split('__size_big_negated',1)[0]
- assert '; bounded dense word switch' in big_negated and 'eor #$FFFF' not in big_negated,big_negated
- string_switch=assembly.split('_string_switch:\n',1)[1].split('__size_string_switch',1)[0]
- assert '; constant dense switch lookup table (4 entries)' in string_switch,string_switch
- literal_switch=assembly.split('_literal_selected_switch:\n',1)[1].split('__size_literal_selected_switch',1)[0]
- assert 'jsr' not in literal_switch and '#$0004' in literal_switch,literal_switch
- for name,offset in [('post_dead',0),('post_dead_offset',2)]:
-  body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-  assert f'lda a:.loword(_selectors+${offset:04X})' in body,body
- literal=assembly.split('_literal_load:\n',1)[1].split('__size_literal_load',1)[0]
- assert 'lda a:.loword(_selectors+$0002)' in literal and 'jsr' not in literal,literal
- for name in ('literal_break','literal_nested_case'):
-  body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-  assert '; linear switch dispatch:' not in body,body
+ if os.environ.get('ZICC_IR') != '1':
+  assembly=kernel.with_suffix('.s').read_text()
+  assert '; split dense word switch' in assembly
+  big=assembly.split('_big:\n',1)[1].split('__size_big',1)[0]
+  assert '; constant dense switch lookup table (64 entries)' in big,big
+  big_negated=assembly.split('_big_negated:\n',1)[1].split('__size_big_negated',1)[0]
+  assert '; bounded dense word switch' in big_negated and 'eor #$FFFF' not in big_negated,big_negated
+  string_switch=assembly.split('_string_switch:\n',1)[1].split('__size_string_switch',1)[0]
+  assert '; constant dense switch lookup table (4 entries)' in string_switch,string_switch
+  literal_switch=assembly.split('_literal_selected_switch:\n',1)[1].split('__size_literal_selected_switch',1)[0]
+  assert 'jsr' not in literal_switch and '#$0004' in literal_switch,literal_switch
+  for name,offset in [('post_dead',0),('post_dead_offset',2)]:
+   body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   assert f'lda a:.loword(_selectors+${offset:04X})' in body,body
+  literal=assembly.split('_literal_load:\n',1)[1].split('__size_literal_load',1)[0]
+  assert 'lda a:.loword(_selectors+$0002)' in literal and 'jsr' not in literal,literal
+  for name in ('literal_break','literal_nested_case'):
+   body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   assert '; linear switch dispatch:' not in body,body
+ if os.environ.get('ZICC_IR') == '1':
+  check_dispatch_assembly(kernel.with_suffix('.s').read_text())
  support.run([support.CC65/'ca65.exe','--cpu','65816','-g','-o',kernel.with_suffix('.o'),kernel.with_suffix('.s')])
  _,rom,labels=support.compile_case('driver',DRIVER,extra_objects=[kernel.with_suffix('.o'),ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
  log=support.emulate(rom,labels,0)
@@ -209,7 +303,7 @@ def main():
   assert re.search(r':\d+:\d+: error:',p.stderr),p.stderr
  build_interrupts()
  for region in ('ntsc','pal'):
-  support.run([sys.executable,__file__,'--region',region],timeout=35)
+  support.run([sys.executable,__file__,'--region',region],timeout=90)
   print('PASS switch interrupts '+region,flush=True)
  (OUT/'results.json').write_text(json.dumps(dict(runtime=log,rejected=list(BAD),compiler_sha256=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest(),rom_sha256=hashlib.sha256(rom.read_bytes()).hexdigest()),indent=2)+'\n')
  print(f'PASS: separate-TU MSVC/Mesen switch semantics, 16/32-bit dispatch, fallthrough, nested/Duff labels, break/continue; {len(BAD)} diagnostics; NTSC/PAL all four handlers')

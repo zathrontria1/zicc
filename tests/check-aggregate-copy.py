@@ -260,6 +260,16 @@ BAD={
 }
 
 
+for label, statement in {
+    'while': 'while(a) return 1;',
+    'do': 'do {} while(a);',
+    'for': 'for(;a;) return 1;',
+    'choice': 'return a ? 1 : 0;',
+}.items():
+    BAD['condition_' + label] = ('struct S {int x;}; struct S a; int main(void){' + statement + 'return 0;}',
+                                 'aggregate condition')
+
+
 def compile_case(name,source,disabled=False,extra_objects=()):
  original=support.run
  def compile_override(command,*args,**kw):
@@ -303,6 +313,8 @@ for(i=0;i<100;++i)front=back;
 for(i=0;i<1024;++i)if(front.bytes[i]!=back.bytes[i])return 1;
 if(!counts[0])return 2;return 0;}'''
   for disabled in (False,True):compile_case('foreground-'+str(int(disabled)),foreground,disabled,extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
+  args = handlers_source(False) + (ROOT / 'tests/outgoing_aggregate_nmi.c').read_text()
+  compile_case('foreground-args', args, extra_objects=[ROOT/'build/arithmetic.o', ROOT/'build/integers.o', ROOT/'build/ieee_engine.o'])
  finally:support.OUT=original
 
 
@@ -322,7 +334,8 @@ def worker(region,mode):
  # Record interrupted return PC and require actual interruption within the
  # foreground copy. MVN resumes at its opcode with partially advanced X/Y/A
  data=stem.with_suffix('.sfc').read_bytes()
- mvns=[0x808000+i for i in range(len(data)-2) if data[i:i+3]==bytes.fromhex('547e7e')]
+ opcode = bytes.fromhex('54007e' if mode == 'foreground-args' else '547e7e')
+ mvns=[0x808000+i for i in range(len(data)-2) if data[i:i+3]==opcode]
  script=f'''
 local active=nil;local resumed=0;local block=0
 local function word(a) return emu.read16(((a)&0x1ffff),emu.memType.snesWorkRam,false) end
@@ -345,7 +358,8 @@ local function resume()
  for pc in mvns:script+=f' if active.target=={pc} then block=block+1 end\n'
  script+=' active=nil\nend\n'
  # A callback at every foreground instruction handles inline-copy resumes too
- script+=f'emu.addMemoryCallback(resume,emu.callbackType.exec,{sy["main"]},{sy["main_exit"]-1 if sy["main_exit"]>sy["main"] else 0x80ffbf})\n'
+ start = min(sy['main'], sy['inspect']) if mode == 'foreground-args' else sy['main']
+ script+=f'emu.addMemoryCallback(resume,emu.callbackType.exec,{start},{sy["main_exit"]-1 if sy["main_exit"]>sy["main"] else 0x80ffbf})\n'
  script+=f'''emu.addMemoryCallback(function()
  assert(emu.getState()['cpu.a']==0 and emu.getState()['cpu.sp']==1279,'main result/stack')
  assert(resumed>0,'no foreground copy interruptions')
@@ -360,73 +374,171 @@ end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
   config.GsuClockSpeed=100;config.BsxCustomDate=-1
   for i in range(8):config.ChannelVolumes[i]=100
   core.bind('SetSnesConfig',None,interrupts.SnesConfig)(config)
-  lua=run_home/'check.lua';lua.write_text(script);core.load(stem.with_suffix('.sfc'),lua,script);core.start();core.wait_for('PASS',25)
+  lua=run_home/'check.lua';lua.write_text(script);core.load(stem.with_suffix('.sfc'),lua,script);core.start();core.wait_for('PASS',60)
  finally:core.close_with_log(run_home/'check.log')
 
 
+def check_selected_copies(assembly, ir):
+    def body(name):
+        return assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+
+    sender = body('send_large')
+    used = body('used')
+    indexed = body('copy_indexed_step')
+    receiver = body('copy_arguments')
+
+    if ir:
+        assert 'sta a:.loword(_b2)\n    sta a:.loword(_a2)' in body('main')
+
+        # Small fixed copies may scalarize into faster word loads and stores
+        for source, dest, words in (('_b6', '_a6', 3), ('_b8', '_a8', 4)):
+            direct = all(
+                f'lda a:.loword({source}{f"+$000{2 * word}" if word else ""})\n'
+                f'    sta a:.loword({dest}{f"+$000{2 * word}" if word else ""})' in body('main')
+                for word in range(words)
+            )
+            assert direct or f'lda #${2 * words - 1:04X}\n    mvn #$7E, #$7E' in body('main'), source
+
+        assert 'lda #$0027\n    mvn #$7E, #$7E' in body('main')
+
+        assert sender.count('lda #$0027\n    mvn #$7E, #$00') == 2, sender
+        assert used.count('mvn ') == 1 and 'lda a:$0027,x' in used and '    tcs\n' not in used, used
+        assert indexed.strip() == 'lda #$0001\n    rts', indexed
+        assert '    tay\n' not in receiver and re.search(r'lda \d+,s', receiver), receiver
+    else:
+        for mode, size in (('inline', 2), ('loop', 6), ('loop', 8), ('mvn', 40)):
+            assert f'aggregate copy: {mode} {size} bytes' in assembly, (mode, size)
+
+        assert sender.count('; outgoing aggregate: mvn 40 bytes') == 2, sender
+        assert '    phy\n    pha\n    tay\n' in used, used
+        assert 'loop lowering:' not in indexed and '; aggregate copy: inline 4 bytes' in indexed, indexed
+        assert '    tay\n' not in receiver.split('; aggregate copy:', 1)[1], receiver
+
+    covered = body('overwritten_member')
+    assert '$3039' not in covered and '#.loword(_pair' not in covered, covered
+    assert '_address_checks' not in body('make_small'), body('make_small')
+
+    for name in ('copy_to_pointer', 'copy_from_pointer', 'copy_to_pointer_result', 'copy_from_pointer_result'):
+        part = body(name)
+
+        if ir:
+            op = 'sta' if name.startswith('copy_to') else 'lda'
+            assert re.search(r'    ' + op + r' a:\$0000,[xy]', part), part
+            assert re.search(r'    ' + op + r' a:\$0002,[xy]', part), part
+            assert '[__arith_' not in part and '    mvn ' not in part, part
+        else:
+            assert '; aggregate copy: inline 4 bytes with one fixed address' in part, part
+
+    call = body('copy_pair_call')
+
+    if ir:
+        before, result = call.split('jsr .loword(_make_pair)', 1)
+        assert 'jsr .loword(_pair_address)' in before, call
+        assert len(re.findall(r'    sta (?:\(__arith_\w+(?:\+\d+)?\)|a:\$000[02],[xy])', result)) == 2, result
+    else:
+        assert '; aggregate copy: inline 4 bytes from a call result' in call, call
+
+    sender = body('send_arguments')
+    assert re.search(r'lda a:\.loword\(_inputs\+\$0006\)\n    pha\n    lda a:\.loword\(_inputs\+\$0004\)\n    pha', sender), sender
+    assert '[__arith_lhs]' not in sender, sender
+    forwarded = body('forward_words')
+    assert '[__arith_lhs]' not in forwarded and 'lda f:_argument_image+$0006' in forwarded, forwarded
+
+    for name in ('send_ten', 'send_ten_indirect'):
+        part = body(name).split('jsr .loword(_take_ten)', 1)[0]
+        pushes = re.findall(r'^    (?:pha$|pea )', part, re.M)
+        assert len(pushes) >= 5 and '[__arith_lhs]' not in part, part
+
+    for name in ('copy_next', 'copy_current'):
+        part = body(name)
+        assert '    sta 1,s' not in part, part
+
+    assert '.loword(_copy_next_argument)' not in body('copy_fixed_next'), body('copy_fixed_next')
+    assert '.loword(_copy_pointer_argument)' not in body('copy_fixed_exact'), body('copy_fixed_exact')
+    assert '.loword(_copy_pointer_argument)' in body('copy_fixed_overlap'), body('copy_fixed_overlap')
+    assert '.loword(_copy_next_argument)' in body('copy_effectful_pointer'), body('copy_effectful_pointer')
+    assert '.loword(_receive_permuted)' in body('send_permuted'), body('send_permuted')
+    assert '.loword(_forward_permuted)' not in body('send_permuted'), body('send_permuted')
+    projected = body('use_projection')
+    assert '.loword(_take_projected)' in projected and '.loword(_project_call)' not in projected, projected
+
+    effectful = body('send_effectful')
+    projected_effect = body('use_effectful_projection')
+    if ir:
+        assert effectful.count('jsr .loword(_effect_arg)') == 1, effectful
+        assert '.loword(_receive_permuted)' in effectful and '.loword(_forward_permuted)' not in effectful, effectful
+        assert projected_effect.count('jsr .loword(_effect_arg)') == 1, projected_effect
+        assert '.loword(_take_projected)' in projected_effect and '.loword(_project_call)' not in projected_effect, projected_effect
+    else:
+        assert '.loword(_forward_permuted)' in effectful, effectful
+        assert '.loword(_project_call)' in projected_effect, projected_effect
+
+    for name in ('discarded', 'discarded_step'):
+        part = body(name)
+
+        if ir:
+            assert part.count('mvn #$7E, #$7E') == 1, part
+        else:
+            part = part.split('; aggregate copy:', 1)[1]
+
+        assert '    pha\n' not in part and '    pla\n' not in part, part
+
+
 def main():
- parser=argparse.ArgumentParser();parser.add_argument('--region');parser.add_argument('--mode');args=parser.parse_args()
- if args.region:worker(args.region,args.mode);return
- OUT.mkdir(parents=True,exist_ok=True);support.OUT=OUT;report={}
- for disabled in (False,True):
-  name='reference' if disabled else 'selected'
-  path,rom,sy=compile_case(name,SOURCE,disabled,extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
-  report[name]=support.emulate(rom,sy,0)
-  asm=path.with_suffix('.s').read_text()
-  if not disabled:
-   for mode,size in [('inline',2),('loop',6),('loop',8),('mvn',40)]:assert f'aggregate copy: {mode} {size} bytes' in asm,(mode,size)
-   def body(name):return asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-   sender=body('send_large')
-   assert sender.count('; outgoing aggregate: mvn 40 bytes')==2,sender
-   covered=body('overwritten_member')
-   assert '$3039' not in covered and '#.loword(_pair' not in covered,covered
-   assert '_address_checks' not in body('make_small'),body('make_small')
-   for name in ('copy_to_pointer','copy_from_pointer','copy_to_pointer_result','copy_from_pointer_result'):
-    part=body(name)
-    assert '; aggregate copy: inline 4 bytes with one fixed address' in part,part
-   assert '; aggregate copy: inline 4 bytes from a call result' in body('copy_pair_call'),body('copy_pair_call')
-   sender=body('send_arguments');receiver=body('copy_arguments')
-   assert re.search(r'lda a:\.loword\(_inputs\+\$0006\)\n    pha\n    lda a:\.loword\(_inputs\+\$0004\)\n    pha',sender),sender
-   assert '[__arith_lhs]' not in sender and '    tay\n' not in receiver.split('; aggregate copy:',1)[1],(sender,receiver)
-   forwarded=body('forward_words')
-   assert '[__arith_lhs]' not in forwarded and 'lda f:_argument_image+$0006' in forwarded,forwarded
-   for name in ('send_ten','send_ten_indirect'):
-    part=body(name).split('jsr .loword(_take_ten)',1)[0]
-    pushes = re.findall(r'^    (?:pha$|pea )',part,re.M)
-    assert len(pushes)>=5 and '[__arith_lhs]' not in part,part
-   for name in ('copy_next','copy_current'):
-    part=body(name)
-    assert '    sta 1,s' not in part,part
-   indexed=body('copy_indexed_step')
-   assert 'loop lowering:' not in indexed and '; aggregate copy: inline 4 bytes' in indexed,indexed
-   assert '.loword(_copy_next_argument)' not in body('copy_fixed_next'),body('copy_fixed_next')
-   assert '.loword(_copy_pointer_argument)' not in body('copy_fixed_exact'),body('copy_fixed_exact')
-   assert '.loword(_copy_pointer_argument)' in body('copy_fixed_overlap'),body('copy_fixed_overlap')
-   assert '.loword(_copy_next_argument)' in body('copy_effectful_pointer'),body('copy_effectful_pointer')
-   assert '.loword(_receive_permuted)' in body('send_permuted'),body('send_permuted')
-   assert '.loword(_forward_permuted)' not in body('send_permuted'),body('send_permuted')
-   assert '.loword(_forward_permuted)' in body('send_effectful'),body('send_effectful')
-   projected=body('use_projection')
-   assert '.loword(_take_projected)' in projected and '.loword(_project_call)' not in projected,projected
-   assert '.loword(_project_call)' in body('use_effectful_projection'),body('use_effectful_projection')
-   for name in ('discarded','discarded_step'):
-    part=body(name).split('; aggregate copy:',1)[1]
-    assert '    pha\n' not in part and '    pla\n' not in part,part
-   assert '    phy\n    pha\n    tay\n' in body('used'),body('used')
-  else:assert 'aggregate copy: mvn' not in asm and 'aggregate copy: loop' not in asm and 'outgoing aggregate: mvn' not in asm
- host=OUT/'host.exe';support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/J','/D__dpage=','/D__noinline=__declspec(noinline)','/O2','/Fo'+str(OUT)+'/', '/Fe'+str(host),OUT/'selected.c'])
- support.run([host])
- for name,(source,message) in BAD.items():
-  path=OUT/(name+'.c');path.write_text(source)
-  p=subprocess.run([str(ROOT/'build/zicc.exe'),str(path),'-o',str(path.with_suffix('.s'))],capture_output=True,text=True)
-  assert p.returncode and message in p.stderr,(name,p.stderr)
- build_interrupts()
- for region in ('ntsc','pal'):
-  for mode in ('handlers','foreground-0','foreground-1'):
-   support.run([sys.executable,__file__,'--region',region,'--mode',mode],timeout=45)
-   print('PASS aggregate interrupts '+region+' '+mode,flush=True)
- (OUT/'results.json').write_text(json.dumps(dict(runtime=report,rejected=list(BAD),compiler_sha256=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest()),indent=2)+'\n')
- print(f'PASS: selected/reference/MSVC aggregate semantics, three copy forms, {len(BAD)} diagnostics; NTSC/PAL all four handlers and interrupted foreground copies')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--region')
+    parser.add_argument('--mode')
+    args = parser.parse_args()
+
+    if args.region:
+        worker(args.region, args.mode)
+        return
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    support.OUT = OUT
+    report = {}
+    ir = os.environ.get('ZICC_IR') == '1'
+    runtime = [ROOT / 'build' / obj for obj in ('arithmetic.o', 'integers.o', 'ieee_engine.o')]
+
+    for disabled in (False, True):
+        name = 'reference' if disabled else 'selected'
+        path, rom, sy = compile_case(name, SOURCE, disabled, extra_objects=runtime)
+        report[name] = support.emulate(rom, sy, 0)
+        assembly = path.with_suffix('.s').read_text()
+
+        if not disabled:
+            check_selected_copies(assembly, ir)
+        elif ir:
+            for function in ('discarded', 'send_large'):
+                part = assembly.split('\n_' + function + ':\n', 1)[1].split('__size_' + function, 1)[0]
+                assert '    mvn ' not in part, part
+        else:
+            assert all(marker not in assembly for marker in ('aggregate copy: mvn', 'aggregate copy: loop',
+                                                              'outgoing aggregate: mvn'))
+
+    host = OUT / 'host.exe'
+    support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/J', '/D__dpage=',
+                 '/D__noinline=__declspec(noinline)', '/O2', '/Fo' + str(OUT) + '/', '/Fe' + str(host), OUT / 'selected.c'])
+    support.run([host])
+
+    for name, (source, message) in BAD.items():
+        path = OUT / (name + '.c')
+        path.write_text(source)
+        result = subprocess.run([ROOT / 'build/zicc.exe', path, '-o', path.with_suffix('.s')], capture_output=True, text=True)
+        assert result.returncode and message in result.stderr, (name, result.stderr)
+
+    build_interrupts()
+
+    for region in ('ntsc', 'pal'):
+        for mode in ('handlers', 'foreground-0', 'foreground-1', 'foreground-args'):
+            support.run([sys.executable, __file__, '--region', region, '--mode', mode], timeout=90)
+            print('PASS aggregate interrupts ' + region + ' ' + mode, flush=True)
+
+    result = dict(runtime=report, rejected=list(BAD), compiler_sha256=hashlib.sha256((ROOT / 'build/zicc.exe').read_bytes()).hexdigest())
+    (OUT / 'results.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(f'PASS selected/reference/MSVC aggregate semantics, three copy forms, {len(BAD)} diagnostics, '
+          'NTSC/PAL all four handlers and interrupted foreground copies')
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    main()

@@ -18,7 +18,7 @@ def run_zicc(name, source, extra=()):
     c_path.write_text(source)
     result = subprocess.run(
         [str(ROOT / 'build/zicc.exe'), str(c_path), '-o', str(s_path), *map(str, extra)],
-        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        cwd=ROOT, capture_output=True, text=True, timeout=60,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )
     assert result.returncode != 0, (name, result.stdout, result.stderr)

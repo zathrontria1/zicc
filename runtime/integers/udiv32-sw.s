@@ -14,8 +14,11 @@ udiv32_software:
 :
     lda z:R
     beq @zero_divisor
+    bmi udiv32_word
     cmp #$0100
-    bne udiv32_word
+    beq @byte_divisor
+    jmp .loword(udiv32_short_word)
+@byte_divisor:
     ; Divide by 256 by separating the low byte from the other three
     lda z:L
     and #$00FF
@@ -147,6 +150,50 @@ udiv32_wide_divisor:
     ldx #0
     rts
 udiv32_result:
+    lda z:L
+    ldx z:L+2
+    rts
+
+; Compare supplies the next quotient bit. The remainder is below $8000
+; before each step, so ROL A cannot lose a seventeenth bit
+.macro divide_short_bit dividend
+    rol z:dividend
+    rol a
+    cmp z:R
+    bcc :+
+    sbc z:R
+:
+.endmacro
+
+; Divisors $0101 through $7FFF. The high word's quotient fits a byte
+udiv32_short_word:
+    lda z:L+2
+    cmp z:R
+    bcc @skip_high
+    xba
+    and #$FF00
+    sta z:T
+    lda z:L+2
+    xba
+    and #$00FF
+    clc
+    .repeat 8, I
+        divide_short_bit T
+    .endrepeat
+    ; The bit shifted out here was zero padding, so carry is clear for the low word
+    rol z:T
+    ldx z:T
+    stx z:L+2
+    bra @low
+@skip_high:
+    stz z:L+2
+@low:
+    .repeat 16, I
+        divide_short_bit L
+    .endrepeat
+    rol z:L
+    sta z:T
+    stz z:T+2
     lda z:L
     ldx z:L+2
     rts

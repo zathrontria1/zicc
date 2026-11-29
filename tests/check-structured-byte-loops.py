@@ -3,6 +3,7 @@ import os
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,16 @@ unsigned fixed_block(void) {
     for(i=3;i<78;++i) other[i+9]=image[37+i];
     return i;
 }
+void fixed_word_copy(void) {
+    for (unsigned i = 0; i < 12; ++i) {
+        small[20 + i] = image[513 + i];
+    }
+}
+void fixed_near_copy(void) {
+    for (unsigned i = 0; i < 75; ++i) {
+        other[12 + i] = image[40 + i];
+    }
+}
 void overlap_block(void) {
     for(unsigned i=0;i<74;++i) other[i+1]=other[i];
 }
@@ -82,6 +93,96 @@ uint16_t fixed_sum_odd(uint16_t seed) {
     for(unsigned i=4;i<47;++i) seed+=other[i+3];
     return seed;
 }
+uint16_t fixed_indexed_sum(void) {
+    uint16_t seed = 65512U;
+
+    for (uint16_t i = 0; i < 64; ++i) {
+        seed += other[i];
+    }
+
+    return seed;
+}
+uint16_t dynamic_sum(uint16_t count, uint16_t seed) {
+    for (uint16_t i = 0; i < count; ++i) {
+        seed += other[i];
+    }
+    return seed;
+}
+uint16_t sum_low_bits8(uint8_t x, uint16_t sum) {
+    while (x) {
+        sum += x & 1u;
+        x >>= 1;
+    }
+    return sum;
+}
+uint16_t step_crc16(uint16_t state) {
+    for (uint8_t i = 0; i < 8; ++i) {
+        if (state & 0x8000U) {
+            state = (state << 1) ^ 0x8005U;
+        } else {
+            state <<= 1;
+        }
+    }
+
+    return state;
+}
+uint32_t step_crc32(uint32_t state) {
+    for (uint8_t i = 0; i < 8; ++i) {
+        if (state & 0x80000000UL) {
+            state = (state << 1) ^ 0x1EDC6F41UL;
+        } else {
+            state <<= 1;
+        }
+    }
+
+    return state;
+}
+static const uint8_t clear_masks[4] = {0x32, 0x70, 0xFF, 0x09};
+void clear_with_table(uint16_t index) {
+    small[index & 7U] &= (uint8_t)~clear_masks[index & 3U];
+}
+
+uint16_t periodic_result[72];
+
+static uint16_t fold_triangle(uint16_t position) {
+    position &= 63U;
+    return position < 32U ? position : 63U - position;
+}
+
+#ifdef __ZICC__
+__forceinline
+#endif
+static uint16_t fold_color(uint16_t position) {
+    return (fold_triangle((uint16_t)(position + 39U)) << 10)
+        | (fold_triangle((uint16_t)(position + 17U)) << 5)
+        | fold_triangle(position);
+}
+
+void periodic_store(uint16_t seed) {
+    for (unsigned i = 0; i < 24U; ++i) {
+        periodic_result[i * 3U + 1U] = fold_color((uint16_t)(i + seed));
+    }
+}
+
+void nonperiodic_store(uint16_t seed) {
+    for (unsigned i = 0; i < 24U; ++i) {
+        uint16_t position = (uint16_t)(i + seed);
+        uint16_t color = fold_color(position);
+
+        periodic_result[i * 3U + 1U] = position & 0x8000U ? color | 0x8000U : color;
+    }
+}
+
+static const uint8_t select_flags[10] = {0, 17, 0, 0x80, 2, 0, 0xff, 0, 0, 1};
+
+void select_table_word(unsigned first) {
+    for (unsigned i = first; i < 10U; ++i) {
+        uint16_t word = select_flags[other[i] % 10U] ? 0xFEDCU : 0x1234U;
+
+        periodic_result[i] = word ^ other[i];
+    }
+}
+
 uint16_t fixed_products(uint16_t seed) {
     for(unsigned i=2;i<19;++i) seed+=(uint16_t)tags[i+3]*other[i+4];
     return seed;
@@ -122,6 +223,60 @@ uint16_t packed_clear(uint16_t i,uint16_t stride) {
 uint16_t packed_set(uint16_t i,uint16_t stride) {
     for(;i<64U;i+=stride) other[i/8U]=packed_masks[i&7U]|other[i/8U];
     return i;
+}
+uint8_t span_grid[16], span_distance[16];
+uint16_t span_items[1], span_end;
+
+static void span_visit(uint16_t cell) {
+    if (span_grid[cell] == 0 && span_distance[cell] == 255) {
+        span_distance[cell] = 7;
+    }
+}
+void guarded_neighbor_span(uint16_t edges) {
+    uint16_t i = 0;
+
+    while (i != span_end) {
+        uint16_t cell = span_items[i];
+        ++i;
+
+        if (edges & 1u) {
+            span_visit(cell - 1);
+        }
+
+        span_visit(cell);
+        span_visit(cell + 1);
+
+        if (edges & 2u) {
+            span_visit(cell + 2);
+        }
+    }
+}
+void adjacent_pass(uint16_t limit) {
+    uint16_t count = limit & 7u;
+
+    for (uint8_t j = 0; j < count; ++j) {
+        if (small[j] > small[j + 1]) {
+            uint8_t byte = small[j];
+
+            small[j] = small[j + 1];
+            small[j + 1] = byte;
+        }
+    }
+}
+void adjacent_post_tested(uint16_t limit) {
+    uint16_t count = limit & 7u;
+    uint8_t j = 0;
+
+    do {
+        if (small[j] > small[j + 1]) {
+            uint8_t byte = small[j];
+
+            small[j] = small[j + 1];
+            small[j + 1] = byte;
+        }
+
+        ++j;
+    } while (j < count);
 }
 void adjacent_ascending(void) {
     unsigned char saved;
@@ -305,11 +460,21 @@ extern uint8_t tags[256],image[1056],slots[256],backup[256],small[32],other[256]
 extern volatile uint8_t observed[16];
 extern uint16_t used,bound;
 void filtered(unsigned,unsigned);void scatter(void);unsigned fixed_odd(void);void overlap(void);
-unsigned fixed_block(void);void overlap_block(void);
+unsigned fixed_block(void);void fixed_word_copy(void);void fixed_near_copy(void);void overlap_block(void);
 void fill_block(void);
 unsigned dynamic_forward(unsigned,unsigned,unsigned);unsigned dynamic_distinct(unsigned,unsigned,unsigned);
 void stationary_source(unsigned,unsigned,unsigned);
 uint16_t fixed_sum(uint16_t);uint16_t fixed_sum_odd(uint16_t);
+uint16_t fixed_indexed_sum(void);
+uint16_t dynamic_sum(uint16_t,uint16_t);
+uint16_t sum_low_bits8(uint8_t,uint16_t);
+uint16_t step_crc16(uint16_t);
+uint32_t step_crc32(uint32_t);
+void clear_with_table(uint16_t);
+extern uint16_t periodic_result[72];
+void periodic_store(uint16_t);
+void nonperiodic_store(uint16_t);
+void select_table_word(unsigned);
 uint16_t fixed_products(uint16_t);
 uint16_t strided_store(uint16_t,uint16_t);
 unsigned indexed_and(unsigned);unsigned indexed_or(unsigned);
@@ -318,6 +483,11 @@ unsigned padded_guard(unsigned);unsigned mixed_guard(unsigned);
 void set_guard_values(void);
 uint16_t packed_clear(uint16_t,uint16_t);
 uint16_t packed_set(uint16_t,uint16_t);
+extern uint8_t span_grid[16], span_distance[16];
+extern uint16_t span_items[1], span_end;
+void guarded_neighbor_span(uint16_t);
+void adjacent_pass(uint16_t);
+void adjacent_post_tested(uint16_t);
 void adjacent_ascending(void);void adjacent_descending(void);
 extern uint16_t saved_indices[8];
 unsigned guarded_save(uint16_t);
@@ -336,8 +506,76 @@ void compare_bytes(unsigned);void mixed_predicate(unsigned);
 void cmp_lt(unsigned);void cmp_le(unsigned);void cmp_gt(unsigned);void cmp_ge(unsigned);void cmp_eq(unsigned);void cmp_ne(unsigned);
 void expr_bound_char(unsigned,unsigned);
 uint8_t expected_masks[256];
+
+static uint16_t color_reference(uint16_t position) {
+    const unsigned shifts[3] = {0U, 17U, 39U};
+    uint16_t color = 0;
+
+    for (unsigned channel = 0; channel < 3U; ++channel) {
+        unsigned part = (position + shifts[channel]) % 64U;
+
+        if (part >= 32U) {
+            part = 63U - part;
+        }
+
+        color |= (uint16_t)(part << (channel * 5U));
+    }
+
+    return color;
+}
+
 int main(void) {
     unsigned t,i,j,first,end,expected,next;uint8_t want;
+    const uint16_t phases[3] = {0x003CU, 0x7FFCU, 0xFFFCU};
+
+    for (t = 0; t < 3U; ++t) {
+        for (i = 0; i < 72U; ++i) {
+            periodic_result[i] = 0xBEEFU;
+        }
+
+        periodic_store(phases[t]);
+
+        for (i = 0; i < 24U; ++i) {
+            if (periodic_result[i * 3U] != 0xBEEFU || periodic_result[i * 3U + 2U] != 0xBEEFU ||
+                periodic_result[i * 3U + 1U] != color_reference((uint16_t)(phases[t] + i))) {
+                return 28;
+            }
+        }
+
+        nonperiodic_store(phases[t]);
+
+        for (i = 0; i < 24U; ++i) {
+            uint16_t at = (uint16_t)(phases[t] + i);
+
+            if (periodic_result[i * 3U + 1U] != (color_reference(at) | (at & 0x8000U))) {
+                return 29;
+            }
+        }
+    }
+
+    for (i = 0; i < 11U; ++i) {
+        periodic_result[i] = 0xBEEFU;
+        other[i] = (uint8_t)(i * 23U);
+    }
+
+    select_table_word(3U);
+    select_table_word(10U);
+
+    for (i = 0; i < 11U; ++i) {
+        unsigned expected_word = 0xBEEFU;
+
+        if (i >= 3U && i < 10U) {
+            unsigned idx = (i * 23U) % 10U;
+
+            expected_word = (0x025AU >> idx) & 1U ? 0xFEDCU : 0x1234U;
+            expected_word ^= i * 23U;
+        }
+
+        if (periodic_result[i] != expected_word) {
+            return 30;
+        }
+    }
+
     for(t=0;t<32;t++) {
         phase=t&1;used=0;first=(t*7)%257;end=(t*13)%257;
         if(t<2){first=0;end=256;}
@@ -371,10 +609,25 @@ int main(void) {
     for(i=0;i<32;i++)small[i]=77;
     if(fixed_odd()!=15)return 6;
     for(i=0;i<32;i++)if(small[i]!=(i>=2&&i<15?image[500+i]:77))return 7;
+    fixed_word_copy();
+    for (i = 0; i < 32; ++i) {
+        if (small[i] != (i >= 20 ? image[493 + i] : i >= 2 && i < 15 ? image[500 + i] : 77)) {
+            return 46;
+        }
+    }
     overlap();for(i=0;i<16;i++)if(small[i]!=77)return 8;
     for(i=0;i<256;i++)other[i]=77;
     if(fixed_block()!=78)return 43;
     for(i=0;i<256;i++)if(other[i]!=(i>=12&&i<87?image[28+i]:77))return 44;
+    for (i = 0; i < 256; ++i) {
+        other[i] = 77;
+    }
+    fixed_near_copy();
+    for (i = 0; i < 256; ++i) {
+        if (other[i] != (i >= 12 && i < 87 ? image[28 + i] : 77)) {
+            return 47;
+        }
+    }
     other[0]=51;overlap_block();
     for(i=0;i<75;i++)if(other[i]!=51)return 45;
     for(i=0;i<256;i++)other[i]=77;
@@ -390,6 +643,67 @@ int main(void) {
     for(i=7;i<50;i++)expected+=other[i];
     if(fixed_sum_odd(65512U)!=(uint16_t)expected)return 57;
     if(fixed_sum(65512U)!=(uint16_t)(expected+other[50]))return 58;
+    expected = 65512U;
+
+    for (i = 0; i < 64; ++i) {
+        expected += other[i];
+    }
+
+    if (fixed_indexed_sum() != (uint16_t)expected) {
+        return 90;
+    }
+
+    for (t = 0; t < 4; ++t) {
+        end = t == 0 ? 0 : (t == 1 ? 1 : 253 + t);
+        expected = 65512U;
+
+        for (i = 0; i < end; ++i) {
+            expected += other[i];
+        }
+
+        if (dynamic_sum(end, 65512U) != (uint16_t)expected) {
+            return 88;
+        }
+    }
+
+    for (i = 0; i < 256; ++i) {
+        expected = 65533U;
+
+        for (j = 0; j < 8; ++j) {
+            expected += (i >> j) & 1u;
+        }
+
+        if (sum_low_bits8((uint8_t)i, 65533U) != (uint16_t)expected) {
+            return 89;
+        }
+
+        uint16_t seed16 = (uint16_t)((i << 8) | (i ^ 0xC7U));
+        uint32_t seed32 = ((uint32_t)i << 24) | (0xA54DE1UL ^ (i * 109UL));
+        uint16_t reference16 = seed16;
+        uint32_t reference32 = seed32;
+
+        for (j = 0; j < 8; ++j) {
+            uint16_t mask16 = 0U - (reference16 >> 15);
+            uint32_t mask32 = 0UL - (reference32 >> 31);
+
+            reference16 = (reference16 << 1) ^ (mask16 & 0x8005U);
+            reference32 = (reference32 << 1) ^ (mask32 & 0x1EDC6F41UL);
+        }
+
+        if (step_crc16(seed16) != reference16 || step_crc32(seed32) != reference32) {
+            return 95;
+        }
+    }
+
+    for (i = 0; i < 4; ++i) {
+        small[4 + i] = 0xEFU;
+        clear_with_table(4 + i);
+    }
+
+    if (small[4] != 0xCDU || small[5] != 0x8FU || small[6] != 0 || small[7] != 0xE6U) {
+        return 96;
+    }
+
     tags[6]=255;other[7]=255;
     expected=0xbff9U;
     for(i=2;i<19;++i)expected+=(uint16_t)tags[i+3]*other[i+4];
@@ -416,6 +730,47 @@ int main(void) {
     for(i=0;i<8;i++)other[i]=0;
     if(packed_set(2,5)!=67)return 72;
     for(i=0;i<64;i++)if(((other[i/8]>>(i&7))&1U)!=(i>=2&&(i-2)%5==0))return 73;
+    span_end = 1;
+    for (t = 0; t < 3; ++t) {
+        unsigned cell = t == 0 ? 5u : (t == 1 ? 0u : 14u);
+        unsigned edges = 3u - t;
+        unsigned lower = cell - (edges & 1u);
+        unsigned upper = cell + 1u + ((edges & 2u) != 0u);
+
+        span_items[0] = cell;
+
+        for (i = 0; i < 16; ++i) {
+            span_grid[i] = i == 6 || i == 14;
+            span_distance[i] = 255;
+        }
+
+        guarded_neighbor_span(edges);
+
+        for (i = 0; i < 16; ++i) {
+            if (span_distance[i] != (i >= lower && i <= upper && !span_grid[i] ? 7 : 255)) {
+                return 94;
+            }
+        }
+    }
+
+    small[0]=3;small[1]=1;small[2]=3;small[3]=2;small[4]=2;small[5]=8;small[6]=5;small[7]=1;
+    adjacent_pass(0);
+    if (small[0] != 3 || small[1] != 1 || small[7] != 1) {
+        return 91;
+    }
+
+    adjacent_pass(7);
+    if (small[0] != 1 || small[1] != 3 || small[2] != 2 || small[3] != 2 ||
+        small[4] != 3 || small[5] != 5 || small[6] != 1 || small[7] != 8) {
+        return 92;
+    }
+
+    small[0]=3;small[1]=1;small[2]=3;small[3]=2;small[4]=2;small[5]=8;small[6]=5;small[7]=1;
+    adjacent_post_tested(0);
+    if (small[0] != 1 || small[1] != 3 || small[2] != 3) {
+        return 93;
+    }
+
     small[0]=3;small[1]=1;small[2]=3;small[3]=2;small[4]=2;small[5]=8;small[6]=5;small[7]=1;
     adjacent_ascending();
     if(small[0]!=1||small[1]!=3||small[2]!=2||small[3]!=2||
@@ -503,11 +858,11 @@ def main():
     exe = host.with_suffix('.exe')
     checks.c.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                   '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
-    assert subprocess.run([str(exe)], timeout=5).returncode == 0
+    assert subprocess.run([str(exe)], timeout=60).returncode == 0
     reports = {}
     for mode in ('optimized', 'fallback'):
         directory, rom, sy, assembly = checks.build(mode, KERNELS, DRIVER)
-        if mode == 'optimized':
+        if mode == 'optimized' and os.environ.get('ZICC_IR') != '1':
             assert assembly.count('; fused independent counted loops') == 2, assembly
             filtered = body(assembly, 'filtered')
             assert '; structured byte loop:' in filtered and filtered.count('lda a:.loword(_tags') == 1
@@ -553,14 +908,49 @@ def main():
             mixed = body(assembly, 'mixed_steps')
             assert mixed.count('; structured byte loop:') == 2, mixed
             assert '; structured byte loop:' not in body(assembly, 'repeated_index_step')
+        if mode == 'optimized' and os.environ.get('ZICC_IR') == '1':
+            for name in ('fixed_near_copy', 'dynamic_forward', 'dynamic_distinct'):
+                assert '    mvn #$7E, #$7E' in body(assembly, name), name
+
+            assert '    mvn ' not in body(assembly, 'stationary_source')
+            fixed_sum = body(assembly, 'fixed_indexed_sum')
+            assert fixed_sum.count('    adc a:.loword(_other),x') == 4 and '    bpl ' in fixed_sum
+            byte_sum = body(assembly, 'dynamic_sum')
+            assert byte_sum.count('    adc a:$0000,x') == 2 and '    iny' in byte_sum
+            bit_count = body(assembly, 'sum_low_bits8')
+            assert re.search(r'    lda f:bit_count_\w+,x', bit_count) and '    lsr ' not in bit_count
+            for name in ('step_crc16', 'step_crc32'):
+                assert re.search(r'    eor f:crc_feedback_\w+,x', body(assembly, name)), name
+            assert re.search(r'    lda f:complement_\w+,x', body(assembly, 'clear_with_table'))
+            assert re.search(r'    lda f:lookup_\w+,x', body(assembly, 'periodic_store'))
+            assert 'lda f:lookup_' not in body(assembly, 'nonperiodic_store')
+            assert re.search(r'    lda f:lookup_\w+,x', body(assembly, 'select_table_word'))
+            adjacent = body(assembly, 'adjacent_pass')
+            assert '    cmp a:.loword(_small+$0001),x' in adjacent and adjacent.count('    xba') == 2
+            span = body(assembly, 'guarded_neighbor_span')
+            guard = re.search(r'cpx #\$000D\n    (?:bcs (\w+)|bcc :\+\n    jmp \.loword\((\w+)\))',
+                              span)
+            assert guard, span
+            label = guard[1] or guard[2]
+            fast, fallback = span[guard.end():].split(f'\n{label} = *\n', 1)
+            indexed_load = r'(?m)^    lda a:\.loword\(_span_grid([^)]*)\),[xy]$'
+            assert re.findall(indexed_load, fast) == ['', '+$0001', '+$0002', '+$0003'], fast
+            # The fallback advances the individual indices or adds the base after each step
+            offsets = re.findall(indexed_load, fallback)
+            base_additions = fallback.count('adc #.loword(_span_grid)')
+            assert (offsets == [''] * 4 and base_additions == 0 or
+                    not offsets and base_additions == 4), fallback
         sha = checks.run(directory, rom, sy, expect_calls={
             'filtered': 32, 'scatter': 32, 'fixed_odd': 1, 'overlap': 1,
-            'fixed_block': 1, 'overlap_block': 1, 'fill_block': 1,
+            'fixed_block': 1, 'fixed_word_copy': 1, 'fixed_near_copy': 1, 'overlap_block': 1, 'fill_block': 1,
             'dynamic_forward': 2, 'dynamic_distinct': 1, 'stationary_source': 1,
+            'fixed_indexed_sum': 1, 'dynamic_sum': 4, 'sum_low_bits8': 256,
+            'step_crc16': 256, 'step_crc32': 256, 'clear_with_table': 4,
+            'periodic_store': 3, 'nonperiodic_store': 3, 'select_table_word': 2,
             'fixed_sum': 1, 'fixed_sum_odd': 1, 'fixed_products': 1, 'strided_store': 3,
             'indexed_and': 3, 'indexed_or': 3, 'indexed_independent': 2,
             'padded_guard': 2, 'mixed_guard': 1, 'set_guard_values': 1, 'packed_clear': 3,
-            'packed_set': 1, 'adjacent_ascending': 1, 'adjacent_descending': 1, 'guarded_save': 3,
+            'packed_set': 1, 'guarded_neighbor_span': 3, 'adjacent_pass': 2, 'adjacent_post_tested': 1, 'adjacent_ascending': 1, 'adjacent_descending': 1, 'guarded_save': 3,
             'fold_left': 4, 'fold_right': 4, 'sum_low_bits': 3, 'signed_remainders': 1, 'volatile_shift': 1,
             'changing_bound': 1, 'alias_bound': 1, 'volatile_loop': 1,
             'dependent_loops': 1, 'changing_predicate': 1, 'independent_loops': 1, 'self_start': 1, 'post_result': 1,

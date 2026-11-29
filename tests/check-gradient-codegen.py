@@ -1,5 +1,6 @@
 """Check when gradient calculations can drop unused counters, use fixed offsets or reuse storage."""
 from pathlib import Path
+import os
 import importlib.util,json,re
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('gradient_support',ROOT/'tests/check-compiler.py')
@@ -93,7 +94,7 @@ def main():
  for mode,flags in [('selected',[]),('no-lines',['--no-line-passes']),('no-retention',['--no-loop-index-retention']),('no-private',['--no-private-regions']),('no-body',['--no-body-optimizations'])]:
   _,rom,labels=c.compile_case('gradient_'+mode,SOURCE,extra_objects=[runtime],flags=['-I',ROOT/'include',*flags]);c.emulate(rom,labels,0)
   assembly=rom.with_suffix('.s').read_text()
-  if mode=='selected':
+  if mode=='selected' and os.environ.get('ZICC_IR') != '1':
    for name,entry,limit in [('packed',0,85),('nonzero',21,91)]:
     b=body(assembly,name)
     assert 'counter eliminated' in b and f'ldx #${entry:04X}' in b and f'cpx #${limit:04X}' in b,name

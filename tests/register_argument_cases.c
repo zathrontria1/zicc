@@ -3,6 +3,20 @@ int buffer[2];
 int matrix[3][5];
 int bump(int value){hits++;return value+1;}
 int read_address(int *p){hits++;return *p;}
+
+int combine_nested_words(int a, int b, int c, int d, int e)
+{
+    return a + 2 * b + 4 * c + 8 * d + 16 * e;
+}
+
+int forward_nested_words(int a, int b, int c, int d, int e)
+{
+    volatile int saved = b + d;
+    int result = combine_nested_words(bump(a), bump(b), bump(c), bump(d), bump(e));
+
+    return saved + result;
+}
+
 void unused_both(int first,int second){hits++;}
 int unused_x(int discarded,int live){int saved=live;return bump(live)+saved;}
 int unused_a(int live,int discarded){int saved=live;return bump(live)+saved;}
@@ -69,6 +83,12 @@ int main(void)
 {
     int i,j,before;
     for(i=0;i<16;i++){
+        before = hits;
+
+        if (forward_nested_words(1, 2, 3, 4, 5) != 166 || hits != before + 5) {
+            return 24;
+        }
+
         before=hits;unused_both(bump(2),bump(3));if(hits!=before+3)return 1;
         before=hits;if(unused_x(bump(1),7)!=15||hits!=before+2)return 2;
         if(unused_a(9,123)!=19)return 3;

@@ -1,6 +1,6 @@
 """Check when the compiler can reuse array reads and conditions and when a write makes the previous result stale."""
 from pathlib import Path
-import importlib.util,json,re
+import importlib.util,json,os,re
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('reuse_support',ROOT/'tests/check-compiler.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
@@ -113,7 +113,61 @@ __noinline unsigned shifted_add(uint16_t n){
 __noinline unsigned shifted_unaligned(uint16_t n){
  return pair(n>>4,((uint16_t)(n-15U))>>4);
 }
+uint16_t window_first, window_end, window_base, window_length;
+uint8_t window_dirty;
+
+volatile uint16_t ipa_input = 1025;
+volatile unsigned long long ipa_wide_sink;
+
+static __noinline int classify_argument(uint16_t value)
+{
+    return value > 255u ? 2 : 1;
+}
+
+__noinline int classify_narrow_caller(void)
+{
+    return classify_argument(1);
+}
+
+__noinline int classify_wide_caller(void)
+{
+    if (ipa_input) {
+        goto classify;
+    }
+
+    return 3;
+
+classify:
+    ipa_wide_sink += 1234ull;
+    return classify_argument(ipa_input);
+}
+
+__noinline void commit_window(void)
+{
+    uint16_t first = window_first;
+    uint16_t end = window_end;
+
+    if (first < end) {
+        window_base = (uint16_t)(first + 0x5c00u);
+        window_length = (uint16_t)(end - first);
+        window_dirty = 1;
+        window_first = 0xffff;
+        window_end = 0;
+    } else {
+        window_dirty = 0;
+    }
+}
+
 int main(void){uint16_t n,i,k,v,expect,prior;int16_t a,b;int converted;
+ if (classify_narrow_caller() != 1 || classify_wide_caller() != 2) return 84;
+ window_first=0x7fff;window_end=0x8002;commit_window();
+ if(window_dirty!=1||window_base!=0xdbff||window_length!=3||
+    window_first!=0xffff||window_end!=0)return 81;
+ commit_window();
+ if(window_dirty!=0||window_base!=0xdbff||window_length!=3)return 82;
+ window_first=0x8000;window_end=0x8000;commit_window();
+ if(window_dirty!=0||window_base!=0xdbff||window_length!=3||
+    window_first!=0x8000||window_end!=0x8000)return 83;
  if((int)repeated_truncation(-123.75f,&converted)!=-123||converted!=-123)return 35;
  exposed_float=7.25f;if(aliased_truncation(&exposed_float)!=8)return 36;
  input_float=5.75f;if(volatile_truncation(&converted)!=5||converted!=5)return 37;
@@ -169,6 +223,31 @@ int main(void){uint16_t n,i,k,v,expect,prior;int16_t a,b;int converted;
  }return 0;}
 '''
 def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+
+def check_ir_reuse(selected, disabled):
+    indexed_read = r'^    lda (?:[af]:.*_(?:data|guarded).*|a:\$0000,x)$'
+    compare = r'^    (?:cmp|cpx|cpy) '
+
+    def count(text, name, pattern):
+        return len(re.findall(pattern, body(text, name), re.M))
+
+    assert count(selected, 'mutable_reads', indexed_read) == 1
+    assert count(disabled, 'mutable_reads', indexed_read) > 1
+
+    for name in ('volatile_reads', 'volatile_array'):
+        assert count(selected, name, indexed_read) == 3, name
+        assert count(disabled, name, indexed_read) == 3, name
+
+    assert count(selected, 'predicates', compare) < count(disabled, 'predicates', compare)
+    assert body(selected, 'immutable_reads').count('f:_') < body(disabled, 'immutable_reads').count('f:_')
+    assert not re.search(r'lda .*_observed', body(selected, 'reload_word'))
+    assert body(selected, 'repeated_truncation').count('__fix32') == 1
+    assert body(disabled, 'repeated_truncation').count('__fix32') == 2
+
+    for name in ('aliased_truncation', 'volatile_truncation'):
+        assert body(selected, name).count('__fix32') == 2, name
+
+
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'reuse-reference.c';host.write_text('#define __noinline __declspec(noinline)\n#define __far\n'+SOURCE)
@@ -179,6 +258,15 @@ def main():
  for mode,flags in [('selected',[]),('disabled',['--no-value-reuse']),('no-lines',['--no-line-passes']),('no-inline',['--no-inline']),('no-retention',['--no-loop-index-retention'])]:
   _,rom,labels=c.compile_case('reuse_'+mode,SOURCE,extra_objects=[runtime,conversions],flags=['-I',ROOT/'include',*flags]);c.emulate(rom,labels,0);assemblies[mode]=rom.with_suffix('.s').read_text();rows.append(dict(mode=mode,bytes=rom.stat().st_size))
  selected,disabled=assemblies['selected'],assemblies['disabled']
+ if os.environ.get('ZICC_IR') == '1':
+  check_ir_reuse(selected,disabled)
+ else:
+  check_legacy_reuse(selected,disabled)
+ (c.OUT/'value-reuse.json').write_text(json.dumps(rows,indent=2)+'\n')
+ print('PASS value reuse: 128 opaque inputs, mutable/immutable loads, predicates, signedness, aliases, calls, dominance, loop mutation and zero trips')
+
+
+def check_legacy_reuse(selected, disabled):
  def header(s,n):return s.split('_'+n+':',1)[0].split('; allocation function')[-1]
  assert 'typed value reuse:' in header(selected,'mutable_reads')
  assert re.search(r'typed value reuse: \d+ memory, [1-9]\d* predicates',header(selected,'predicates'))
@@ -209,6 +297,4 @@ def main():
   assert 'shared unsigned word shift' in body(selected,name),body(selected,name)
   assert 'shared unsigned word shift' not in body(disabled,name)
  assert 'shared unsigned word shift' not in body(selected,'shifted_unaligned')
- (c.OUT/'value-reuse.json').write_text(json.dumps(rows,indent=2)+'\n')
- print('PASS value reuse: 128 opaque inputs, mutable/immutable loads, predicates, signedness, aliases, calls, dominance, loop mutation and zero trips')
 if __name__=='__main__':main()

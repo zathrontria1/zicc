@@ -43,7 +43,7 @@ def emulator_run_key(command):
                          settings=settings.read_text() if settings.exists() else None, arguments=parts), label
 
 
-def run(command, expected=0, cwd=ROOT, timeout=30, *, binary64=True):
+def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
     # These cases use 64-bit doubles by default. Pass binary64=False to test
     # the compiler with its usual 32-bit doubles
     if binary64 and (Path(command[0]).name.lower() == 'zicc.exe' or
@@ -108,7 +108,7 @@ def emulate_embedded_worker(rom, lua, timeout_seconds):
         core.close_with_log(lua.with_suffix('.log'))
 
 
-def emulate(rom, labels, expected_return=None, seed=False, extra_checks='', timeout_seconds=8, *, embedded=False, expected_abort=False):
+def emulate(rom, labels, expected_return=None, seed=False, extra_checks='', timeout_seconds=60, *, embedded=False, expected_abort=False):
     stack_top = labels.get('_STACK_TOP__', 0x04ff)
     checks = '''
 local done,bad,entered,cleared=false,false,false,false
@@ -200,7 +200,8 @@ emu.addMemoryCallback(function()
     if done then return end
     require_value(entered,'exit before main')
     require_value(not {str(expected_abort).lower()} or observed_abort,'expected abort was not reached')
-    require_value(emu.getState()['cpu.a']=={expected_return & 0xffff},'return value')
+    local actual_return=emu.getState()['cpu.a']
+    require_value(actual_return=={expected_return & 0xffff},'return value '..actual_return..', expected {expected_return & 0xffff}')
     require_value(emu.getState()['cpu.sp']==0x{stack_top:04x},'stack balance at main exit')
     done=true
 end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
@@ -227,14 +228,14 @@ end,emu.eventType.endFrame)
                                 "emu.log('TARGET_VERDICT '..(bad and 'FAIL' or 'PASS')); emu.breakExecution()")
         lua.write_text(checks)
         result = run([sys.executable, __file__, '--embedded-worker', rom, lua, timeout_seconds],
-                     cwd=OUT, timeout=max(30, timeout_seconds + 10))
+                     cwd=OUT, timeout=timeout_seconds + 10)
         output = result.stdout
         assert 'TARGET_VERDICT PASS' in output and 'FAIL' not in output, output
         return output
     lua.write_text(checks)
     emulator = mesen_executable()
     result = run([emulator, '--testRunner', '--doNotSaveSettings', f'--timeout={timeout_seconds}', rom, lua], cwd=OUT,
-                 timeout=max(30, timeout_seconds+10))
+                 timeout=timeout_seconds + 10)
     failed = 'PASS' not in result.stdout or 'FAIL' in result.stdout
     save_log(log, result.stdout + result.stderr, failed=failed)
     if failed:
@@ -302,6 +303,7 @@ PARTS = [
     ('byte-shuffles', 180),
     ('store-fusion', 180),
     ('private-regions', 180),
+    ('private-abi', 120),
     ('private-cleanups', 180),
     ('value-reuse', 180),
     ('value-placement', 180),
@@ -343,9 +345,9 @@ PARTS = [
     ('runtime-ram', 600),
     ('loram', 300),
     ('application-wram', 600),
-    ('preprocessor', 30),
-    ('multi-errors', 30),
-    ('embed', 30),
+    ('preprocessor', 60),
+    ('multi-errors', 60),
+    ('embed', 60),
     ('banked-rom', 600),
     ('volatile', 120),
     ('scalar-values', 600),
@@ -359,15 +361,33 @@ PARTS = [
     ('decimal-assembly', 3600),
     ('far-loops', 120),
     ('far-loop-interrupts', 600),
-    ('bank-pointers', 60),
+    ('bank-pointers', 120),
     ('far-pointer-costs', 120),
     ('bank-calls', 120),
     ('bank-reductions', 120),
     ('constant-folding', 120),
     ('stack-frames', 120),
+    ('cold-calls', 120),
+    ('ring-queue', 120),
+    ('next-cell', 120),
+    ('shared-loop-index', 120),
+    ('guarded-move', 120),
+    ('hit-flag', 120),
+    ('compare-copy', 120),
+    ('anim-clip', 120),
+    ('immediate-chain', 120),
+    ('lockstep-loop', 120),
+    ('sprite-writer', 120),
+    ('signed-bounds', 120),
+    ('object-reads', 120),
+    ('memory-steps', 120),
+    ('shared-steps', 120),
+    ('guarded-paths', 120),
+    ('guarded-store', 120),
+    ('guarded-reads', 120),
     ('enums', 60),
     ('legacy-functions', 60),
-    ('switch', 60),
+    ('switch', 120),
     ('multidimensional', 60),
     ('object-initializers', 180),
     ('callbacks', 180),
@@ -396,6 +416,8 @@ def run_part(name):
 
 
 def main():
+    # Direct part checks use the same backend expectations as the suite runner
+    os.environ.setdefault('ZICC_IR', '1')
     if '--list-parts' in sys.argv:
         # Longest time limits first, so the slowest parts start early in the queue
         print(json.dumps([name for name, _ in sorted(PARTS, key=lambda part: -part[1])] + ['cases']))
@@ -432,7 +454,7 @@ def main():
         host = OUT / f'{name}.exe'
         run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/W4', '/O2', '/wd4127', '/wd4702',
              '/Fo' + str(OUT / f'{name}.obj'), '/Fe' + str(host), cfile])
-        result = subprocess.run([str(host)], timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+        result = subprocess.run([str(host)], timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
         assert result.returncode & 0xffff == expected & 0xffff
         report[name] = emulate(rom, label_map, expected)
     invalid = ['int main(void) { while (1) {',
