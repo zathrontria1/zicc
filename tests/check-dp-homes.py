@@ -131,17 +131,32 @@ def main():
     assert table.returncode == 0, table.stdout + table.stderr
     print('PASS', table.stdout.strip(), flush=True)
     report = {}
-    for name, (source, expected) in CASES.items():
-        if args.case and name not in args.case:continue
-        host = OUT/(name + '-host.c'); host.write_text(source.replace(' __far', ''), encoding='ascii'); exe = host.with_suffix('.exe')
-        support.run([ROOT/'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
+    selected = [(name, source, expected) for name, (source, expected) in CASES.items()
+                if not args.case or name in args.case]
+    batch_specs = []
+    extra = ('--no-stack-frames', '--no-line-passes', '--no-inline')
+
+    for name, source, _ in selected:
+        host = OUT / (name + '-host.c')
+        host.write_text(source.replace(' __far', ''), encoding='ascii')
+        exe = host.with_suffix('.exe')
+        support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
         assert subprocess.run([str(exe)], timeout=60).returncode == 0, name + ' host'
         # Y frames keep the framed/frameless classification observable;
         # tests/check-stack-frames.py covers the stack-relative rewrite; line passes
         # (Y promotion) would read as frames
-        on = checks.build(name + '_homes', source, True, compiler=COMPILER, extra_flags=('--no-stack-frames','--no-line-passes','--no-inline'))
-        off = checks.build(name + '_frames', source, True, dp_homes=False, compiler=COMPILER, extra_flags=('--no-stack-frames','--no-line-passes','--no-inline'))
+        batch_specs.append(dict(key=(name, 'on'), name=name + '_homes', source=source, enabled=True,
+                                compiler=COMPILER, extra_flags=extra))
+        batch_specs.append(dict(key=(name, 'off'), name=name + '_frames', source=source, enabled=True,
+                                dp_homes=False, compiler=COMPILER, extra_flags=extra))
+
+    batch_results = checks.build_batch('dp_homes_cases', batch_specs)
+
+    for name, source, expected in selected:
+        on = batch_results[(name, 'on')]
+        off = batch_results[(name, 'off')]
         assert '__dp_home_' not in on['assembly'], name
+
         for function, want in expected.items():
             enabled = body(on['assembly'].replace(name + '_homes_on', 'UNIT'), function)
             disabled = body(off['assembly'].replace(name + '_frames_on', 'UNIT'), function)
@@ -151,6 +166,7 @@ def main():
                 want = IR_EXPECTATIONS.get(name, {}).get(function, want)
                 enabled_size = ir_frame_size(enabled)
                 disabled_size = ir_frame_size(disabled)
+
                 if enabled == disabled:
                     got = 'unchanged'
                 else:
@@ -166,8 +182,9 @@ def main():
             assert got == want, (name, function, want, got)
 
             if not ir_backend and name == 'fallbacks' and function == 'leaf':
-                assert '; native word expression leaf' in body(on['assembly'],function)
-                assert '; native word expression leaf' in body(off['assembly'],function)
+                assert '; native word expression leaf' in body(on['assembly'], function)
+                assert '; native word expression leaf' in body(off['assembly'], function)
+
         report[name] = dict(enabled={k: on[k] for k in ('master_clocks', 'code_bytes')},
                             disabled={k: off[k] for k in ('master_clocks', 'code_bytes')})
         print(f"PASS dp homes {name}: {off['master_clocks']} -> {on['master_clocks']} clocks, "

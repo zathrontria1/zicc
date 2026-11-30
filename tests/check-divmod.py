@@ -302,57 +302,97 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     checks.OUT = OUT
     report = {}
-    for name, source in CASES.items():
-        source = opaque(source)
+    prepared = {}
+    batch_specs = []
+
+    for name, raw_source in CASES.items():
+        source = opaque(raw_source)
+        prepared[name] = source
         host = OUT / (name + '-host.c')
         host.write_text(source, encoding='ascii')
         exe = host.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                             '/Fo' + str(host.with_suffix('.obj')), '/Fe' + str(exe), host])
         assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
-        pair = {key: checks.build(name + '_' + key, source, True, divmod_reuse=(key == 'on'))
-                for key in ('off', 'on')}
+
+        for key in ('off', 'on'):
+            batch_specs.append(dict(
+                key=(name, key), name=name + '_' + key, source=source, enabled=True,
+                divmod_reuse=(key == 'on'),
+            ))
+
+        if name == 'scratch_clobber':
+            batch_specs.append(dict(
+                key=(name, 'stack'), name=name + '_stack', source=source, enabled=True,
+                dp_homes=False,
+            ))
+
+    int_ops_source = opaque((ROOT / 'samples/integer_operations.c').read_text())
+
+    for key in ('off', 'on'):
+        batch_specs.append(dict(
+            key=('integer_operations', key), name='integer_operations_' + key,
+            source=int_ops_source, enabled=True, divmod_reuse=(key == 'on'),
+        ))
+
+    batch_results = checks.build_batch('divmod_cases', batch_specs)
+
+    for name in CASES:
+        pair = {key: batch_results[(name, key)] for key in ('off', 'on')}
+
         if name in ('unsigned_pair', 'signed_pair', 'remainder_first', 'word_pair', 'byte_divisor_pair', 'scratch_clobber',
                     'compound_after_indirect_store', 'compound_expression', 'both_arms', 'while_condition'):
             assert '; divmod reuse' in pair['on']['assembly'], name
+
         assert '; divmod ' not in pair['off']['assembly']
+
         if name in ('alias', 'array_store', 'compound_after_alias_write', 'call',
                     'short_circuit', 'typed_operands'):
             assert '; divmod ' not in pair['on']['assembly'], name
+
         if name in ('branches', 'short_side_effect', 'conditional'):
             # Inlining can prove that a constant flag takes the path where pairing is safe
             assembly = pair['on']['assembly']
             run = assembly.split('_run:\n', 1)[1].split('__size_run', 1)[0]
             assert '; divmod ' not in run, run
+
             if name == 'branches':
                 main_body = assembly.split('_main:\n', 1)[1].split('__size_main', 1)[0]
                 assert main_body.count('; divmod reuse') == 1, main_body
+
         if name == 'recursion' and '; divmod reuse' in pair['on']['assembly']:
             # Each recursive invocation must keep its own quotient and remainder
             run = pair['on']['assembly'].split('_run:\n', 1)[1].split('__size_run', 1)[0]
             assert run.count('jsr .loword(__sdivmod32)') == 1, run
             assert 'jsr .loword(_run)' in run, run
             assert pair['on']['master_clocks'] < pair['off']['master_clocks'], name
+
         if name in ('unsigned_pair', 'signed_pair', 'remainder_first', 'word_pair'):
             calls = re.findall(r'(?:jsr|jmp) .loword\(__(?:[us]div(?:mod)?(?:8|16|32)|[us]mod(?:8|16|32))\)', pair['on']['assembly'])
             assert len(calls) == 1, (name, calls)
+
             if name == 'word_pair':
                 assert '__sdivmod16' in calls[0], calls
+
             assert pair['on']['master_clocks'] < pair['off']['master_clocks'], name
+
         if name == 'scratch_clobber':
-            stack = checks.build(name + '_stack', source, True, dp_homes=False)
+            stack = batch_results[(name, 'stack')]
             assert '; divmod reuse' in stack['assembly'], name
             pair['stack'] = stack
+
         if name == 'loop_divisor_scale' and os.environ.get('ZICC_IR') == '1':
             assembly = pair['on']['assembly']
             scaled = assembly.split('_scaled_pairs:\n', 1)[1].split('__size_scaled_pairs', 1)[0]
             assert 'sta f:$004206' in scaled and 'jsr .loword(__udiv16_a)' in scaled, scaled
+
         if name == 'zero_quotient_prefix' and os.environ.get('ZICC_IR') == '1':
             assembly = pair['on']['assembly']
             fixed = assembly.split('_fixed_length:\n', 1)[1].split('__size_fixed_length', 1)[0]
             runtime = assembly.split('_variable_length:\n', 1)[1].split('__size_variable_length', 1)[0]
             assert re.search(r'\b(?:cmp|cpx|cpy) #\$0180\n', fixed), fixed
             assert '#$0180' not in runtime, runtime
+
         if name == 'bounded_signed_scale' and os.environ.get('ZICC_IR') == '1':
             assembly = pair['on']['assembly']
             divider = assembly.split('_divide16:\n', 1)[1].split('__size_divide16', 1)[0]
@@ -361,12 +401,12 @@ def main():
             assert re.search(r'    (?:cmp|cpx|cpy) z:__arith_\S+\n    bcc ', scale), scale
             assert len(re.findall(r'    sta z:__arith_\S+\n    bpl (\w+)\n'
                                   r'    eor #\$FFFF\n    inc a\n\1 = \*\n    sta z:', scale)) == 2, scale
+
         report[name] = {key: {field: value[field] for field in ('master_clocks', 'code_bytes')}
                         for key, value in pair.items()}
         print('PASS ' + name + ' ' + str(report[name]), flush=True)
-    source = opaque((ROOT / 'samples/integer_operations.c').read_text())
-    pair = {key: checks.build('integer_operations_' + key, source, True, divmod_reuse=(key == 'on'))
-            for key in ('off', 'on')}
+
+    pair = {key: batch_results[('integer_operations', key)] for key in ('off', 'on')}
     division_call = re.compile(r'\b(?:jsr|jmp) \.loword\((__[us](?:divmod|div|quot|mod)32)\)')
     assert division_call.findall(pair['on']['assembly']) == ['__udiv32', '__sdivmod32']
     assert len(division_call.findall(pair['off']['assembly'])) == 4

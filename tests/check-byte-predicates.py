@@ -197,17 +197,31 @@ def main():
     checks.OUT = OUT
     checks.support.OUT = OUT
     results = {}
-    for name, (source, native, region) in CASES.items():
-        source=checks.support.near_fixture(source)
+    prepared = {}
+    batch_specs = []
+
+    for name, (raw_source, native, region) in CASES.items():
+        source = checks.support.near_fixture(raw_source)
+        prepared[name] = (source, native, region)
         cfile = OUT / (name + '-host.c')
         cfile.write_text(source)
         exe = cfile.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                             '/Fo' + str(cfile.with_suffix('.obj')), '/Fe' + str(exe), cfile])
         assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
-        pair = {mode: checks.build(name + '_' + mode, source, True, register_loops=mode == 'on')
-                for mode in ('off', 'on')}
+
+        for mode in ('off', 'on'):
+            batch_specs.append(dict(
+                key=(name, mode), name=name + '_' + mode, source=source, enabled=True,
+                register_loops=(mode == 'on'),
+            ))
+
+    batch_results = checks.build_batch('byte_predicates_cases', batch_specs)
+
+    for name, (source, native, region) in prepared.items():
+        pair = {mode: batch_results[(name, mode)] for mode in ('off', 'on')}
         assert '; register loop:' not in pair['off']['assembly'], name
+
         if os.environ.get('ZICC_IR') == '1' and name == 'adjacent_guards':
             assembly = pair['on']['assembly']
             apply = assembly.split('_apply_meter:\n', 1)[1].split('__size_apply_meter', 1)[0]
@@ -222,8 +236,10 @@ def main():
         else:
             assert ('; native predicate loop leaf' in pair['on']['assembly']) == native, name
             assert ('; register loop:' in pair['on']['assembly']) == region, name
+
         for data in pair.values():
             assert '    tcs\n    tsc\n' not in data['assembly'], name
+
         if name == 'strings':
             equal = pair['on']['assembly'].split('_text_equal:', 1)[1].split('__size_text_equal', 1)[0]
             body = equal.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
@@ -236,9 +252,11 @@ def main():
             assert fallthrough == (branch[1] == 'ne'), equal
             assert re.search(rf'{branch[2]} = \*\n    lda #(?:\$000)?{1 - fallthrough}\n', equal), equal
             assert pair['on']['master_clocks'] < pair['off']['master_clocks'], pair
+
         results[name] = {mode: {field: data[field] for field in ('master_clocks', 'code_bytes')}
                          for mode, data in pair.items()}
         print('PASS', name, results[name], flush=True)
+
     (OUT / 'results.json').write_text(json.dumps(results, indent=2))
 
 

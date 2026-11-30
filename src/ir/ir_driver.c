@@ -479,6 +479,13 @@ typedef struct {
 } FoldNegEntry;
 
 static FoldNegEntry fold_neg_cache[FOLD_NEG_BUCKETS];
+static int fold_const_depth;
+
+void ir_driver_reset_caches(void)
+{
+    memset(fold_neg_cache, 0, sizeof fold_neg_cache);
+    fold_const_depth = 0;
+}
 
 static int build_fold_neg_key(const Parser *p, const Function *cf, const IrFunc *ir,
                               const IrInst *call, int depth, FoldNegEntry *out)
@@ -564,11 +571,10 @@ static void fold_neg_record(const FoldNegEntry *key)
 
 static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
 {
-    static int depth = 0;
     int folded_any = 0;
 
     if (!p || p->runtime_objects || p->no_known_values || p->no_body_optimizations ||
-        p->no_inline || depth >= 2) {
+        p->no_inline || fold_const_depth >= 2) {
         return 0;
     }
 
@@ -604,7 +610,7 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                 }
             }
 
-            if (!cf || (cf == ir->ast_func && depth > 0) || !cf->symbol->defined ||
+            if (!cf || (cf == ir->ast_func && fold_const_depth > 0) || !cf->symbol->defined ||
                 cf->symbol->interrupt || cf->symbol->variadic || cf->symbol->noinline ||
                 cf->symbol->noclone || strcmp(cf->symbol->name, "main") == 0) {
                 inst = next;
@@ -649,14 +655,14 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                 int ok_sub = 1;
                 int folded_this = 0;
                 FoldNegEntry neg_key;
-                int has_neg_key = !entry_stores && build_fold_neg_key(p, cf, ir, inst, depth, &neg_key);
+                int has_neg_key = !entry_stores && build_fold_neg_key(p, cf, ir, inst, fold_const_depth, &neg_key);
 
                 if (has_neg_key && fold_neg_lookup(&neg_key)) {
                     inst = next;
                     continue;
                 }
 
-                ++depth;
+                ++fold_const_depth;
                 cir = ir_lower_function(p, cf, reason, sizeof reason);
 
                 if (cir) {
@@ -667,7 +673,7 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                         ir_mem2reg(cir);
                         if (entry_store && !ir_forward_call_entry_store(p, ir, entry_store, cir, IR_ENTRY_FOLD_CALL)) {
                             ir_func_destroy(cir);
-                            --depth;
+                            --fold_const_depth;
                             inst = next;
                             continue;
                         }
@@ -877,9 +883,9 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                     ir_func_destroy(cir);
                 }
 
-                --depth;
+                --fold_const_depth;
 
-                if (has_neg_key && !folded_this && depth == 0) {
+                if (has_neg_key && !folded_this && fold_const_depth == 0) {
                     fold_neg_record(&neg_key);
                 }
             }

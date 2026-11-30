@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import host_cache
 import run_cache  # noqa: E402
+import zicc_worker  # noqa: E402
+if os.environ.get('ZICC_LAUNCH_PROFILE_DIR'):
+    import launch_profiler
+    launch_profiler.install()
 from check_diagnostics import save_log
 LOGS = Path(os.environ.get('ZICC_LOGS_DIR', 'logs')).resolve()
 OUT = Path(os.environ.get('ZICC_COMPILER_CHECK_OUT', LOGS / 'compiler-check'))
@@ -177,6 +181,17 @@ def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
             else:
                 os.environ['ZICC_LOGS_DIR'] = old_logs
         return subprocess.CompletedProcess(list(map(str, command)), 0, stdout_buf.getvalue(), stderr_buf.getvalue())
+    if (len(command) > 1 and Path(command[1]).name == 'link-runtime-ram.py' and
+            Path(command[1]).resolve() == (ROOT / 'tools/link-runtime-ram.py').resolve() and
+            expected == 0 and Path(cwd).resolve() == Path.cwd().resolve() and
+            __import__('threading').current_thread() is __import__('threading').main_thread()):
+        linker = _load_link_runtime_ram()
+        argv = list(map(str, command[2:]))
+        try:
+            stdout, stderr = linker.run_link(argv)
+        except (SystemExit, ValueError, RuntimeError) as exc:
+            raise AssertionError(f'{command}: {exc}')
+        return subprocess.CompletedProcess(list(map(str, command)), 0, stdout, stderr)
     if Path(command[0]).name.lower()=='ld65.exe' and '-C' in command:
         config=Path(command[command.index('-C')+1]).resolve()
         if config.parent==ROOT/'linker':
@@ -198,8 +213,15 @@ def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
         if entry is not None and entry['returncode'] == expected:
             return subprocess.CompletedProcess(list(map(str, command)), entry['returncode'], entry['stdout'], entry['stderr'])
     env = dict(os.environ, ZICC_LOGS_DIR=str(LOGS))
-    result = subprocess.run(list(map(str, command)), cwd=cwd, env=env, capture_output=True, text=True,
-                            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
+    result = None
+
+    if command and Path(command[0]).name.lower() in ('zicc.exe', 'zicc'):
+        result = zicc_worker.run_zicc(command[0], command[1:], cwd, env=env)
+
+    if result is None:
+        result = subprocess.run(list(map(str, command)), cwd=cwd, env=env, capture_output=True, text=True,
+                                timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
+
     if result.returncode != expected:
         raise AssertionError(f'{command}: exit {result.returncode}\n{result.stdout}{result.stderr}')
     if host:host_cache.store(host,result)

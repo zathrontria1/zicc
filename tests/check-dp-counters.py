@@ -198,23 +198,47 @@ def main():
     OUT.mkdir(parents=True,exist_ok=True);report={'cases':{}}
     # Current-version baseline remains the disabled option for repeatable checks
     # The development snapshot independently proves that disabling is identical
-    for name,source in {**CASES,**FALLBACKS}.items():
-        pair={}
-        for enabled in (False,True):
-            mode='enabled' if enabled else 'disabled'
+    all_cases = {**CASES, **FALLBACKS}
+    batch_specs = []
+
+    for name, source in all_cases.items():
+        for enabled in (False, True):
+            mode = 'enabled' if enabled else 'disabled'
             # Keep stack homes in this fixture to exercise $00 with incoming
             # arguments. Three-trip loops with promoted homes prefer the
             # cheaper ordinary index, covered by check-body-codegen.py
-            result=checks.build(name+'_'+mode,source,True,dp_counters=enabled,unroll=False,dp_homes=name!='stack_args')
+            batch_specs.append(dict(
+                key=(name, mode), name=name + '_' + mode, source=source, enabled=True,
+                dp_counters=enabled, unroll=False, dp_homes=(name != 'stack_args'),
+            ))
+
+    batch_results = checks.build_batch('dp_counters_cases', batch_specs)
+
+    for name, source in all_cases.items():
+        pair = {}
+
+        for enabled in (False, True):
+            mode = 'enabled' if enabled else 'disabled'
+            result = batch_results[(name, mode)]
+
             if os.environ.get('ZICC_IR') != '1':
-                assert ('saved DP counter:' in result['assembly'])==(enabled and name in CASES),name
-                if enabled and name=='local_cursor':assert '; eliminated index i: cursors only' in result['assembly']
-                if enabled and name=='zero_start':assert '    pei ($00)\n    sta z:$0000\n' in result['assembly']
-            pair[mode]={k:result[k] for k in ('master_clocks','code_bytes')}
-        path=OUT/(name+'_host.c');path.write_text(source);host=path.with_suffix('.exe')
-        support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(path.with_suffix('.obj')),'/Fe'+str(host),path])
-        support.run([host]);report['cases'][name]=pair
-        print('PASS DP '+name,flush=True)
+                assert ('saved DP counter:' in result['assembly']) == (enabled and name in CASES), name
+
+                if enabled and name == 'local_cursor':
+                    assert '; eliminated index i: cursors only' in result['assembly']
+
+                if enabled and name == 'zero_start':
+                    assert '    pei ($00)\n    sta z:$0000\n' in result['assembly']
+
+            pair[mode] = {k: result[k] for k in ('master_clocks', 'code_bytes')}
+
+        path = OUT / (name + '_host.c')
+        path.write_text(source)
+        host = path.with_suffix('.exe')
+        support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(path.with_suffix('.obj')), '/Fe' + str(host), path])
+        support.run([host])
+        report['cases'][name] = pair
+        print('PASS DP ' + name, flush=True)
     report['kernels']=benchmark()
     build_interrupts()
     for region in ('ntsc','pal'):

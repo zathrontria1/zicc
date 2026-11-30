@@ -55,10 +55,25 @@ typedef struct {
     int conditional, embed_depth;
 } Preprocessor;
 
+static void (*pp_error_handler)(void);
+
+void preprocess_set_error_handler(void (*handler)(void))
+{
+    pp_error_handler = handler;
+}
+
+static void pp_abort(void)
+{
+    if (pp_error_handler)
+        pp_error_handler();
+
+    exit(EXIT_FAILURE);
+}
+
 static void pp_error(const char *path, int line, const char *message)
 {
     fprintf(stderr, "%s:%d:1: error: %s\n", path, line, message);
-    exit(EXIT_FAILURE);
+    pp_abort();
 }
 
 static void fail(Preprocessor *pp, const char *message)
@@ -66,7 +81,7 @@ static void fail(Preprocessor *pp, const char *message)
     if (pp->logical_file) {
         fprintf(stderr, "%.*s:%d:1: error: %s\n", (int)strlen(pp->logical_file) - 2,
                 pp->logical_file + 1, pp->line, message);
-        exit(EXIT_FAILURE);
+        pp_abort();
     }
 
     pp_error(pp->path, pp->line, message);
@@ -1387,6 +1402,85 @@ static int has_embed(Preprocessor *pp, Tokens *ts, size_t at, size_t *end)
     return result;
 }
 
+static void emit_embed_bytes_fast(Preprocessor *pp, FILE *f, uint64_t limit,
+                                  unsigned char first_byte)
+{
+    static char comma_dec[256][7];
+    static unsigned char comma_len[256];
+    static int table_ready = 0;
+
+    char marker[32];
+    char out_buf[65536];
+    unsigned char read_buf[16384];
+    size_t out_pos = 0;
+    uint64_t remaining;
+    int n;
+
+    if (!table_ready) {
+        unsigned v;
+
+        for (v = 0; v < 256; ++v) {
+            int len = snprintf(comma_dec[v], sizeof comma_dec[v], " , %u", v);
+
+            comma_len[v] = (unsigned char)len;
+        }
+
+        table_ready = 1;
+    }
+
+    n = snprintf(marker, sizeof marker, "\n#line %d ", pp->line);
+    append(&pp->output, marker, (size_t)n);
+
+    if (pp->logical_file) {
+        append(&pp->output, pp->logical_file, strlen(pp->logical_file));
+    } else {
+        quoted_path(&pp->output, pp->path, 0);
+    }
+
+    append(&pp->output, "\n", 1);
+
+    // Emit the first byte without the leading " , " separator
+    {
+        size_t len = (size_t)comma_len[first_byte] - 3;
+
+        memcpy(out_buf, comma_dec[first_byte] + 3, len);
+        out_pos = len;
+    }
+
+    remaining = limit - 1;
+
+    while (remaining > 0) {
+        size_t chunk = remaining < sizeof read_buf ? (size_t)remaining : sizeof read_buf;
+        size_t got = fread(read_buf, 1, chunk, f);
+        size_t i;
+
+        if (!got) {
+            break;
+        }
+
+        for (i = 0; i < got; ++i) {
+            unsigned char b = read_buf[i];
+            size_t len = comma_len[b];
+
+            if (out_pos + len > sizeof out_buf) {
+                append(&pp->output, out_buf, out_pos);
+                out_pos = 0;
+            }
+
+            memcpy(out_buf + out_pos, comma_dec[b], len);
+            out_pos += len;
+        }
+
+        remaining -= got;
+    }
+
+    if (out_pos > 0) {
+        append(&pp->output, out_buf, out_pos);
+    }
+
+    append(&pp->output, "\n", 1);
+}
+
 static void embed(Preprocessor *pp, Tokens *line)
 {
     Tokens args = {0}, output = {0};
@@ -1405,6 +1499,30 @@ static void embed(Preprocessor *pp, Tokens *line)
 
     if (!f)
         fail(pp, "cannot open embed resource");
+
+    if (e.clause[1].count == 0 && e.clause[2].count == 0 && e.limit > 0) {
+        c = fgetc(f);
+
+        if (c != EOF) {
+            EmbeddedRange *r = allocate(sizeof *r);
+
+            r->resource = allocate(strlen(e.resolved) + 1);
+            strcpy(r->resource, e.resolved);
+            r->begin = pp->output.size;
+            emit_embed_bytes_fast(pp, f, e.limit, (unsigned char)c);
+
+            if (ferror(f))
+                fail(pp, "embed resource read failed");
+
+            fclose(f);
+            r->end = pp->output.size;
+            r->next = pp->embeds;
+            pp->embeds = r;
+            clear_tokens(&args);
+            free_embed(&e);
+            return;
+        }
+    }
 
     while (count < e.limit && (c = fgetc(f)) != EOF) {
         char number[4];

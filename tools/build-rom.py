@@ -22,11 +22,15 @@ import sys
 import tempfile
 import threading
 from run_cache import file_sha256
+if os.environ.get('ZICC_LAUNCH_PROFILE_DIR'):
+    import launch_profiler
+    launch_profiler.install()
 from runtime_ram import RUNTIME_RAM, backfill
 import application_wram as wram
 import cartridge_sram
 import interrupt_addressing
 import accumulator_width
+import zicc_worker
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
@@ -133,8 +137,15 @@ class BuildTranscript:
 
 
 def run(command, log=None):
-    p = subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True,
-                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    p = None
+
+    if command and Path(command[0]).name.lower() == f'zicc{EXE}':
+        p = zicc_worker.run_zicc(command[0], command[1:], ROOT)
+
+    if p is None:
+        p = subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
     diagnostic = subprocess.list2cmdline(list(map(str, command))) + '\n' + p.stdout + p.stderr
     if log is not None:
         log.write(diagnostic)
@@ -596,39 +607,113 @@ def inspect(obj, log):
     return segs, set(re.findall(r'Name:\s*"([^"]+)"', imports)), set(re.findall(r'Name:\s*"([^"]+)"', exports))
 
 
+_ASM_DIRECTIVE_RE = re.compile(r'\.(?:include|incbin)\b', re.I)
+_ASM_QUOTED_DEP_RE = re.compile(r'(?m)^\s*\.(include|incbin)\s+"([^"]+)"', re.I)
+_MAX_CACHED_OBJECT_BYTES = 256 * 1024
+
+
+def _asm_dependency_hashes(text, source_parent, seen=None, top_source_parent=None):
+    """Return sorted (directive, resolved_path, sha256) tuples for all .include/.incbin files, or None if uncacheable."""
+    raw_hits = _ASM_DIRECTIVE_RE.findall(text)
+
+    if not raw_hits:
+        return ()
+
+    # Strip comments before comparing directive counts so commented-out .include lines do not block caching
+    stripped = '\n'.join(line.split(';', 1)[0] for line in text.splitlines())
+    raw_hits = _ASM_DIRECTIVE_RE.findall(stripped)
+
+    if not raw_hits:
+        return ()
+
+    matches = _ASM_QUOTED_DEP_RE.findall(stripped)
+
+    if len(matches) != len(raw_hits):
+        return None
+
+    if seen is None:
+        seen = set()
+
+    if top_source_parent is None:
+        # Top-level assembly is written to a temp file and assembled with -I ROOT -I source_parent
+        search_dirs = (ROOT, source_parent)
+        top_parent = source_parent
+    else:
+        # Nested .include files resolve relative to the including file before -I directories, matching ca65
+        search_dirs = (source_parent, ROOT, top_source_parent)
+        top_parent = top_source_parent
+
+    result = []
+
+    for kind, dep in matches:
+        candidate = None
+
+        for base_dir in search_dirs:
+            probe = base_dir / dep
+
+            if probe.is_file():
+                candidate = probe
+                break
+
+        if candidate is None:
+            return None
+
+        resolved = candidate.resolve()
+        result.append((kind.lower(), str(resolved), cached_file_sha256(resolved)))
+
+        if kind.lower() == 'include' and resolved not in seen:
+            seen.add(resolved)
+
+            try:
+                nested_text = resolved.read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                return None
+
+            nested = _asm_dependency_hashes(nested_text, resolved.parent, seen, top_parent)
+
+            if nested is None:
+                return None
+
+            result.extend(nested)
+
+    return tuple(sorted(set(result)))
+
+
 def assemble_object(source, asm, obj, text, flags, cacheable, log):
     assembler = CC65 / f'ca65{EXE}'
     options = ['--cpu', '65816', '-g', '-I', ROOT, '-I', source.parent, *flags]
     entry = None
     cache_directory = os.environ.get('ZICC_RUNTIME_OBJECT_CACHE_DIR')
-    # Units with external assembler inputs still use normal dependency resolution
     if (cacheable and (cache_directory or (ROOT / 'build').is_dir())
-            and os.environ.get('ZICC_RUNTIME_OBJECT_CACHE', '1') != '0'
-            and not re.search(r'\.(?:include|incbin)\b', text, re.I)):
-        key = [1, text, str(assembler.resolve()), cached_file_sha256(assembler),
-               cached_file_sha256(CC65 / f'od65{EXE}'), list(map(str, options))]
-        digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
-        directory = Path(cache_directory or ROOT / 'build/runtime-object-cache')
-        entry = directory / digest[:2] / (digest + '.json')
-        mem_key = (str(directory), digest)
-        cached = _RUNTIME_OBJ_MEM_CACHE.get(mem_key)
-        if cached is None:
-            try:
-                cached = json.loads(entry.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                cached = None
+            and os.environ.get('ZICC_RUNTIME_OBJECT_CACHE', '1') != '0'):
+        dep_hashes = _asm_dependency_hashes(text, source.parent)
+        if dep_hashes is not None:
+            key_options = (['--cpu', '65816', '-g', '-I', str(ROOT), *map(str, flags)]
+                           if not dep_hashes else list(map(str, options)))
+            key = [2, text, str(assembler.resolve()), cached_file_sha256(assembler),
+                   cached_file_sha256(CC65 / f'od65{EXE}'), key_options, dep_hashes]
+            digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+            directory = Path(cache_directory or ROOT / 'build/runtime-object-cache')
+            entry = directory / digest[:2] / (digest + '.json')
+            mem_key = (str(directory), digest)
+            cached = _RUNTIME_OBJ_MEM_CACHE.get(mem_key)
+            if cached is None:
+                try:
+                    cached = json.loads(entry.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    cached = None
+                if cached:
+                    _RUNTIME_OBJ_MEM_CACHE[mem_key] = cached
+            # The linked debug file is redirected to this build's assembly
             if cached:
-                _RUNTIME_OBJ_MEM_CACHE[mem_key] = cached
-        # The linked debug file is redirected to this build's assembly
-        if cached:
-            log.write(f'Runtime object cache hit: {obj} <- {cached["assembly"]}')
-            return ([tuple(segment) for segment in cached['segments']], set(cached['imports']),
-                    set(cached['exports']), cached)
+                log.write(f'Runtime object cache hit: {obj} <- {cached["assembly"]}')
+                return ([tuple(segment) for segment in cached['segments']], set(cached['imports']),
+                        set(cached['exports']), cached)
 
     save(asm, text)
     run([assembler, *options, '-o', obj, asm], log)
     segments, imports, exports = inspect(obj, log)
-    if entry is not None:
+    if entry is not None and obj.stat().st_size <= _MAX_CACHED_OBJECT_BYTES:
         cached = dict(assembly=str(asm), object=base64.b64encode(obj.read_bytes()).decode('ascii'),
                       segments=segments, imports=sorted(imports), exports=sorted(exports))
         _RUNTIME_OBJ_MEM_CACHE[(str(entry.parent.parent), digest)] = cached
@@ -1183,7 +1268,11 @@ def specialize_wram(inputs, objects, mandatory, metadata, directory, stage, runt
             text, info = transform_input(source, text, ident, owner, stage, runtime_symbols, candidates)
             path = asm.with_suffix('.o')
             segs, imports, exports, _ = assemble_object(source, asm, path, text, obj['flags'], False, log)
-            replacements[ident] = dict(obj, path=path, segments=segs, imports=imports, exports=exports)
+            replacement = dict(obj, path=path, segments=segs, imports=imports, exports=exports)
+            replacement.pop('cached', None)
+            replacement.pop('assembly', None)
+            replacement.pop('debug_source', None)
+            replacements[ident] = replacement
             descriptions.update(info)
         if not replacements:
             return None
@@ -1301,8 +1390,10 @@ def build_image(args, output, log):
         layout = RomLayout(banks)
         probe = extended_banks is not None and not layout.extended
         for stage in ([args.stage] if args.stage else [1] if banks == 1 else [1, 2] if banks == 2 else [1, 2, 3, 4]):
-            if stage not in cache:
-                directory = evidence / f'stage{stage}'; directory.mkdir(exist_ok=True)
+            # Stage 1 and stage 2 compile and assemble identical objects; only bank placement differs
+            compile_stage = 1 if stage == 2 and 1 in cache else stage
+            if compile_stage not in cache:
+                directory = evidence / f'stage{compile_stage}'; directory.mkdir(exist_ok=True)
                 objects = []; metadata = {}; mandatory = []; inputs = []
                 application_compiles = {}
                 compile_errors = []
@@ -1426,7 +1517,8 @@ def build_image(args, output, log):
                     if owner=='application' and source.suffix=='.s': flags += ['-D',f'ZICC_LONG_CALLS={int(long_return)}']
                     if args.console: flags += ['-D', 'CONSOLE=1']
                     if args.input: flags += ['-D', 'CALC=1']
-                    segs, imports, exports, cached = assemble_object(source, asm, obj, text, flags, owner == 'runtime', log)
+                    segs, imports, exports, cached = assemble_object(
+                        source, asm, obj, text, flags, owner == 'runtime' or source.suffix == '.s', log)
                     info = dict(path=obj, source=source, owner=owner, segments=segs, imports=imports, exports=exports,
                                 resources=resources, ident=ident, flags=flags)
                     if cached is not None:
@@ -1564,9 +1656,9 @@ def build_image(args, output, log):
                 for unit in units:
                     if unit.size > ROM_BANK and not bank_crossing_data(unit):
                         raise RuntimeError(f'indivisible allocation {unit.name} exceeds a 64 KiB bank ({unit.size} bytes)')
-                cache[stage] = (selected, units, nmi_parts, set().union(*(o['resources'] for o in selected)),
-                                runtime_ram, near_objects, promoted, spans, runtime_segments, directory, {}, expanded, sram_objects)
-            selected, units, nmi_parts, resources, runtime_ram, near_objects, promoted, spans, runtime_segments, directory, variants, expanded, sram_objects = cache[stage]
+                cache[compile_stage] = (selected, units, nmi_parts, set().union(*(o['resources'] for o in selected)),
+                                        runtime_ram, near_objects, promoted, spans, runtime_segments, directory, {}, expanded, sram_objects)
+            selected, units, nmi_parts, resources, runtime_ram, near_objects, promoted, spans, runtime_segments, directory, variants, expanded, sram_objects = cache[compile_stage]
             for group_data in (True, False):
                 if not group_data and not variants[True][2]:
                     continue

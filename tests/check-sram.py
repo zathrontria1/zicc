@@ -47,27 +47,53 @@ def _load_link_runtime_ram():
 
 def run(arguments, error=None):
     str_args = [str(x) for x in arguments]
-    if error is None and len(str_args) > 1 and Path(str_args[1]).resolve() == BUILDER.resolve():
+
+    if len(str_args) > 1 and Path(str_args[1]).resolve() == BUILDER.resolve():
         builder = _load_build_rom()
         stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        failed_text = None
+
         try:
             with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
                 builder.main(str_args[2:])
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
-            assert code == 0, stdout_buf.getvalue() + stderr_buf.getvalue()
+
+            if code != 0:
+                extra = exc.code if isinstance(exc.code, str) else ''
+                failed_text = stdout_buf.getvalue() + stderr_buf.getvalue() + extra
+        except (RuntimeError, ValueError) as exc:
+            failed_text = stdout_buf.getvalue() + stderr_buf.getvalue() + str(exc)
+
+        if error is None:
+            assert failed_text is None, failed_text
+        else:
+            assert failed_text is not None and error in failed_text, failed_text or (stdout_buf.getvalue() + stderr_buf.getvalue())
+
         return stdout_buf.getvalue()
+
     if error is None and len(str_args) > 1 and Path(str_args[1]).resolve() == MANUAL.resolve():
         linker = _load_link_runtime_ram()
         stdout, stderr = linker.run_link(str_args[2:])
         return stdout
-    result = subprocess.run(str_args, cwd=ROOT, text=True,
-                            capture_output=True, timeout=120,
-                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    result = None
+
+    if str_args and Path(str_args[0]).name.lower() in ('zicc.exe', 'zicc'):
+        import zicc_worker
+
+        result = zicc_worker.run_zicc(str_args[0], str_args[1:], ROOT)
+
+    if result is None:
+        result = subprocess.run(str_args, cwd=ROOT, text=True,
+                                capture_output=True, timeout=120,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
     if error is None:
         assert result.returncode == 0, result.stdout + result.stderr
     else:
         assert result.returncode and error in result.stderr, result.stdout + result.stderr
+
     return result.stdout
 
 

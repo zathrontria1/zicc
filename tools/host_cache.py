@@ -39,7 +39,11 @@ def prepare(command,cwd):
         valid=all(run_cache.file_sha256(path)==value for path,value in metadata['headers'].items())
         if valid:
             target.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(folder/'binary',target)
+            target.unlink(missing_ok=True)
+            try:
+                os.link(folder/'binary',target)
+            except OSError:
+                shutil.copyfile(folder/'binary',target)
             record('hit',source)
             return dict(hit=subprocess.CompletedProcess(args,0,metadata['stdout'],metadata['stderr']))
     except (OSError,ValueError,KeyError):pass

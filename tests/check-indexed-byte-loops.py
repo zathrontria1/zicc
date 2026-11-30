@@ -172,34 +172,51 @@ def main():
     checks.support.OUT = OUT
     results = {}
     ir = os.environ.get('ZICC_IR') == '1'
+    all_cases = {'full_gap': FULL_GAP, **CASES, **FALLBACKS}
+    batch_specs = []
 
-    for name, source in {'full_gap': FULL_GAP, **CASES, **FALLBACKS}.items():
+    for name, source in all_cases.items():
         cfile = OUT / (name + '-host.c')
         cfile.write_text(source)
         exe = cfile.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/D__far=',
                             '/Fo' + str(cfile.with_suffix('.obj')), '/Fe' + str(exe), cfile])
         assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
-        pair = {mode: checks.build(name + '_' + mode, source, True, register_loops=mode == 'on')
-                for mode in ('off', 'on')}
+
+        for mode in ('off', 'on'):
+            batch_specs.append(dict(
+                key=(name, mode), name=name + '_' + mode, source=source, enabled=True,
+                register_loops=(mode == 'on'),
+            ))
+
+    batch_results = checks.build_batch('indexed_byte_loops_cases', batch_specs)
+
+    for name in all_cases:
+        pair = {mode: batch_results[(name, mode)] for mode in ('off', 'on')}
         assert '; register loop:' not in pair['off']['assembly'], name
+
         if ir and name != 'full_gap':
             check_ir_cursor(name, pair)
         elif not ir and name != 'full_gap':
             assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
+
         if name == 'strings':
             reverse = pair['on']['assembly'].split('_reverse_text:', 1)[1].split('__size_reverse_text', 1)[0]
             assert '    tsc\n' not in reverse, reverse
+
             if not ir:
                 assert '; native indexed loop leaf' in reverse, reverse
+
             body = reverse.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
             assert body.count('    xba\n') == 2, body
             assert not re.search(r'\b(?:pha|pla|sep|rep)\b|,s|a:\$000[1-9],', body), body
             assert '    inx\n' in body and '    dey\n' in body, body
             assert pair['on']['master_clocks'] < pair['off']['master_clocks'], pair
+
         results[name] = {mode: {field: data[field] for field in ('master_clocks', 'code_bytes')}
                          for mode, data in pair.items()}
         print('PASS', name, results[name], flush=True)
+
     (OUT / 'results.json').write_text(json.dumps(results, indent=2))
 
 

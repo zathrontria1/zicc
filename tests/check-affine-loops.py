@@ -308,29 +308,56 @@ def check_legacy_spellings(assembly, mode, enabled, unroll):
 def main():
     OUT.mkdir(parents=True,exist_ok=True);report={'cases':{},'kernels':{}}
     legacy = os.environ.get('ZICC_IR') != '1'
-    for mode,enabled,unroll in [('off',False,False),('rolled',True,False),('unrolled',True,True)]:
-        result=checks.build('loop_spellings_'+mode,SPELLINGS,enabled,unroll=unroll)
-        assembly=result['assembly']
+    spelling_modes = [('off', False, False), ('rolled', True, False), ('unrolled', True, True)]
+    all_cases = {**CASES, **FALLBACKS}
+    batch_specs = []
+
+    for mode, enabled, unroll in spelling_modes:
+        batch_specs.append(dict(key=('spell', mode), name='loop_spellings_' + mode, source=SPELLINGS,
+                                enabled=enabled, unroll=unroll))
+
+    for name, source in all_cases.items():
+        for mode, (enabled, register) in MODES.items():
+            batch_specs.append(dict(key=('case', name, mode), name=name + '_' + mode, source=source,
+                                    enabled=enabled, register_loops=register))
+
+    batch_results = checks.build_batch('affine_loops_cases', batch_specs)
+
+    for mode, enabled, unroll in spelling_modes:
+        result = batch_results[('spell', mode)]
+        assembly = result['assembly']
+
         if legacy:
             check_legacy_spellings(assembly, mode, enabled, unroll)
-        print('PASS loop spellings '+mode,flush=True)
-    for name,source in {**CASES,**FALLBACKS}.items():
-        pair={}
-        for mode,(enabled,register) in MODES.items():
-            result=checks.build(name+'_'+mode,source,enabled,register_loops=register)
-            if legacy and name=='paired_words':
-                for stride in (2,64):
-                    marker=f'; paired affine word stores: shared byte stride {stride}'
-                    assert (marker in result['assembly'])==(mode=='register'),(mode,stride)
-            elif legacy and mode=='register':
-                if name in FALLBACKS:assert '; affine loop:' not in result['assembly'],name
-                else:assert '; affine loop:' in result['assembly'],name
-            pair[mode]={k:result[k] for k in ('master_clocks','code_bytes')}
+
+        print('PASS loop spellings ' + mode, flush=True)
+
+    for name, source in all_cases.items():
+        pair = {}
+
+        for mode, (enabled, register) in MODES.items():
+            result = batch_results[('case', name, mode)]
+
+            if legacy and name == 'paired_words':
+                for stride in (2, 64):
+                    marker = f'; paired affine word stores: shared byte stride {stride}'
+                    assert (marker in result['assembly']) == (mode == 'register'), (mode, stride)
+            elif legacy and mode == 'register':
+                if name in FALLBACKS:
+                    assert '; affine loop:' not in result['assembly'], name
+                else:
+                    assert '; affine loop:' in result['assembly'], name
+
+            pair[mode] = {k: result[k] for k in ('master_clocks', 'code_bytes')}
+
         # The ordinary C reference is independent of either lowering path
-        path=OUT/(name+'_host.c');path.write_text(source);host=path.with_suffix('.exe')
-        support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(path.with_suffix('.obj')),'/Fe'+str(host),path])
-        support.run([host]);report['cases'][name]=pair
-        print('PASS affine '+name,flush=True)
+        path = OUT / (name + '_host.c')
+        path.write_text(source)
+        host = path.with_suffix('.exe')
+        support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2', '/Fo' + str(path.with_suffix('.obj')), '/Fe' + str(host), path])
+        support.run([host])
+        report['cases'][name] = pair
+        print('PASS affine ' + name, flush=True)
     kernel_source=OUT/'kernels.c';kernel_source.write_text(KERNELS)
     assembly=[]
     kernel_text={}

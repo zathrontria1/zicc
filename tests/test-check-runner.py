@@ -130,7 +130,7 @@ class RunnerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'run'
-            argv = ['run-checks.py', '--jobs', '2', '--output', str(output)]
+            argv = ['run-checks.py', '--no-cache', '--jobs', '2', '--output', str(output)]
             with patch.object(sys, 'argv', argv), \
                     patch.object(runner, 'msvc_environment', return_value=({}, 1)) as setup, \
                     patch.object(runner, 'run_suite', side_effect=fake_suite), \
@@ -167,7 +167,7 @@ class RunnerTests(unittest.TestCase):
 
         manifest = [dict(kind='word', batch=i, cases=1) for i in range(2)]
         with tempfile.TemporaryDirectory() as directory:
-            argv = ['run-checks.py', '--suite', 'small-integers', '--jobs', '2',
+            argv = ['run-checks.py', '--no-cache', '--suite', 'small-integers', '--jobs', '2',
                     '--output', str(Path(directory)/'run')]
             with patch.object(sys, 'argv', argv), \
                     patch.object(runner, 'msvc_environment', return_value=({}, 1)), \
@@ -178,6 +178,31 @@ class RunnerTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(runner.main(), 1)
             self.assertEqual(set(calls), {'small-integers-word-00', 'small-integers-word-01'})
+
+    def test_small_integers_batches_cached_workers(self):
+        calls = []
+
+        def fake_suite(name, command, env, output, started, *, suite=None):
+            calls.append((name, command))
+            return dict(name=name, command=command, exit_code=0,
+                        start_seconds=0, seconds=0.01, log='test.log')
+
+        manifest = [dict(kind='byte', batch=i, cases=4096) for i in range(10)]
+        with tempfile.TemporaryDirectory() as directory:
+            argv = ['run-checks.py', '--suite', 'small-integers', '--jobs', '2',
+                    '--output', str(Path(directory) / 'run')]
+            with patch.object(sys, 'argv', argv), \
+                    patch.object(runner, 'msvc_environment', return_value=({}, 1)), \
+                    patch.object(runner, 'run_suite', side_effect=fake_suite), \
+                    patch.object(runner, 'sha256', return_value='test-hash'), \
+                    patch.object(runner, 'STATE', Path(directory) / 'state.json'), \
+                    patch.object(runner.subprocess, 'run', return_value=SimpleNamespace(stdout=json.dumps(manifest))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.main(), 0)
+            names = [name for name, _ in calls]
+            self.assertEqual(set(names[:-1]), {'small-integers-byte-00..07', 'small-integers-byte-08..09'})
+            self.assertEqual(names[-1], 'small-integers-collect')
+            self.assertTrue(all('--batch-end' in cmd for _, cmd in calls[:-1]))
 
     def run_main(self, directory, argv, fake_suite, run_number):
         output = Path(directory) / f'run{run_number}'

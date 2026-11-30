@@ -353,16 +353,29 @@ def main():
     checks.OUT = OUT
     checks.support.OUT = OUT
     results = {}
-    for name, source in {**CASES, **FALLBACKS}.items():
-        source=checks.support.near_fixture(source)
+    all_cases = {**CASES, **FALLBACKS}
+    batch_specs = []
+
+    for name, raw_source in all_cases.items():
+        source = checks.support.near_fixture(raw_source)
         cfile = OUT / (name + '-host.c')
         cfile.write_text(source)
         exe = cfile.with_suffix('.exe')
         checks.support.run([ROOT / 'tools/msvc.cmd', '/nologo', '/std:c17', '/O2',
                             '/Fo' + str(cfile.with_suffix('.obj')), '/Fe' + str(exe), cfile])
         assert subprocess.run([str(exe)], timeout=60).returncode == 0, name
-        pair = {mode: checks.build(name + '_' + mode, source, True, register_loops=(mode == 'on'))
-                for mode in ('off', 'on')}
+
+        for mode in ('off', 'on'):
+            batch_specs.append(dict(
+                key=(name, mode), name=name + '_' + mode, source=source, enabled=True,
+                register_loops=(mode == 'on'),
+            ))
+
+    batch_results = checks.build_batch('register_loops_cases', batch_specs)
+
+    for name in all_cases:
+        pair = {mode: batch_results[(name, mode)] for mode in ('off', 'on')}
+
         if os.environ.get('ZICC_IR') == '1':
             check_ir_loops(name, pair)
         else:
@@ -371,6 +384,7 @@ def main():
         results[name] = {mode: {field: data[field] for field in ('master_clocks', 'code_bytes')}
                          for mode, data in pair.items()}
         print('PASS', name, results[name], flush=True)
+
     (OUT / 'results.json').write_text(json.dumps(results, indent=2))
 
 

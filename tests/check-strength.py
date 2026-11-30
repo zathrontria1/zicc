@@ -79,6 +79,297 @@ end,emu.callbackType.exec,{labels['main']},{labels['main']})
  code_bytes=int(re.search(r'^CODE\s+\w+\s+\w+\s+(\w+)',stem.with_suffix('.map').read_text(),re.M)[1],16)
  return dict(master_clocks=int(re.search(r'PASS CLOCKS (\d+)',result.stdout)[1]),code_bytes=code_bytes,assembly=stem.with_suffix('.s').read_text())
 
+def _is_batch_safe(assembly, extra_objects, debug_symbols):
+    if extra_objects or debug_symbols:
+        return False
+
+    for line in assembly.splitlines():
+        stripped = line.strip()
+
+        if stripped.startswith('.export __vector_') or stripped.startswith('.export __nmi_entry'):
+            return False
+
+        if 'main_exit' in stripped and not stripped.startswith('.import '):
+            return False
+
+    return True
+
+
+def _strip_for_scope(assembly):
+    imports = []
+    importzps = []
+    body = []
+
+    for line in assembly.splitlines():
+        stripped = line.strip()
+
+        if stripped.startswith('.setcpu '):
+            continue
+
+        if stripped.startswith('.importzp '):
+            importzps.append(stripped)
+            continue
+
+        if stripped.startswith('.import '):
+            imports.append(stripped)
+            continue
+
+        if stripped.startswith('.export ') or stripped.startswith('.exportzp '):
+            continue
+
+        body.append(line)
+
+    return imports, importzps, '\n'.join(body)
+
+
+def _run_harness_chunk(chunk_name, items):
+    stem = OUT / chunk_name
+    all_imports = set()
+    all_importzps = set()
+    required_imports = set()
+    scoped_blocks = []
+
+    for idx, item in enumerate(items):
+        imports, importzps, body = _strip_for_scope(item['assembly'])
+        all_imports.update(imports)
+        all_importzps.update(importzps)
+        required_imports.update(item['required_imports'])
+        scoped_blocks.append(
+            f'.segment "CODE"\n.export __case_{idx}_code_begin, __case_{idx}_code_end\n'
+            f'__case_{idx}_code_begin:\n'
+            f'.scope __case_{idx}\n.a16\n.i16\n{body}\n.endscope\n'
+            f'.segment "CODE"\n__case_{idx}_code_end:\n'
+        )
+
+    import_names = set(required_imports)
+
+    for line in all_imports:
+        for sym in line.removeprefix('.import ').split(','):
+            import_names.add(sym.strip().split(':')[0].strip())
+
+    float_exports, integer_exports = _runtime_exports()
+    floating = bool(import_names & float_exports)
+    runtime = [ROOT / 'build/arithmetic.o', ROOT / 'build/ieee_engine.o'] if floating else [ROOT / 'build/dp-scratch.o']
+
+    if import_names & integer_exports:
+        runtime.append(ROOT / 'build/integers.o')
+
+    lines = ['.setcpu "65816"', '.a16', '.i16']
+    lines.extend(sorted(all_imports))
+    lines.extend(sorted(all_importzps))
+    lines.extend(scoped_blocks)
+    lines.append('.segment "CODE"')
+    lines.append('.a16')
+    lines.append('.i16')
+    lines.append('.export _main, __harness_done')
+
+    for idx in range(len(items)):
+        lines.append(f'.export __case_{idx}_entry, __case_{idx}_ret')
+        lines.append(f'__case_{idx}_entry = __case_{idx}::_main')
+
+    lines.append('_main:')
+
+    for idx in range(len(items)):
+        lines.append('    lda #$0000')
+        lines.append('    tax')
+        lines.append('    tay')
+        lines.append(f'    jsl __case_{idx}::_main')
+        lines.append(f'__case_{idx}_ret:')
+        lines.append('    cmp #$0000')
+        lines.append(f'    beq __case_{idx}_ok')
+        lines.append(f'    jmp __case_{idx}_fail')
+        lines.append(f'__case_{idx}_ok:')
+
+    lines.append('__harness_done:')
+    lines.append('    lda #$0000')
+    lines.append('    rtl')
+
+    for idx in range(len(items)):
+        lines.append(f'__case_{idx}_fail:')
+        lines.append(f'    lda #${idx + 1:04X}')
+        lines.append('    rtl')
+
+    harness_asm = stem.with_suffix('.s')
+    harness_asm.write_text('\n'.join(lines) + '\n', encoding='ascii')
+    support.run([support.CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', stem.with_suffix('.o'), harness_asm])
+    support.run([
+        support.CC65 / 'ld65.exe', '-C', ROOT / 'linker/lorom32.cfg', '-m', stem.with_suffix('.map'),
+        '--dbgfile', stem.with_suffix('.dbg'), '-Ln', stem.with_suffix('.labels'), '-o', stem.with_suffix('.raw'),
+        ROOT / 'build/startup.o', stem.with_suffix('.o'), *runtime,
+        ROOT / 'build/nmi.o', ROOT / 'build/vectors.o', ROOT / 'build/rom_header.o',
+    ])
+    support.run([ROOT / 'build/romtool.exe', stem.with_suffix('.raw'), stem.with_suffix('.sfc'), ROOT / 'tests/title.txt'])
+    labels = {
+        n.removeprefix('_'): int(a, 16)
+        for a, n in re.findall(r'^al (\w+) \.(\S+)$', stem.with_suffix('.labels').read_text(), re.M)
+    }
+
+    lua_lines = ['local starts, sps, clocks = {}, {}, {}']
+
+    for idx, item in enumerate(items):
+        entry_addr = labels[f'_case_{idx}_entry']
+        ret_addr = labels[f'_case_{idx}_ret']
+        safe_name = item['name'].replace("'", '')
+        lua_lines.append(
+            f'emu.addMemoryCallback(function() local s=emu.getState(); starts[{idx}]=s.masterClock; '
+            f'sps[{idx}]=s["cpu.sp"]+3 end, emu.callbackType.exec, {entry_addr}, {entry_addr})'
+        )
+        lua_lines.append(
+            f'emu.addMemoryCallback(function() local s=emu.getState(); '
+            f'if s["cpu.a"]~=0 or s["cpu.sp"]~=sps[{idx}] then '
+            f'error("case {safe_name} failed: a="..s["cpu.a"].." sp="..s["cpu.sp"].." expected="..sps[{idx}]) end; '
+            f'clocks[{idx}]=s.masterClock-starts[{idx}] end, emu.callbackType.exec, {ret_addr}, {ret_addr})'
+        )
+
+    done_addr = labels['_harness_done']
+    lua_lines.append(
+        f'emu.addMemoryCallback(function() local parts={{}}; '
+        f'for i=0,{len(items) - 1} do parts[#parts+1]=i.."="..tostring(clocks[i]) end; '
+        f'print("PASS CLOCKS "..table.concat(parts," ")); emu.stop(0) '
+        f'end, emu.callbackType.exec, {done_addr}, {done_addr})'
+    )
+    lua = stem.with_suffix('.lua')
+    lua.write_text('\n'.join(lua_lines) + '\n', encoding='ascii')
+    result = support.run([
+        support.mesen_executable(OUT), '--testRunner', '--doNotSaveSettings', '--timeout=60',
+        stem.with_suffix('.sfc'), lua,
+    ], timeout=70)
+    match = re.search(r'PASS CLOCKS ([^\r\n]+)', result.stdout)
+    assert match, result.stdout
+    clock_map = {}
+
+    for token in match.group(1).split():
+        k, v = token.split('=', 1)
+        clock_map[int(k)] = int(v)
+
+    results = {}
+
+    for idx, item in enumerate(items):
+        code_bytes = labels[f'_case_{idx}_code_end'] - labels[f'_case_{idx}_code_begin']
+
+        for key in item['keys']:
+            results[key] = dict(
+                master_clocks=clock_map[idx],
+                code_bytes=code_bytes,
+                assembly=item['assemblies'][key],
+            )
+
+    return results
+
+
+def build_batch(batch_name, cases, *, max_cases=16, max_asm_chars=100000):
+    """Compile cases independently with zicc, then link and run them in multi-test ROM harnesses."""
+    results = {}
+    safe_items = []
+    dedup_map = {}
+
+    for idx, spec in enumerate(cases):
+        key = spec.get('key', spec['name'])
+        name = spec['name']
+        source = spec['source']
+        enabled = spec.get('enabled', True)
+        extra_objects = spec.get('extra_objects', ())
+        debug_symbols = spec.get('debug_symbols', False)
+        suffix = 'on' if enabled else 'off'
+        stem = OUT / (name + '_' + suffix)
+        cfile = stem.with_suffix('.c')
+        cfile.write_text(source, encoding='ascii')
+        command = [spec.get('compiler') or ROOT / 'build/zicc.exe', cfile, '-o', stem.with_suffix('.s')]
+
+        if not spec.get('dp_counters', True):
+            command.append('--no-dp-counters')
+
+        if not spec.get('dp_homes', True):
+            command.append('--no-dp-homes')
+
+        command += list(spec.get('extra_flags', ()))
+
+        if not spec.get('unroll', True):
+            command.append('--no-loop-unroll')
+
+        if not enabled:
+            command.append('--no-strength-reduction')
+
+        if not spec.get('indexed_dpage', False):
+            command.append('--no-indexed-dpage')
+
+        if not spec.get('branch_relaxation', True):
+            command.append('--no-branch-relaxation')
+
+        if not spec.get('divmod_reuse', True):
+            command.append('--no-divmod-reuse')
+
+        if not spec.get('register_loops', True):
+            command.append('--no-register-loops')
+
+        support.run(command)
+        assembly = stem.with_suffix('.s').read_text()
+
+        if not _is_batch_safe(assembly, extra_objects, debug_symbols):
+            results[key] = build(
+                name, source, enabled,
+                indexed_dpage=spec.get('indexed_dpage', False),
+                extra_objects=extra_objects,
+                branch_relaxation=spec.get('branch_relaxation', True),
+                debug_symbols=debug_symbols,
+                divmod_reuse=spec.get('divmod_reuse', True),
+                register_loops=spec.get('register_loops', True),
+                required_imports=spec.get('required_imports', ()),
+                compiler=spec.get('compiler'),
+                dp_counters=spec.get('dp_counters', True),
+                unroll=spec.get('unroll', True),
+                dp_homes=spec.get('dp_homes', True),
+                extra_flags=spec.get('extra_flags', ()),
+            )
+            continue
+
+        unit_tag = re.sub(r'[^A-Za-z0-9_]', '_', stem.stem)
+        norm_asm = '\n'.join(
+            line for line in assembly.splitlines() if not line.startswith('; Source:')
+        ).replace(unit_tag, '__UNIT__')
+        dedup_key = (norm_asm, tuple(sorted(spec.get('required_imports', ()))))
+        existing = dedup_map.get(dedup_key)
+
+        if existing is not None:
+            existing['keys'].append(key)
+            existing['assemblies'][key] = assembly
+            continue
+
+        item = dict(
+            keys=[key],
+            assemblies={key: assembly},
+            name=name,
+            assembly=assembly,
+            required_imports=spec.get('required_imports', ()),
+        )
+        dedup_map[dedup_key] = item
+        safe_items.append(item)
+
+    chunks = []
+    current = []
+    current_chars = 0
+
+    for item in safe_items:
+        size = len(item['assembly'])
+
+        if current and (len(current) >= max_cases or current_chars + size > max_asm_chars):
+            chunks.append(current)
+            current = []
+            current_chars = 0
+
+        current.append(item)
+        current_chars += size
+
+    if current:
+        chunks.append(current)
+
+    for chunk_idx, chunk in enumerate(chunks):
+        chunk_results = _run_harness_chunk(f'{batch_name}_harness_{chunk_idx}', chunk)
+        results.update(chunk_results)
+
+    return results
+
+
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--list-parts',action='store_true');parser.add_argument('--part',choices=('core','affine-loops','dp-counters','loop-unroll'));args=parser.parse_args()
  if args.list_parts:print(json.dumps(['core','affine-loops','dp-counters','loop-unroll']));return
@@ -86,11 +377,16 @@ def main():
   support.run([sys.executable,ROOT/('tests/check-'+args.part+'.py')],timeout=600);return
  OUT.mkdir(parents=True, exist_ok=True);report={}
  legacy=os.environ.get('ZICC_IR')!='1'
+ batch_specs = []
  for name,source in CASES.items():
   host=OUT/(name+'-host.c');host.write_text(source,encoding='ascii');exe=OUT/(name+'-host.exe')
   support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(OUT/(name+'-host.obj')),'/Fe'+str(exe),host])
   assert subprocess.run([str(exe)],timeout=60).returncode==0,name
-  pair={k:build(name,source,k=='on') for k in ('off','on')}
+  for k in ('off','on'):
+   batch_specs.append(dict(key=(name, k), name=name, source=source, enabled=(k=='on')))
+ batch_results = build_batch('strength_cases', batch_specs)
+ for name in CASES:
+  pair={k:batch_results[(name, k)] for k in ('off','on')}
   if legacy:
    expected_cursor=name not in ('escaped_index','mutated_base','escaped_base')
    assert ('; strength cursor' in pair['on']['assembly'])==expected_cursor,name

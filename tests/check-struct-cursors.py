@@ -157,10 +157,35 @@ def main():
     report = {}
     OUT.mkdir(parents=True, exist_ok=True)
     strength.OUT = OUT
+    batch_specs = []
 
     for name, source in CASES.items():
         host_reference(name, source)
-        pair = measure(name, source, report)
+
+        for kind in ('off', 'on'):
+            batch_specs.append(dict(key=('case', name, kind), name=name, source=source, enabled=(kind == 'on'), indexed_dpage=True))
+
+        if args.baseline:
+            batch_specs.append(dict(key=('baseline', name), name=name + '-baseline', source=source, enabled=True,
+                                    indexed_dpage=True, compiler=args.baseline))
+
+    for name, (source, _) in REDUCTIONS.items():
+        host_reference(name, source)
+
+        for kind in ('off', 'on'):
+            batch_specs.append(dict(key=('red', name, kind), name=name, source=source, enabled=(kind == 'on'), indexed_dpage=True))
+
+    catalog = (ROOT / 'samples/structures_and_tables.c').read_text().replace(' __far ', ' ')
+    catalog_source = catalog.replace('const struct Item catalog', 'struct Item catalog')
+
+    for kind in ('off', 'on'):
+        batch_specs.append(dict(key=('catalog', kind), name='catalog', source=catalog_source, enabled=(kind == 'on'), indexed_dpage=True))
+
+    batch_results = strength.build_batch('struct_cursors_cases', batch_specs)
+
+    for name in CASES:
+        pair = {kind: batch_results[('case', name, kind)] for kind in ('off', 'on')}
+        report[name] = {kind: {key: row[key] for key in ('master_clocks', 'code_bytes')} for kind, row in pair.items()}
 
         if ir:
             check_ir_cursor(name, pair)
@@ -177,14 +202,11 @@ def main():
         if name == 'local_rom':
             assert 'lda z:$0000,x' not in pair['on']['assembly']
 
-        if args.baseline:
-            strength.build(name + '-baseline', source, True, indexed_dpage=True, compiler=args.baseline)
-
         print('PASS struct cursor ' + name, flush=True)
 
-    for name, (source, selected) in REDUCTIONS.items():
-        host_reference(name, source)
-        pair = measure(name, source, report)
+    for name, (_, selected) in REDUCTIONS.items():
+        pair = {kind: batch_results[('red', name, kind)] for kind in ('off', 'on')}
+        report[name] = {kind: {key: row[key] for key in ('master_clocks', 'code_bytes')} for kind, row in pair.items()}
 
         if ir:
             check_ir_reduction(name, pair, selected)
@@ -199,8 +221,8 @@ def main():
 
         print('PASS counted reduction ' + name, flush=True)
 
-    catalog = (ROOT / 'samples/structures_and_tables.c').read_text().replace(' __far ', ' ')
-    pair = measure('catalog', catalog.replace('const struct Item catalog', 'struct Item catalog'), report)
+    pair = {kind: batch_results[('catalog', kind)] for kind in ('off', 'on')}
+    report['catalog'] = {kind: {key: row[key] for key in ('master_clocks', 'code_bytes')} for kind, row in pair.items()}
 
     if ir:
         check_ir_reduction('catalog', pair, True)

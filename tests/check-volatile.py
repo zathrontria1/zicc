@@ -96,22 +96,40 @@ _vector:
 
     assert '    sty z:$05' not in accumulator_width.select(body.replace('    ply\n', ''))
 
+def _region_snes_config(region):
+    config = SnesConfig()
+    config.Region = 1 if region == 'ntsc' else 2
+    config.Port1.Type = 1
+    config.DisableFrameSkipping = True
+    config.RamPowerOnState = 1
+    config.GsuClockSpeed = 100
+    config.BsxCustomDate = -1
+    for i in range(8):
+        config.ChannelVolumes[i] = 100
+    return config
+
+
+def _run_worker_rom(rom, region, home):
+    home.mkdir(parents=True, exist_ok=True)
+    lua = home / 'check.lua'
+    script = lua.read_text()
+    core = Core(home)
+    try:
+        config = _region_snes_config(region)
+        core.bind('SetSnesConfig', None, SnesConfig)(config)
+        core.load(rom, lua, script)
+        core.start()
+        result = core.wait_for('PASS', 60)
+        print(WORKER_RESULT + json.dumps(result), flush=True)
+    finally:
+        core.close_with_log(home / 'check.log')
+
+
 def execute(name,rom,labels,extra,expected=0,console=False,manual=False):
     reports={}
     worker=sys.argv[2:] if len(sys.argv)>1 and sys.argv[1]=='--worker' else None
     if worker and worker[0]!=name:return reports
-    for region in ('ntsc','pal'):
-        if worker and worker[1]!=region:continue
-        if not worker:
-            result=c.run([sys.executable,Path(__file__),'--worker',name,region],timeout=90)
-            rows = [line.removeprefix(WORKER_RESULT) for line in result.stdout.splitlines()
-                    if line.startswith(WORKER_RESULT)]
-            assert len(rows) == 1, result.stdout + result.stderr
-            reports[region] = json.loads(rows[0])
-            print('PASS volatile '+name+' '+region,flush=True)
-            continue
-        home=OUT/name/region;home.mkdir(parents=True,exist_ok=True)
-        script=f"""
+    script=f"""
 local reads,writes,events=0,0,{{}}
 local nmis,acks,enables=0,0,0
 local entered=false
@@ -140,12 +158,28 @@ emu.addMemoryCallback(function()
  emu.breakExecution()
 end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
 """
+    for region in ('ntsc','pal'):
+        if worker and worker[1]!=region:continue
+        home=OUT/name/region
+        config=_region_snes_config(region)
+        if not worker:
+            cached = Core.cached_wait_for(rom, script, 'PASS', config_bytes=bytes(config))
+            if cached is not None:
+                reports[region] = cached
+                print('PASS volatile '+name+' '+region,flush=True)
+                continue
+            home.mkdir(parents=True,exist_ok=True)
+            (home/'check.lua').write_text(script)
+            result=c.run([sys.executable,Path(__file__),'--worker-run',str(rom),region,str(home)],timeout=90)
+            rows = [line.removeprefix(WORKER_RESULT) for line in result.stdout.splitlines()
+                    if line.startswith(WORKER_RESULT)]
+            assert len(rows) == 1, result.stdout + result.stderr
+            reports[region] = json.loads(rows[0])
+            print('PASS volatile '+name+' '+region,flush=True)
+            continue
+        home.mkdir(parents=True,exist_ok=True)
         core=Core(home)
         try:
-            config=SnesConfig();config.Region=1 if region=='ntsc' else 2
-            config.Port1.Type=1;config.DisableFrameSkipping=True;config.RamPowerOnState=1
-            config.GsuClockSpeed=100;config.BsxCustomDate=-1
-            for i in range(8):config.ChannelVolumes[i]=100
             core.bind('SetSnesConfig',None,SnesConfig)(config)
             core.load(rom,home/'check.lua',script);core.start()
             reports[region]=core.wait_for('PASS',60)
@@ -156,6 +190,9 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
     return reports
 
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == '--worker-run':
+        _run_worker_rom(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+        return
     OUT.mkdir(parents=True,exist_ok=True);c.OUT=OUT;report={}
     check_accumulator_width()
     check_interrupt_word_register()

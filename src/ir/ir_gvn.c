@@ -8830,6 +8830,7 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
     uint32_t nb;
     uint32_t i;
     int alg_changed = 0;
+    int uses_dirty = 0;
 
     if (!f || f->block_count == 0) {
         return;
@@ -8845,11 +8846,13 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
             step = 1;
             alg_changed = 1;
             ir_func_recompute_uses(f);
+            uses_dirty = 0;
         }
 
         if (thread_phi_cond_br(f)) {
             step = 1;
             alg_changed = 1;
+            uses_dirty = 0;
         }
 
         if (!step) {
@@ -8857,20 +8860,36 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
         }
     }
 
-    ir_func_recompute_uses(f);
+    if (uses_dirty) {
+        ir_func_recompute_uses(f);
+        uses_dirty = 0;
+    }
+
     combine_entry_arguments(f, p);
 
     if (!p || !p->no_strength_reduction) {
-        ir_func_rebuild_cfg(f);
-        ir_func_recompute_uses(f);
+        int interval_changed = 0;
+
+        if (!f->cfg_valid) {
+            ir_func_rebuild_cfg(f);
+        }
+
+        if (uses_dirty) {
+            ir_func_recompute_uses(f);
+            uses_dirty = 0;
+        }
 
         for (i = 0; i < f->block_count; ++i) {
             if (fold_word_interval(f, f->blocks[i]) || fold_saturating_subtract(f, f->blocks[i])) {
                 alg_changed = 1;
+                interval_changed = 1;
+                uses_dirty = 1;
             }
         }
 
-        ir_func_rebuild_cfg(f);
+        if (interval_changed || !f->cfg_valid) {
+            ir_func_rebuild_cfg(f);
+        }
 
         for (i = 0; i < f->block_count; ++i) {
             IrBlock *block = f->blocks[i];
@@ -8882,6 +8901,7 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
                 if (fold_constant_phi_offset(f, block, inst)) {
                     alg_changed = 1;
                     ir_func_recompute_uses(f);
+                    uses_dirty = 0;
                 }
 
                 inst = next;
@@ -8898,6 +8918,7 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
                 if (reuse_param_of_op(f, block, inst)) {
                     alg_changed = 1;
                     ir_func_recompute_uses(f);
+                    uses_dirty = 0;
                 }
 
                 inst = next;
@@ -8908,18 +8929,23 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
     if (fold_bit_collector_diamonds(f)) {
         alg_changed = 1;
         ir_func_recompute_uses(f);
+        uses_dirty = 0;
     }
 
     if (hoist_common_arm_prefixes(f)) {
         alg_changed = 1;
         ir_func_recompute_uses(f);
+        uses_dirty = 0;
     }
 
     ir_func_compute_doms(f);
     nb = f->block_count;
 
     if (p && !p->no_body_optimizations && !p->no_strength_reduction) {
-        ir_func_recompute_uses(f);
+        if (uses_dirty) {
+            ir_func_recompute_uses(f);
+            uses_dirty = 0;
+        }
 
         for (i = 0; i < nb; ++i) {
             if (f->blocks[i]->reachable &&
@@ -8929,13 +8955,17 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
                 ir_func_compute_doms(f);
                 nb = f->block_count;
                 alg_changed = 1;
+                uses_dirty = 1;
                 break;
             }
         }
     }
 
     if (!p || (!p->no_copy_selection && !p->no_body_optimizations)) {
-        ir_func_recompute_uses(f);
+        if (uses_dirty) {
+            ir_func_recompute_uses(f);
+            uses_dirty = 0;
+        }
 
         for (i = 0; i < nb; ++i) {
             IrBlock *block = f->blocks[i];
@@ -8948,6 +8978,7 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
                     project_local_snapshot(f, block, inst))) {
                     alg_changed = 1;
                     ir_func_recompute_uses(f);
+                    uses_dirty = 0;
                 }
 
                 inst = next;

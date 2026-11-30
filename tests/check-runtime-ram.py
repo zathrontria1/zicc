@@ -109,7 +109,7 @@ int main(void){void *p;clock_t start=clock();
 '''
 
 
-def stage_worker(stage,region):
+def _stage_spec(stage, region):
     stem=OUT/f'stage{stage}'
     sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     manifest=json.loads(stem.with_suffix('.allocation.json').read_text())
@@ -157,10 +157,15 @@ emu.addMemoryCallback(function()
  emu.log('PASS runtime bank stage {stage} {region} transitions='..completed);emu.breakExecution()
 end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
+    cfg=SnesConfig();cfg.Region=1 if region=='ntsc' else 2;cfg.Port1.Type=1;cfg.DisableFrameSkipping=True;cfg.RamPowerOnState=1;cfg.GsuClockSpeed=100;cfg.BsxCustomDate=-1
+    for i in range(8):cfg.ChannelVolumes[i]=100
+    return stem, home, script, cfg
+
+
+def stage_worker(stage,region):
+    stem, home, script, cfg = _stage_spec(stage, region)
     lua=home/'check.lua';lua.write_text(script);core=Core(home)
     try:
-        cfg=SnesConfig();cfg.Region=1 if region=='ntsc' else 2;cfg.Port1.Type=1;cfg.DisableFrameSkipping=True;cfg.RamPowerOnState=1;cfg.GsuClockSpeed=100;cfg.BsxCustomDate=-1
-        for i in range(8):cfg.ChannelVolumes[i]=100
         core.bind('SetSnesConfig',None,SnesConfig)(cfg)
         core.load(stem.with_suffix('.sfc'),lua,script);core.start();log=core.wait_for('PASS runtime bank',60)
         print(next(x for x in log.splitlines() if x.startswith('PASS ')),flush=True)
@@ -189,7 +194,13 @@ def main():
         with raw.with_suffix('.labels').open('a') as f:f.write(f'al {address+1:06X} ._bank_resume\n')
         c.run([ROOT/'build/romtool.exe',raw,raw.with_suffix('.sfc'),ROOT/'tests/title.txt'])
         for region in ('ntsc','pal'):
-            report[f'stage{stage}-{region}']=c.run([sys.executable,__file__,str(stage),region],timeout=90).stdout
+            stem, _, script, cfg = _stage_spec(stage, region)
+            cached = Core.cached_wait_for(stem.with_suffix('.sfc'), script, 'PASS runtime bank', config_bytes=bytes(cfg))
+            if cached is not None:
+                line = next(x for x in cached.splitlines() if x.startswith('PASS '))
+                report[f'stage{stage}-{region}'] = line + '\n'
+            else:
+                report[f'stage{stage}-{region}']=c.run([sys.executable,__file__,str(stage),region],timeout=90).stdout
             print(report[f'stage{stage}-{region}'].strip(),flush=True)
     (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')
     print('PASS runtime RAM allocation, all manual layouts, four stages and bank-transition NMIs')

@@ -75,55 +75,78 @@ def collect_results(args, plan):
     (args.output/'results.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def worker(args):
+def worker(args, rom_cache=None):
     rows = vectors(args.worker)[args.batch*4096:(args.batch+1)*4096]
     out = args.output.resolve() / args.worker / str(args.batch)
     out.mkdir(parents=True, exist_ok=True)
     support.OUT = out
     original_run = support.run
+
     def run(command, **kw):
         command = list(command)
+
         if Path(command[0]) == ROOT / 'build/zicc.exe':
             command[0] = args.compiler.resolve()
+
         return original_run(command, **kw)
+
     support.run = run
-    value_type = {'byte': 'unsigned char', 'signed-byte': 'signed char', 'word': 'unsigned int'}[args.worker]
-    source = f'{value_type} a,b; unsigned int p,uq,ur,valid; int sq,sr;\n'
-    source += 'int check(void){\n'
-    if args.worker == 'signed-byte':
-        source += 'if(a*b!=(int)p)return 1;if(valid){if(a/b!=sq)return 2;if(a%b!=sr)return 3;}\n'
+    cache_key = (args.worker, len(rows))
+    cached_build = rom_cache.get(cache_key) if rom_cache is not None else None
+
+    if cached_build is not None:
+        source, rom, labels = cached_build
     else:
-        source += 'if((unsigned int)a*b!=p)return 1;if(b){if(a/b!=uq)return 2;if(a%b!=ur)return 3;}\n'
-        if args.worker == 'word':
-            source += 'if(valid){if((int)a/(int)b!=sq)return 4;if((int)a%(int)b!=sr)return 5;}\n'
-    source += 'return 0;}\n'
-    source += f'int main(void){{unsigned int i;for(i=0;;i++){{if(check())return 1;if(i=={len(rows)-1}U)break;}}return 0;}}\n'
-    workspace = out / 'workspace.s'
-    workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'
-                         '__arith_lhs: .res 4\n__arith_rhs: .res 28\n')
-    run([support.CC65 / 'ca65.exe', '-o', out / 'workspace.o', workspace])
-    _, rom, labels = support.compile_case(args.worker, source,
-        extra_objects=(out / 'workspace.o', args.runtime_object.resolve()))
-    assembly = (out / (args.worker + '.s')).read_text()
-    if args.expect_widths:
-        required = {'byte': ('__mul8', '__udiv8'),
-                    'signed-byte': ('__mul16', '__sdivmod16'),
-                    'word': ('__mul16', '__udiv16', '__sdivmod16')}[args.worker]
-        for name in required:
-            if name == '__mul8':
-                hardware_multiply = ('sta f:$004202' in assembly and
-                                     'sta f:$004203' in assembly)
-                assert '.import __mul8\n' in assembly or hardware_multiply, name
-            else:
-                assert '.import ' + name + '\n' in assembly, name
-        assert not re.search(r'\.import __(?:mul|[su]div|[su]mod)32\b', assembly), assembly
+        value_type = {'byte': 'unsigned char', 'signed-byte': 'signed char', 'word': 'unsigned int'}[args.worker]
+        source = f'{value_type} a,b; unsigned int p,uq,ur,valid; int sq,sr;\n'
+        source += 'int check(void){\n'
+
+        if args.worker == 'signed-byte':
+            source += 'if(a*b!=(int)p)return 1;if(valid){if(a/b!=sq)return 2;if(a%b!=sr)return 3;}\n'
+        else:
+            source += 'if((unsigned int)a*b!=p)return 1;if(b){if(a/b!=uq)return 2;if(a%b!=ur)return 3;}\n'
+
+            if args.worker == 'word':
+                source += 'if(valid){if((int)a/(int)b!=sq)return 4;if((int)a%(int)b!=sr)return 5;}\n'
+
+        source += 'return 0;}\n'
+        source += f'int main(void){{unsigned int i;for(i=0;;i++){{if(check())return 1;if(i=={len(rows)-1}U)break;}}return 0;}}\n'
+        workspace = out / 'workspace.s'
+        workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'
+                             '__arith_lhs: .res 4\n__arith_rhs: .res 28\n')
+        run([support.CC65 / 'ca65.exe', '-o', out / 'workspace.o', workspace])
+        _, rom, labels = support.compile_case(args.worker, source,
+            extra_objects=(out / 'workspace.o', args.runtime_object.resolve()))
+        assembly = (out / (args.worker + '.s')).read_text()
+
+        if args.expect_widths:
+            required = {'byte': ('__mul8', '__udiv8'),
+                        'signed-byte': ('__mul16', '__sdivmod16'),
+                        'word': ('__mul16', '__udiv16', '__sdivmod16')}[args.worker]
+
+            for name in required:
+                if name == '__mul8':
+                    hardware_multiply = ('sta f:$004202' in assembly and
+                                         'sta f:$004203' in assembly)
+                    assert '.import __mul8\n' in assembly or hardware_multiply, name
+                else:
+                    assert '.import ' + name + '\n' in assembly, name
+
+            assert not re.search(r'\.import __(?:mul|[su]div|[su]mod)32\b', assembly), assembly
+
+        if rom_cache is not None:
+            rom_cache[cache_key] = (source, rom, labels)
+
+    support.run = original_run
     rows_text = ','.join('{' + ','.join(map(str, row)) + '}' for row in rows)
     addresses = [labels[n] for n in ('a','b','p','uq','ur','sq','sr','valid')]
     assignments = ''.join(f'{"byte" if i<2 and args.worker!="word" else "word"}({address},c[{i+1}]);'
                           for i,address in enumerate(addresses))
+
     if args.expect_widths:
         # Narrow helpers must not depend on zero-filled unused upper words
         assignments += f'word({labels["_arith_lhs"]+2},0xa55a~index);word({labels["_arith_rhs"]+2},0x5aa5~index);word({labels["_arith_lhs"]+10},0xc33c~index);'
+
     if not args.expect_widths:
         byte_limit = 127 if args.worker == 'signed-byte' else 255
         expected_mul = sum(4 if 'mul32_byte' in labels and b <= byte_limit else 10
@@ -132,7 +155,9 @@ def worker(args):
         expected_mul = len(rows)
     else:
         expected_mul = sum(1 + (0 < a >> 8 < 255) + (0 < b >> 8 < 255) for a,b,*_ in rows)
+
     expected_div = 0
+
     for a,b,_,_,_,_,_,valid in rows:
         if args.worker == 'byte':
             expected_div += b != 0
@@ -141,6 +166,7 @@ def worker(args):
         else:
             sb = b if b < 32768 else b-65536
             expected_div += int(0 < b <= 255) + int(valid and abs(sb) <= 255)
+
     script = f'''local cases={{{rows_text}}}
 local index,muls,divs=0,0,0
 local trigger,kind=0,''
@@ -187,22 +213,35 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
 '''
     scriptfile = out / 'measure.lua'
     scriptfile.write_text(script)
-    core = Core(out / 'home')
-    try:
-        core.load(rom, scriptfile, script)
-        core.start()
-        log = core.wait_for('DONE', 60)
-        match = re.search(r'PASS (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)', log)
-        assert match, log
-        result = dict(zip(('cases','multiply_writes','divide_writes','minimum_multiply_clocks','minimum_divide_clocks','master_clocks'), map(int,match.groups())))
-        result.update(compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest(),
-                      runtime_sha256=hashlib.sha256(args.runtime_object.read_bytes()).hexdigest(),
-                      source_sha256=hashlib.sha256(source.encode()).hexdigest(),
-                      vectors_sha256=hashlib.sha256(rows_text.encode()).hexdigest(), poisoned_high_words=args.expect_widths, emulator=core.version)
-        (out / 'results.json').write_text(json.dumps(result,indent=2)+'\n')
-        print(args.worker, args.batch, result['cases'], result['master_clocks'], flush=True)
-    finally:
-        core.close_with_log(out / 'measure.log')
+    cached_log = Core.cached_wait_for(rom, script, 'DONE')
+
+    if cached_log is not None:
+        log = cached_log
+        version = '2.1.1'
+        emulated_live = False
+    else:
+        core = Core(out / 'home')
+
+        try:
+            core.load(rom, scriptfile, script)
+            core.start()
+            log = core.wait_for('DONE', 60)
+            version = core.version
+        finally:
+            core.close_with_log(out / 'measure.log')
+
+        emulated_live = True
+
+    match = re.search(r'PASS (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)', log)
+    assert match, log
+    result = dict(zip(('cases','multiply_writes','divide_writes','minimum_multiply_clocks','minimum_divide_clocks','master_clocks'), map(int,match.groups())))
+    result.update(compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest(),
+                  runtime_sha256=hashlib.sha256(args.runtime_object.read_bytes()).hexdigest(),
+                  source_sha256=hashlib.sha256(source.encode()).hexdigest(),
+                  vectors_sha256=hashlib.sha256(rows_text.encode()).hexdigest(), poisoned_high_words=args.expect_widths, emulator=version)
+    (out / 'results.json').write_text(json.dumps(result,indent=2)+'\n')
+    print(args.worker, args.batch, result['cases'], result['master_clocks'], flush=True)
+    return emulated_live
 
 
 def main():
@@ -212,29 +251,56 @@ def main():
     parser.add_argument('--output', type=Path, default=Path(os.environ.get('ZICC_LOGS_DIR', 'logs')).resolve() / 'small-integer-check')
     parser.add_argument('--worker', choices=('byte','signed-byte','word'))
     parser.add_argument('--batch', type=int)
+    parser.add_argument('--batch-end', type=int)
     parser.add_argument('--expect-widths', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--list-batches', action='store_true', help='print the batch manifest without running tests')
     mode.add_argument('--collect', action='store_true', help='collect successful batch results by test type and batch number')
     args = parser.parse_args()
+
     if args.batch is not None and not args.worker:
         parser.error('--batch requires --worker')
+
     if args.list_batches:
         print(json.dumps(batch_plan(args.worker)))
         return
+
     if args.collect:
         collect_results(args, batch_plan(args.worker))
         return
+
     if args.worker and args.batch is not None:
-        worker(args)
+        end = args.batch if args.batch_end is None else args.batch_end
+        rom_cache = {}
+        emulated_live = False
+
+        for batch in range(args.batch, end + 1):
+            if emulated_live:
+                # MesenCore.dll can only be initialized once per process
+                command = [sys.executable, __file__, '--compiler', str(args.compiler),
+                           '--runtime-object', str(args.runtime_object), '--output', str(args.output),
+                           '--worker', args.worker, '--batch', str(batch)]
+
+                if args.expect_widths:
+                    command.append('--expect-widths')
+
+                subprocess.run(command, check=True)
+                continue
+
+            args.batch = batch
+            emulated_live = worker(args, rom_cache=rom_cache)
     else:
         plan = batch_plan(args.worker)
+
         for item in plan:
             command = [sys.executable,__file__,'--compiler',str(args.compiler),'--runtime-object',str(args.runtime_object),
                        '--output',str(args.output),'--worker',item['kind'],'--batch',str(item['batch'])]
+
             if args.expect_widths:
                 command.append('--expect-widths')
+
             subprocess.run(command,check=True)
+
         collect_results(args, plan)
 
 

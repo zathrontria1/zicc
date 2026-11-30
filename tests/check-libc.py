@@ -6,6 +6,21 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('compiler',ROOT/'tests/check-compiler.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
 c.OUT=Path(os.environ.get('ZICC_LOGS_DIR', 'logs')).resolve() / 'libc-check';c.OUT.mkdir(parents=True,exist_ok=True)
+def _pal_snes_config():
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from mesen_core import SnesConfig
+    config = SnesConfig()
+    config.Region = 2
+    config.Port1.Type = 1
+    config.DisableFrameSkipping = True
+    config.RamPowerOnState = 1
+    config.GsuClockSpeed = 100
+    config.BsxCustomDate = -1
+    for i in range(8):
+        config.ChannelVolumes[i] = 100
+    return config
+
+
 # Core instances are isolated by process; run each PAL ROM in its own worker
 if len(sys.argv)>1 and sys.argv[1]=='--pal-rom':
  sys.path.insert(0,str(ROOT/'tools'))
@@ -14,8 +29,7 @@ if len(sys.argv)>1 and sys.argv[1]=='--pal-rom':
  script=rom.with_suffix('.lua').read_text().replace("print('PASS')","emu.log('PASS')").replace("emu.stop(bad and 1 or 0)","emu.breakExecution()")
  core=Core(home)
  try:
-  config=SnesConfig();config.Region=2;config.Port1.Type=1;config.DisableFrameSkipping=True;config.RamPowerOnState=1;config.GsuClockSpeed=100;config.BsxCustomDate=-1
-  for i in range(8):config.ChannelVolumes[i]=100
+  config=_pal_snes_config()
   core.bind('SetSnesConfig',None,SnesConfig)(config)
   core.load(rom,home/'test.lua',script);core.start();core.wait_for('PASS',60)
   log=core.log();assert 'FAIL' not in log,log
@@ -25,6 +39,13 @@ if len(sys.argv)>1 and sys.argv[1]=='--pal-rom':
 original_emulate=c.emulate
 def both_regions(rom,labels,expected):
  result=original_emulate(rom,labels,expected)
+ sys.path.insert(0,str(ROOT/'tools'))
+ from mesen_core import Core
+ script=rom.with_suffix('.lua').read_text().replace("print('PASS')","emu.log('PASS')").replace("emu.stop(bad and 1 or 0)","emu.breakExecution()")
+ cached=Core.cached_wait_for(rom,script,'PASS',config_bytes=bytes(_pal_snes_config()))
+ if cached is not None:
+  assert 'FAIL' not in cached,cached
+  return result+'PASS PAL '+rom.stem+'\n'
  result+=c.run([sys.executable,__file__,'--pal-rom',rom],timeout=90).stdout
  return result
 c.emulate=both_regions

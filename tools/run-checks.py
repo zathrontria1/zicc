@@ -12,6 +12,7 @@ import json
 import re
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sqlite3
 import sys
@@ -195,13 +196,37 @@ def plan_tasks(commands, env, wanted_parts=None):
                               check=True,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
         return json.loads(result.stdout)
 
+    # Fetch all suite manifests concurrently instead of serial subprocess startup
+    manifest_queries = []
+    for name, command in commands:
+        if wanted_parts and name not in PART_SUITES:
+            continue
+        if name in PART_SUITES:
+            manifest_queries.append((name, command, '--list-parts'))
+            if name == 'compiler' and (not wanted_parts or 'banked-rom' in wanted_parts):
+                manifest_queries.append(('banked-rom', [sys.executable, 'tests/check-banked-rom.py'], '--list-parts'))
+        elif name == 'frames':
+            manifest_queries.append((name, command, '--list-parts'))
+        elif name == 'small-integers':
+            manifest_queries.append((name, command, '--list-batches'))
+
+    manifests = {}
+    if len(manifest_queries) >= 2:
+        with ThreadPoolExecutor(max_workers=min(len(manifest_queries), 8)) as pool:
+            futures = {pool.submit(manifest, cmd, flag): key for key, cmd, flag in manifest_queries}
+            for future, key in futures.items():
+                manifests[key] = future.result()
+    else:
+        for key, cmd, flag in manifest_queries:
+            manifests[key] = manifest(cmd, flag)
+
     for name,command in commands:
         # With --part, suites without parts have nothing to pick, so skip them
         if wanted_parts and name not in PART_SUITES:
             continue
 
         if name in PART_SUITES:
-            parts=manifest(command,'--list-parts')
+            parts=manifests[name]
             if not parts or len(set(parts))!=len(parts):raise RuntimeError('invalid part manifest')
 
             if wanted_parts:
@@ -215,7 +240,7 @@ def plan_tasks(commands, env, wanted_parts=None):
                     tasks.append(dict(name=prefix+'-setup',suite=name,part=part,command=base+['--setup'],expand=base,prefix=prefix))
                 elif name=='compiler' and part=='banked-rom':
                     base=[sys.executable,'tests/check-banked-rom.py']
-                    for child in manifest(base,'--list-parts'):
+                    for child in manifests['banked-rom']:
                         tasks.append(dict(name=prefix+'-'+child,suite=name,part=part,command=base+['--part',child]))
                 elif name=='compiler' and (part in STAGED_PARTS or part=='decimal-assembly'):
                     base=([sys.executable,'tests/check-decimal-assembly.py'] if part=='decimal-assembly'
@@ -226,17 +251,47 @@ def plan_tasks(commands, env, wanted_parts=None):
                     tasks.append(dict(name=prefix,suite=name,part=part,command=command+['--part',part],
                         env={'ZICC_COMPILER_CHECK_OUT':str(LOGS/'compiler-check'/part)} if name=='compiler' else {}))
         elif name=='frames':
-            parts=manifest(command,'--list-parts')
+            parts=manifests[name]
             children=[dict(name=name+'-'+part,suite=name,part=part,command=command+['--worker',part]) for part in parts]
             tasks+=children
             tasks.append(dict(name=name+'-collect',suite=name,command=command+['--collect'],
                               requires=[t['name'] for t in children],stage='collect'))
         elif name=='small-integers':
-            batches=manifest(command,'--list-batches')
+            batches=manifests[name]
             if not batches:raise RuntimeError('empty arithmetic manifest')
-            children=[dict(name=f"{name}-{item['kind']}-{item['batch']:02d}",suite=name,
-                           command=command+['--worker',item['kind'],'--batch',str(item['batch'])],batch=item)
-                      for item in batches]
+            uncached = env.get('ZICC_RUN_CACHE') == '0'
+            chunk_size = 1 if uncached else 8
+            grouped = {}
+            order = []
+
+            for item in batches:
+                kind = item['kind']
+
+                if kind not in grouped:
+                    grouped[kind] = []
+                    order.append(kind)
+
+                grouped[kind].append(item['batch'])
+
+            children = []
+
+            for kind in order:
+                nums = grouped[kind]
+
+                for start in range(0, len(nums), chunk_size):
+                    chunk = nums[start:start + chunk_size]
+                    first_b, last_b = chunk[0], chunk[-1]
+                    arguments = ['--worker', kind, '--batch', str(first_b)]
+                    label = f'{name}-{kind}-{first_b:02d}'
+
+                    if last_b != first_b:
+                        arguments += ['--batch-end', str(last_b)]
+                        label += f'..{last_b:02d}'
+
+                    task_entry = dict(name=label, suite=name, command=command + arguments,
+                                      batch=dict(kind=kind, batch=first_b, batch_end=last_b))
+                    children.append(task_entry)
+
             if len({t['name'] for t in children})!=len(children):raise RuntimeError('duplicate batches')
             tasks+=children
             tasks.append(dict(name=name+'-collect',suite=name,command=command+['--collect'],
@@ -262,8 +317,8 @@ def expand_tasks(task, env):
     uncached = env.get('ZICC_RUN_CACHE') == '0'
     if workers and 'mode' in workers[0] and 'name' in workers[0]:
         # Each batch needs its own process when emulated live, and a cached range that
-        # misses runs its batches one after another, so keep ranges small
-        chunk_size = 1 if uncached else 8
+        # misses runs its batches one after another, so keep ranges bounded
+        chunk_size = 1 if uncached else 16
         grouped = {}
         order = []
         for item in workers:
@@ -303,10 +358,11 @@ def expand_tasks(task, env):
 
 
 def previous_durations():
-    # Most recent completed run containing each job, including partial selections
+    # Most recent completed runs containing each job; cap scan so old log archives do not slow startup
     durations={}
-    history = (LOGS / 'check').glob('*/summary.json')
-    for path in sorted(history,key=lambda p:p.stat().st_mtime,reverse=True):
+    history = sorted((LOGS / 'check').glob('*/summary.json'),
+                     key=lambda p: p.stat().st_mtime, reverse=True)[:25]
+    for path in history:
         try:rows=json.loads(path.read_text())['tasks']
         except (OSError,ValueError,KeyError):continue
         for row in rows:
@@ -374,6 +430,8 @@ def main():
     parser.add_argument('--part', action='append',
                         help='run only this part of the compiler or strength suite (repeat to select more). '
                              'List them with tests/check-compiler.py --list-parts')
+    parser.add_argument('--profile-launches', action='store_true',
+                        help='record per-tool subprocess counts and durations into launch-profile.json')
     parser.add_argument('--ir', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:
@@ -394,6 +452,11 @@ def main():
     setup_seconds = time.perf_counter() - started
     env['ZICC_VERIFICATION_RUN_ID']=output.name+'-'+str(time.time_ns())
     env['ZICC_RUN_CACHE'] = '0' if args.no_cache else '1'
+    launch_profile_dir = output / 'launch-profiles' if args.profile_launches else None
+
+    if launch_profile_dir is not None:
+        launch_profile_dir.mkdir(parents=True, exist_ok=True)
+        env['ZICC_LAUNCH_PROFILE_DIR'] = str(launch_profile_dir)
     # Precompute SHA256 for large shared tools/DLLs once so 850+ child processes skip re-hashing
     precomputed = {}
     tool_paths = [
@@ -402,10 +465,10 @@ def main():
         Path('C:/bin/cc65/bin/od65.exe'), Path('C:/bin/Mesen/Mesen.exe'),
         Path(os.environ.get('MESEN_CORE_DLL', 'D:/dev/dragon/tools/mesen/MesenCore.dll')),
     ]
-    cl_path = next((Path(d) / 'cl.exe' for d in env.get('PATH', '').split(os.pathsep)
-                    if d and (Path(d) / 'cl.exe').is_file()), None)
-    if cl_path is not None:
-        tool_paths.append(cl_path)
+    cl_found = shutil.which('cl.exe', path=env.get('PATH', ''))
+
+    if cl_found:
+        tool_paths.append(Path(cl_found))
     for tool_path in tool_paths:
         if tool_path.is_file():
             resolved = tool_path.resolve()
@@ -530,6 +593,45 @@ def main():
                    compiler_sha256=sha256(ROOT / 'build/zicc.exe'), suites=ordered,
                    tasks=[results[task['name']] for task in tasks])
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+
+    if launch_profile_dir is not None:
+        by_tool = {}
+        by_job = {}
+
+        for record_path in sorted(launch_profile_dir.glob('*.json')):
+            try:
+                record = json.loads(record_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+
+            job_name = record.get('job', 'unknown')
+            job_totals = by_job.setdefault(job_name, {})
+
+            for tool, stats in record.get('tools', {}).items():
+                count = int(stats.get('count', 0))
+                secs = float(stats.get('seconds', 0.0))
+                agg = by_tool.setdefault(tool, {'count': 0, 'seconds': 0.0})
+                agg['count'] += count
+                agg['seconds'] += secs
+                jagg = job_totals.setdefault(tool, {'count': 0, 'seconds': 0.0})
+                jagg['count'] += count
+                jagg['seconds'] += secs
+
+        profile_report = {
+            'by_tool': {
+                name: {'count': v['count'], 'seconds': round(v['seconds'], 3)}
+                for name, v in sorted(by_tool.items(), key=lambda kv: -kv[1]['seconds'])
+            },
+            'by_job': by_job,
+        }
+        (output / 'launch-profile.json').write_text(
+            json.dumps(profile_report, indent=2) + '\n', encoding='utf-8')
+        top_tools = list(profile_report['by_tool'].items())[:8]
+
+        if top_tools:
+            parts_str = ', '.join(f"{n}={v['count']}x/{v['seconds']:.1f}s" for n, v in top_tools)
+            print(f'Launch profile (top tools): {parts_str}', flush=True)
+
     if tasks and not args.cache_trace:
         cache_db.unlink()
     failed = sum(row['exit_code'] != 0 for row in ordered)

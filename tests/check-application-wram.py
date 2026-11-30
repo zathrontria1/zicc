@@ -36,7 +36,41 @@ def build(name, sources, *options, checkout=ROOT):
 
 
 def reject(command, name, diagnostic):
-    proc = subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True, timeout=180)
+    str_cmd = [str(a) for a in command]
+
+    if len(str_cmd) > 1 and Path(str_cmd[1]).name == 'build-rom.py' and Path(str_cmd[1]).resolve() == (ROOT / 'tools/build-rom.py').resolve():
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+
+        builder = c._load_build_rom()
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        failed_text = None
+
+        try:
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                builder.main(str_cmd[2:])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+
+            if code != 0:
+                extra = exc.code if isinstance(exc.code, str) else ''
+                failed_text = stdout_buf.getvalue() + stderr_buf.getvalue() + extra
+        except (RuntimeError, ValueError) as exc:
+            failed_text = stdout_buf.getvalue() + stderr_buf.getvalue() + str(exc)
+
+        assert failed_text is not None and diagnostic in failed_text, (name, command, failed_text or stdout_buf.getvalue() + stderr_buf.getvalue())
+        return
+
+    proc = None
+
+    if str_cmd and Path(str_cmd[0]).name.lower() in ('zicc.exe', 'zicc'):
+        import zicc_worker
+
+        proc = zicc_worker.run_zicc(str_cmd[0], str_cmd[1:], ROOT)
+
+    if proc is None:
+        proc = subprocess.run(str_cmd, cwd=ROOT, capture_output=True, text=True, timeout=180)
+
     assert proc.returncode and diagnostic in proc.stderr, (name, command, proc.stdout, proc.stderr)
 
 

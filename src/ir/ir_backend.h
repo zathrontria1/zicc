@@ -23,6 +23,7 @@ typedef struct {
 } IrEmitCallbacks;
 
 // Top-level compilation driver for one C function
+void ir_driver_reset_caches(void);
 void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
                          const IrEmitCallbacks *cb, void *ctx);
 void ir_seed_static_ranges(Parser *p);
