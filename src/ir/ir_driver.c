@@ -3,6 +3,7 @@
 #include "ir_backend.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     KnownValue value;
@@ -78,22 +79,82 @@ void ir_seed_static_ranges(Parser *p)
         }
     }
 
+    IrArgumentRange non_target_joined[MAX_TARGETS][MAX_RANGE_ARGS] = {0};
+    int any_pure_const = 0;
+
     for (unsigned round = 0; round < 2u; ++round) {
         IrArgumentRange joined[MAX_TARGETS][MAX_RANGE_ARGS] = {0};
+        int any_changed = 0;
+
+        if (round > 0u && !any_pure_const) {
+            memcpy(joined, non_target_joined, sizeof joined);
+        }
 
         for (Function *f = p->functions; f; f = f->next) {
             Symbol *symbol = f->symbol;
             char reason[128];
             IrFunc *ir;
+            int is_target = 0;
+            int may_be_leaf;
 
             if (symbol->inline_omit ||
                 (symbol->inline_hint && !symbol->internal && !symbol->inline_external)) {
                 continue;
             }
 
+            for (unsigned i = 0; i < count; ++i) {
+                if (targets[i] == f) {
+                    is_target = 1;
+                    break;
+                }
+            }
+
+            may_be_leaf = symbol->defined && !symbol->noinline && !symbol->interrupt &&
+                          !symbol->variadic && strcmp(symbol->name, "main") != 0;
+
+            // When there are no internal IPA targets, only pure/discardable leaves need analysis
+            if (count == 0u && !may_be_leaf) {
+                continue;
+            }
+
+            // In round 1, non-target functions cannot change unless a callee became ipa_pure_const
+            if (round > 0u && !any_pure_const && !is_target) {
+                continue;
+            }
+
             ir = ir_lower_inlined_function(p, f, reason, sizeof reason);
             if (!ir) {
                 return;
+            }
+
+            if (!may_be_leaf && count > 0u) {
+                int calls_target = 0;
+
+                for (uint32_t bi = 0; bi < ir->block_count && !calls_target; ++bi) {
+                    for (const IrInst *ci = ir->blocks[bi]->first; ci; ci = ci->next) {
+                        if (ci->op == IR_CALL) {
+                            if (!ci->u.call.callee) {
+                                calls_target = 1;
+                            } else {
+                                for (unsigned i = 0; i < count; ++i) {
+                                    if (ci->u.call.callee == targets[i]->symbol) {
+                                        calls_target = 1;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (calls_target) {
+                            break;
+                        }
+                    }
+                }
+
+                if (!calls_target) {
+                    ir_func_destroy(ir);
+                    continue;
+                }
             }
 
             ir_apply_private_arguments(ir, 0);
@@ -114,8 +175,7 @@ void ir_seed_static_ranges(Parser *p)
             }
 
             // A straight-line scalar leaf can be discarded if all its work has no observable effects
-            if (symbol->defined && !symbol->noinline && !symbol->interrupt && !symbol->variadic &&
-                !ir->has_sret && strcmp(symbol->name, "main") != 0 && ir->block_count == 1u &&
+            if (may_be_leaf && !ir->has_sret && ir->block_count == 1u &&
                 ir->blocks[0]->last && ir->blocks[0]->last->op == IR_RET) {
                 int all_pure = 1;
                 int discardable = symbol->internal && !ir->has_volatile && !p->no_body_optimizations;
@@ -138,6 +198,7 @@ void ir_seed_static_ranges(Parser *p)
 
                     if (ret_i->op_count == 0u) {
                         f->ipa_pure_const = 1u;
+                        any_pure_const = 1;
                     } else if (ret_i->op_count == 1u) {
                         const IrValue *rv = &ir->values[ret_i->ops[0]];
 
@@ -145,6 +206,7 @@ void ir_seed_static_ranges(Parser *p)
                             ir_type_is_int(rv->type)) {
                             f->ipa_pure_const = 2u;
                             f->ipa_const_ret = rv->def_inst->u.imm.u64;
+                            any_pure_const = 1;
                         }
                     }
                 }
@@ -163,6 +225,11 @@ void ir_seed_static_ranges(Parser *p)
 
                         for (unsigned k = 0; k < inst->u.call.args.count && k < MAX_RANGE_ARGS; ++k) {
                             join_argument_range(&joined[i][k], &ir->values[inst->u.call.args.items[k]]);
+
+                            if (round == 0u && !is_target) {
+                                join_argument_range(&non_target_joined[i][k],
+                                                    &ir->values[inst->u.call.args.items[k]]);
+                            }
                         }
 
                         break;
@@ -173,11 +240,27 @@ void ir_seed_static_ranges(Parser *p)
             ir_func_destroy(ir);
         }
 
+        if (count == 0u) {
+            break;
+        }
+
         for (unsigned i = 0; i < count; ++i) {
             for (unsigned k = 0; k < MAX_RANGE_ARGS; ++k) {
+                int new_valid = joined[i][k].value.valid && !joined[i][k].unknown;
+
+                if (targets[i]->ipa_known_valid[k] != new_valid ||
+                    (new_valid && memcmp(&targets[i]->ipa_known[k], &joined[i][k].value,
+                                         sizeof(KnownValue)) != 0)) {
+                    any_changed = 1;
+                }
+
                 targets[i]->ipa_known[k] = joined[i][k].value;
-                targets[i]->ipa_known_valid[k] = joined[i][k].value.valid && !joined[i][k].unknown;
+                targets[i]->ipa_known_valid[k] = (uint8_t)new_valid;
             }
+        }
+
+        if (!any_changed) {
+            break;
         }
     }
 }
@@ -273,6 +356,40 @@ static uint32_t count_zir_insts(const IrFunc *f)
     return total;
 }
 
+// Every directed cycle contains an edge to a block with id <= source id
+static int ir_may_have_loops(const IrFunc *ir)
+{
+    for (uint32_t bi = 0; bi < ir->block_count; ++bi) {
+        const IrInst *last = ir->blocks[bi]->last;
+
+        if (!last) {
+            continue;
+        }
+
+        if (last->op == IR_BR) {
+            if (last->u.br.target <= bi) {
+                return 1;
+            }
+        } else if (last->op == IR_COND_BR) {
+            if (last->u.cond_br.true_target <= bi || last->u.cond_br.false_target <= bi) {
+                return 1;
+            }
+        } else if (last->op == IR_SWITCH) {
+            if (last->u.sw.default_target <= bi) {
+                return 1;
+            }
+
+            for (uint32_t c = 0; c < last->u.sw.case_count; ++c) {
+                if (last->u.sw.cases[c].target <= bi) {
+                    return 1;
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
 static uint32_t count_mir_insts(const MirFunc *mf)
 {
     uint32_t total = 0;
@@ -338,6 +455,111 @@ static uint64_t driver_type_mask(IrType t)
     }
 
     return (1ULL << (bytes * 8u)) - 1ULL;
+}
+
+enum { FOLD_NEG_MAX_ARGS = 16u, FOLD_NEG_BUCKETS = 1024u, FOLD_NEG_MASK = FOLD_NEG_BUCKETS - 1u };
+
+typedef struct {
+    uint8_t kind;
+    uint8_t type;
+    uint8_t as;
+    uint8_t flags;
+    uint64_t val;
+    const Symbol *sym;
+} FoldArgSig;
+
+typedef struct {
+    const Parser *parser;
+    const Function *callee;
+    uint32_t argc;
+    uint8_t void_result;
+    uint8_t depth;
+    uint32_t hash;
+    FoldArgSig args[FOLD_NEG_MAX_ARGS];
+} FoldNegEntry;
+
+static FoldNegEntry fold_neg_cache[FOLD_NEG_BUCKETS];
+
+static int build_fold_neg_key(const Parser *p, const Function *cf, const IrFunc *ir,
+                              const IrInst *call, int depth, FoldNegEntry *out)
+{
+    uint32_t argc = call->u.call.args.count;
+    uint32_t h = 2166136261u;
+
+    if (argc > FOLD_NEG_MAX_ARGS) {
+        return 0;
+    }
+
+    memset(out, 0, sizeof *out);
+    out->parser = p;
+    out->callee = cf;
+    out->argc = argc;
+    out->void_result = (uint8_t)(call->result == IR_VAL_NONE);
+    out->depth = (uint8_t)depth;
+    h = (h ^ (uint32_t)(uintptr_t)cf) * 16777619u;
+    h = (h ^ argc) * 16777619u;
+    h = (h ^ out->void_result) * 16777619u;
+    h = (h ^ out->depth) * 16777619u;
+
+    for (uint32_t i = 0; i < argc; ++i) {
+        IrValId arg = call->u.call.args.items[i];
+        const IrValue *av = &ir->values[arg];
+        const IrInst *def = av->def_inst;
+        uint64_t bits = 0;
+        FoldArgSig *sig = &out->args[i];
+
+        sig->type = (uint8_t)av->type;
+        sig->as = (uint8_t)av->addr_space;
+
+        if (def && def->op == IR_SYM_ADDR) {
+            sig->kind = 2u;
+            sig->sym = def->u.sym.sym;
+            sig->val = ((uint64_t)(uint32_t)def->u.sym.offset) |
+                       ((uint64_t)(uint32_t)def->u.sym.fixed_bank << 32);
+            sig->flags = (uint8_t)((def->u.sym.is_func_adapter ? 1u : 0u) |
+                                   (def->u.sym.is_wide_adapter ? 2u : 0u));
+        } else if (def && def->op == IR_CONST) {
+            sig->kind = 1u;
+            sig->val = def->u.imm.u64;
+        } else if (def && def->op == IR_INT_TO_PTR && ir_const_integer(ir, def->ops[0], &bits)) {
+            sig->kind = 1u;
+            sig->val = bits;
+        } else if (ir_const_integer(ir, arg, &bits)) {
+            sig->kind = 1u;
+            sig->val = bits;
+        } else {
+            sig->kind = 0u;
+        }
+
+        h = (h ^ sig->kind) * 16777619u;
+        h = (h ^ sig->type) * 16777619u;
+        h = (h ^ sig->as) * 16777619u;
+        h = (h ^ sig->flags) * 16777619u;
+        h = (h ^ (uint32_t)sig->val) * 16777619u;
+        h = (h ^ (uint32_t)(sig->val >> 32)) * 16777619u;
+        h = (h ^ (uint32_t)(uintptr_t)sig->sym) * 16777619u;
+    }
+
+    out->hash = h ? h : 1u;
+    return 1;
+}
+
+static int fold_neg_lookup(const FoldNegEntry *key)
+{
+    uint32_t slot = key->hash & FOLD_NEG_MASK;
+    const FoldNegEntry *e = &fold_neg_cache[slot];
+
+    if (e->hash != key->hash || e->parser != key->parser || e->callee != key->callee ||
+        e->argc != key->argc || e->void_result != key->void_result || e->depth != key->depth) {
+        return 0;
+    }
+
+    return memcmp(e->args, key->args, key->argc * sizeof key->args[0]) == 0;
+}
+
+static void fold_neg_record(const FoldNegEntry *key)
+{
+    fold_neg_cache[key->hash & FOLD_NEG_MASK] = *key;
 }
 
 static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
@@ -425,6 +647,14 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                 char reason[128];
                 IrFunc *cir;
                 int ok_sub = 1;
+                int folded_this = 0;
+                FoldNegEntry neg_key;
+                int has_neg_key = !entry_stores && build_fold_neg_key(p, cf, ir, inst, depth, &neg_key);
+
+                if (has_neg_key && fold_neg_lookup(&neg_key)) {
+                    inst = next;
+                    continue;
+                }
 
                 ++depth;
                 cir = ir_lower_function(p, cf, reason, sizeof reason);
@@ -638,6 +868,7 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
 
                                     ir_block_remove(b, inst);
                                     folded_any = 1;
+                                    folded_this = 1;
                                 }
                             }
                         }
@@ -647,6 +878,10 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                 }
 
                 --depth;
+
+                if (has_neg_key && !folded_this && depth == 0) {
+                    fold_neg_record(&neg_key);
+                }
             }
 
             inst = next;
@@ -863,7 +1098,9 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         loop_self_tail_calls(ir);
     }
 
-    ir_loops_optimize(ir, p);
+    if (ir_may_have_loops(ir)) {
+        ir_loops_optimize(ir, p);
+    }
 
     if (p->ir_verify && !ir_func_verify(ir, stderr)) {
         fprintf(stderr, "zicc --ir: ZIR verification failed after loops %s\n",
@@ -879,24 +1116,34 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         int unrolled;
 
         do {
+            int has_loops;
+
             previous_insts = count_zir_insts(ir);
             ir_known_optimize(ir, p);
 
             // Values both sides of a branch build are built once above it
-            if (!p->no_body_optimizations) {
+            if (!p->no_body_optimizations && ir->block_count > 1u) {
                 ir_hoist_shared_values(ir);
             }
 
             ir_gvn_optimize(ir, p);
             ir_cfg_simplify(ir);
-            ir_fold_exact_binary32_loops(ir, p);
-            unrolled = !p->no_loop_unroll && !p->no_body_optimizations && ir_unroll_short_loops(ir);
+            has_loops = ir_may_have_loops(ir);
 
-            if (!p->no_strength_reduction && !p->no_body_optimizations && ir_collapse_counted_recurrences(ir)) {
+            if (has_loops) {
+                ir_fold_exact_binary32_loops(ir, p);
+            }
+
+            unrolled = has_loops && !p->no_loop_unroll && !p->no_body_optimizations &&
+                       ir_unroll_short_loops(ir);
+
+            if (has_loops && !p->no_strength_reduction && !p->no_body_optimizations &&
+                ir_collapse_counted_recurrences(ir)) {
                 unrolled = 1;
             }
 
-            if (!p->no_loop_index_retention && !p->no_body_optimizations && ir_compress_wide_counters(ir)) {
+            if (has_loops && !p->no_loop_index_retention && !p->no_body_optimizations &&
+                ir_compress_wide_counters(ir)) {
                 unrolled = 1;
             }
 
@@ -932,41 +1179,56 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
 
     ir_early_exit_optimize(ir, p);
 
-    if (!p->no_body_optimizations && !p->no_strength_reduction && !p->no_indexed_operands &&
-        ir_test_scaled_countdowns(ir)) {
-        ir_cfg_simplify(ir);
-    }
+    {
+        int has_loops = ir_may_have_loops(ir);
 
-    if (!p->no_body_optimizations && !p->no_known_values && !ir->is_interrupt &&
-        ir_version_word_divide_loops(ir)) {
-        ir_known_optimize(ir, p);
-        ir_cfg_simplify(ir);
-    }
-
-    if (!p->no_body_optimizations && !p->no_known_values && !p->no_strength_reduction &&
-        ir_split_zero_quotient_prefix(ir)) {
-        ir_known_optimize(ir, p);
-        ir_gvn_optimize(ir, p);
-        ir_cfg_simplify(ir);
-    }
-
-    if (!p->no_body_optimizations && !p->no_strength_reduction && !p->no_indexed_operands) {
-        ir_order_near_word_reads(ir);
-        if (!p->no_known_values)
-            ir_version_bounded_word_rings(ir);
-
-        while (ir_version_near_byte_guards(ir)) {
-        }
-        if (!p->no_known_values) {
-            ir_version_near_index_regions(ir, p);
-            ir_version_parallel_near_loops(ir, p);
+        if (has_loops && !p->no_body_optimizations && !p->no_strength_reduction &&
+            !p->no_indexed_operands && ir_test_scaled_countdowns(ir)) {
+            ir_cfg_simplify(ir);
+            has_loops = ir_may_have_loops(ir);
         }
 
-        ir_delay_join_cursor_steps(ir);
-    }
+        if (has_loops && !p->no_body_optimizations && !p->no_known_values && !ir->is_interrupt &&
+            ir_version_word_divide_loops(ir)) {
+            ir_known_optimize(ir, p);
+            ir_cfg_simplify(ir);
+            has_loops = ir_may_have_loops(ir);
+        }
 
-    if (!p->no_body_optimizations && !p->no_strength_reduction && !p->no_copy_selection && !ir->is_interrupt) {
-        ir_compact_memory_loops(ir, p);
+        if (has_loops && !p->no_body_optimizations && !p->no_known_values &&
+            !p->no_strength_reduction && ir_split_zero_quotient_prefix(ir)) {
+            ir_known_optimize(ir, p);
+            ir_gvn_optimize(ir, p);
+            ir_cfg_simplify(ir);
+            has_loops = ir_may_have_loops(ir);
+        }
+
+        if (!p->no_body_optimizations && !p->no_strength_reduction && !p->no_indexed_operands) {
+            ir_order_near_word_reads(ir);
+
+            if (has_loops && !p->no_known_values) {
+                ir_version_bounded_word_rings(ir);
+            }
+
+            if (has_loops) {
+                while (ir_version_near_byte_guards(ir)) {
+                }
+            }
+
+            if (has_loops && !p->no_known_values) {
+                ir_version_near_index_regions(ir, p);
+                ir_version_parallel_near_loops(ir, p);
+            }
+
+            if (has_loops) {
+                ir_delay_join_cursor_steps(ir);
+            }
+        }
+
+        if (has_loops && !p->no_body_optimizations && !p->no_strength_reduction &&
+            !p->no_copy_selection && !ir->is_interrupt) {
+            ir_compact_memory_loops(ir, p);
+        }
     }
 
     // Step p + 4 from p + 2 when a block builds both, so p can die at the first step

@@ -19,6 +19,20 @@ CASES={
  'escaped_base':'''int **escaped;void swap(int **where,int *next){escaped=where;*where=next;}int run(int *p,int *q){int i,total=0;for(i=0;i<2;i++){total+=p[i];swap(&p,q);}escaped=0;return total;}int main(void){int a[2],b[2];a[0]=1;a[1]=2;b[0]=10;b[1]=20;return run(a,b)!=21;}''',
 }
 
+_FLOAT_EXPORTS = None
+_INTEGER_EXPORTS = None
+
+
+def _runtime_exports():
+ global _FLOAT_EXPORTS, _INTEGER_EXPORTS
+ if _FLOAT_EXPORTS is None:
+  def exports(path):
+   return {name.strip() for row in re.findall(r'^\.export (.*)$',path.read_text(),re.M) for name in row.split(',')}
+  _FLOAT_EXPORTS={name for p in (ROOT/'runtime/ieee32').glob('f*32.s') for name in exports(p)}
+  _INTEGER_EXPORTS={name for p in (ROOT/'runtime/integers').glob('*.s') for name in exports(p)}
+ return _FLOAT_EXPORTS, _INTEGER_EXPORTS
+
+
 def build(name,source,enabled,indexed_dpage=False,extra_objects=(),branch_relaxation=True,debug_symbols=False,divmod_reuse=True,register_loops=True,required_imports=(),compiler=None,dp_counters=True,unroll=True,dp_homes=True,extra_flags=()):
  suffix='on' if enabled else 'off';stem=OUT/(name+'_'+suffix);cfile=stem.with_suffix('.c');cfile.write_text(source,encoding='ascii')
  command=[compiler or ROOT/'build/zicc.exe',cfile,'-o',stem.with_suffix('.s')]
@@ -34,10 +48,7 @@ def build(name,source,enabled,indexed_dpage=False,extra_objects=(),branch_relaxa
  support.run(command)
  assembly=stem.with_suffix('.s').read_text()
  imports=set(re.findall(r'^\.import (\S+)$',assembly,re.M))|set(required_imports)
- def exports(path):
-  return {name.strip() for row in re.findall(r'^\.export (.*)$',path.read_text(),re.M) for name in row.split(',')}
- float_exports={name for p in (ROOT/'runtime/ieee32').glob('f*32.s') for name in exports(p)}
- integer_exports={name for p in (ROOT/'runtime/integers').glob('*.s') for name in exports(p)}
+ float_exports, integer_exports = _runtime_exports()
  floating=bool(imports&float_exports)
  runtime=[]
  if floating:runtime+=[ROOT/'build/arithmetic.o',ROOT/'build/ieee_engine.o']

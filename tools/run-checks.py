@@ -59,8 +59,18 @@ SUITES = [
 ]
 
 
+_SHA256_CACHE = {}
+
+
 def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    resolved = path.resolve()
+    st = resolved.stat()
+    key = (str(resolved), st.st_mtime_ns, st.st_size)
+    digest = _SHA256_CACHE.get(key)
+    if digest is None:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        _SHA256_CACHE[key] = digest
+    return digest
 
 
 STATE = LOGS / 'check/last-pass.json'
@@ -227,13 +237,42 @@ def expand_tasks(task, env):
     workers=json.loads(result.stdout)
     if not workers:raise RuntimeError('empty worker manifest')
     children=[]
-    for index,item in enumerate(workers):
-        if 'mode' in item and 'name' in item:
-            arguments=['--mode',item['mode'],'--region',item['region'],'--function',item['name'],'--batch',str(item['batch'])]
-            suffix='-'.join(map(str,item.values()))
-        else:arguments=['--worker',str(item['index'])];suffix=str(index)
-        children.append(dict(name=task['prefix']+'-'+suffix,suite=task['suite'],part=task['part'],
-                             command=base+arguments,requires=[task['name']],stage='worker'))
+    uncached = env.get('ZICC_RUN_CACHE') == '0'
+    if workers and 'mode' in workers[0] and 'name' in workers[0]:
+        chunk_size = 8 if uncached else 32
+        grouped = {}
+        order = []
+        for item in workers:
+            key = (item['mode'], item['region'], item['name'])
+            if key not in grouped:
+                grouped[key] = []
+                order.append(key)
+            grouped[key].append(item['batch'])
+        for mode, region, name in order:
+            batches = grouped[(mode, region, name)]
+            for start in range(0, len(batches), chunk_size):
+                chunk = batches[start:start + chunk_size]
+                first_b, last_b = chunk[0], chunk[-1]
+                arguments = ['--mode', mode, '--region', region, '--function', name, '--batch', str(first_b)]
+                suffix = f'{mode}-{region}-{name}-{first_b}'
+                if last_b != first_b:
+                    arguments += ['--batch-end', str(last_b)]
+                    suffix += f'..{last_b}'
+                children.append(dict(name=task['prefix']+'-'+suffix,suite=task['suite'],part=task['part'],
+                                     command=base+arguments,requires=[task['name']],stage='worker'))
+    else:
+        chunk_size = 1 if uncached else 8
+        for start in range(0, len(workers), chunk_size):
+            chunk = workers[start:start + chunk_size]
+            first_i, last_i = chunk[0]['index'], chunk[-1]['index']
+            if first_i == last_i:
+                arguments = ['--worker', str(first_i)]
+                suffix = str(start)
+            else:
+                arguments = ['--worker-range', str(first_i), str(last_i)]
+                suffix = f'{first_i}..{last_i}'
+            children.append(dict(name=task['prefix']+'-'+suffix,suite=task['suite'],part=task['part'],
+                                 command=base+arguments,requires=[task['name']],stage='worker'))
     children.append(dict(name=task['prefix']+'-collect',suite=task['suite'],part=task['part'],
                          command=base+['--collect'],requires=[t['name'] for t in children],stage='collect'))
     return children
@@ -254,7 +293,7 @@ def previous_durations():
 def schedule(tasks, jobs, execute, env, completed):
     """One bounded pool; newly released dependencies precede existing ready work."""
     durations=previous_durations()
-    priority=lambda t:(t['name'] in durations,-durations.get(t['name'],0))
+    priority=lambda t:(not ('expand' in t), t['name'] in durations, -durations.get(t['name'], 0))
     pending=list(tasks);ready=[];results={};active={}
     def release():
         nonlocal pending,ready
@@ -322,18 +361,49 @@ def main():
     setup_seconds = time.perf_counter() - started
     env['ZICC_VERIFICATION_RUN_ID']=output.name+'-'+str(time.time_ns())
     env['ZICC_RUN_CACHE'] = '0' if args.no_cache else '1'
+    # Precompute SHA256 for large shared tools/DLLs once so 850+ child processes skip re-hashing
+    precomputed = {}
+    tool_paths = [
+        ROOT / 'build/zicc.exe', ROOT / 'build/romtool.exe', ROOT / 'tools/msvc.cmd',
+        Path('C:/bin/cc65/bin/ca65.exe'), Path('C:/bin/cc65/bin/ld65.exe'),
+        Path('C:/bin/cc65/bin/od65.exe'), Path('C:/bin/Mesen/Mesen.exe'),
+        Path(os.environ.get('MESEN_CORE_DLL', 'D:/dev/dragon/tools/mesen/MesenCore.dll')),
+    ]
+    cl_path = next((Path(d) / 'cl.exe' for d in env.get('PATH', '').split(os.pathsep)
+                    if d and (Path(d) / 'cl.exe').is_file()), None)
+    if cl_path is not None:
+        tool_paths.append(cl_path)
+    for tool_path in tool_paths:
+        if tool_path.is_file():
+            resolved = tool_path.resolve()
+            st = resolved.stat()
+            precomputed[str(resolved)] = [st.st_mtime_ns, st.st_size, sha256(resolved)]
+    env['ZICC_FILE_HASH_CACHE'] = json.dumps(precomputed)
     # Keep using the IR assembly expectations in tests with historical baselines
     env.update(ZICC_IR='1', ZICC_IR_VERIFY='1')
     commands = [(name, extra if name == 'rom' else
                  [sys.executable, 'tests/check-' + name + '.py', *extra])
                 for name, extra in SUITES if not args.suite or name in args.suite]
-    shared = global_fingerprint()
-    fingerprints = {name: suite_fingerprint(name, command, shared) for name, command in commands}
     state = load_state()
+    fingerprints = {}
+    fp_error = []
+    fp_thread = None
     if args.changed:
+        shared = global_fingerprint()
+        fingerprints = {name: suite_fingerprint(name, command, shared) for name, command in commands}
         skipped = [name for name, _ in commands if state.get(name) == fingerprints[name]]
         commands = [(name, command) for name, command in commands if name not in skipped]
         print(f'Unchanged since their last pass, not run: {", ".join(skipped) or "none"}', flush=True)
+    elif not args.ir:
+        def _compute_fingerprints():
+            try:
+                shared = global_fingerprint()
+                for name, command in commands:
+                    fingerprints[name] = suite_fingerprint(name, command, shared)
+            except BaseException as exc:
+                fp_error.append(exc)
+        fp_thread = threading.Thread(target=_compute_fingerprints, daemon=True)
+        fp_thread.start()
     tasks, collectors = plan_tasks(commands, env) if commands else ([], {})
     print(f'Running {len(commands)} suites / {len(tasks)} jobs with '
           f'{min(args.jobs, max(len(tasks), 1))} workers; emulator cache '
@@ -383,6 +453,10 @@ def main():
             task_seconds=sum(c['seconds'] for c in children),
             part_count=len({c['part'] for c in children if 'part' in c}),
             batch_count=sum('batch' in c for c in children)))
+    if fp_thread is not None:
+        fp_thread.join()
+        if fp_error:
+            raise fp_error[0]
     for row in ordered:
         script = 'tests/check-' + row['name'] + ('.ps1' if row['name'] == 'rom' else '.py')
         row['script_sha256'] = sha256(ROOT / script)

@@ -420,8 +420,9 @@ static void body_forget(BodyFacts *facts, Symbol *v)
 static void body_clear(BodyFacts *facts)
 {
     unsigned i;
+    unsigned limit = cg.parser->symbol_count;
 
-    for (i = 0; i < 1024; ++i) {
+    for (i = 0; i < limit; ++i) {
         free_expression(facts->value[i]);
         facts->value[i] = NULL;
     }
@@ -430,11 +431,13 @@ static void body_clear(BodyFacts *facts)
 static BodyFacts *body_copy_facts(BodyFacts *facts)
 {
     BodyFacts *copy = allocate(sizeof *copy);
-
     unsigned i;
+    unsigned limit = cg.parser->symbol_count;
 
-    for (i = 0; i < 1024; ++i) {
-        copy->value[i] = body_clone(facts->value[i]);
+    for (i = 0; i < limit; ++i) {
+        if (facts->value[i]) {
+            copy->value[i] = body_clone(facts->value[i]);
+        }
     }
 
     return copy;
@@ -8263,16 +8266,21 @@ static void body_widen_unsigned_bytes(Function *f)
 {
     unsigned i;
     int changed = 0;
-
-    known_prepare(f);
+    int prepared = 0;
 
     for (i = 0; i < cg.parser->symbol_count; ++i) {
         Symbol *v = &cg.parser->symbols[i];
 
         if (v->owner != f->id || !v->scope || !body_private(v) || object_volatile(v->type) ||
             v->type.pointers || v->type.array || v->type.base != TY_CHAR || !v->type.is_unsigned ||
-            v->type.is_bool)
+            v->type.is_bool) {
             continue;
+        }
+
+        if (!prepared) {
+            known_prepare(f);
+            prepared = 1;
+        }
 
         if (body_widen_byte_stmt_ok(f->body, v) && body_widen_byte_useful_stmt(f->body, v)) {
             v->type.base = TY_INT;
@@ -8283,8 +8291,9 @@ static void body_widen_unsigned_bytes(Function *f)
         }
     }
 
-    if (changed)
+    if (changed) {
         scalar_refold(f->body);
+    }
 }
 
 /* A postupdate in a final call passes the old value. No later statement

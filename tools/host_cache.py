@@ -26,17 +26,17 @@ def prepare(command,cwd):
     source=sources[0].resolve();target=Path(targets[0])
     if not target.is_absolute():target=Path(cwd)/target
     normalized=[a for a in flags if not a.lower().startswith(('/fe','/fo','/implib:'))]
-    identity=dict(source=str(source),source_hash=hashlib.sha256(source.read_bytes()).hexdigest(),
-        compiler=hashlib.sha256(Path(compiler).read_bytes()).hexdigest(),
+    identity=dict(source=str(source),source_hash=run_cache.file_sha256(source),
+        compiler=run_cache.file_sha256(compiler),
         toolchain_version=os.environ.get('VCToolsVersion',''),
-        wrapper=hashlib.sha256((ROOT/'tools/msvc.cmd').read_bytes()).hexdigest(),flags=normalized,
+        wrapper=run_cache.file_sha256(ROOT/'tools/msvc.cmd'),flags=normalized,
         cwd=str(cwd),include=os.environ.get('INCLUDE',''),cl=os.environ.get('CL',''),
         underscore_cl=os.environ.get('_CL_',''),lib=os.environ.get('LIB',''))
     digest=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
     folder=ROOT/'build/host-cache'/digest
     try:
         metadata=json.loads((folder/'metadata.json').read_text())
-        valid=all(hashlib.sha256(Path(path).read_bytes()).hexdigest()==value for path,value in metadata['headers'].items())
+        valid=all(run_cache.file_sha256(path)==value for path,value in metadata['headers'].items())
         if valid:
             target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(folder/'binary',target)

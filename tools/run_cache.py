@@ -16,6 +16,7 @@ ZICC_RUN_CACHE_LOG names a file that receives one 'hit'/'miss'/'bypass' line
 per run, so verification evidence records which results were reused.
 The verification runner uses one SQLite file for counts across child processes.
 """
+import atexit
 import hashlib
 import json
 import os
@@ -32,6 +33,43 @@ VERSION = 1
 UNCACHEABLE = re.compile(r"\b(?:io\s*\.|os\s*\.|math\s*\.\s*random\b|dofile\b|require\b|loadfile\b|\w*Savestate\w*)")
 _hashes = {}
 _lock = threading.Lock()
+_pending_counts = {}
+_pending_events = []
+_flush_registered = False
+
+_seed = os.environ.get('ZICC_FILE_HASH_CACHE')
+if _seed:
+    try:
+        for _path, _entry in json.loads(_seed).items():
+            _hashes[(_path, _entry[0], _entry[1])] = _entry[2]
+    except (ValueError, TypeError, KeyError, IndexError):
+        pass
+
+
+def _flush_records():
+    with _lock:
+        counts = dict(_pending_counts)
+        events = list(_pending_events)
+        _pending_counts.clear()
+        _pending_events.clear()
+    if not counts and not events:
+        return
+    by_db = {}
+    for (database, job, kind), delta in counts.items():
+        by_db.setdefault(database, ([], []))[0].append((job, kind, delta))
+    for database, job, kind, digest, label in events:
+        by_db.setdefault(database, ([], []))[1].append((job, kind, digest, label))
+    for database, (count_rows, event_rows) in by_db.items():
+        if not Path(database).exists():
+            continue
+        with closing(sqlite3.connect(database, timeout=60)) as connection, connection:
+            if count_rows:
+                connection.executemany(
+                    'INSERT INTO counts VALUES (?, ?, ?) '
+                    'ON CONFLICT(job, kind) DO UPDATE SET count = count + excluded.count',
+                    count_rows)
+            if event_rows:
+                connection.executemany('INSERT INTO events VALUES (?, ?, ?, ?)', event_rows)
 
 
 def enabled():
@@ -52,6 +90,14 @@ def file_sha256(path):
         return _hashes[marker]
 
 
+def seed_file_sha256(path, digest):
+    path = Path(path).resolve()
+    stat = path.stat()
+    marker = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _lock:
+        _hashes[marker] = digest
+
+
 def cacheable_script(text):
     # Prompt screenshots are returned as PNG hex in the cached stdout itself;
     # the caller recreates and validates every image on both hits and misses
@@ -64,17 +110,19 @@ def key(**parts):
 
 
 def record(kind, label, digest=''):
+    global _flush_registered
     database = os.environ.get('ZICC_CACHE_EVENT_DB')
     if database:
         job = os.environ['ZICC_CACHE_EVENT_JOB']
-        with closing(sqlite3.connect(database, timeout=60)) as connection, connection:
-            connection.execute(
-                'INSERT INTO counts VALUES (?, ?, 1) '
-                'ON CONFLICT(job, kind) DO UPDATE SET count = count + 1',
-                (job, kind))
-            if os.environ.get('ZICC_CACHE_TRACE') == '1':
-                connection.execute('INSERT INTO events VALUES (?, ?, ?, ?)',
-                                   (job, kind, digest, label))
+        trace = os.environ.get('ZICC_CACHE_TRACE') == '1'
+        with _lock:
+            key_tuple = (database, job, kind)
+            _pending_counts[key_tuple] = _pending_counts.get(key_tuple, 0) + 1
+            if trace:
+                _pending_events.append((database, job, kind, digest, label))
+            if not _flush_registered:
+                atexit.register(_flush_records)
+                _flush_registered = True
         return
     log = os.environ.get('ZICC_RUN_CACHE_LOG')
     if log:
@@ -82,12 +130,13 @@ def record(kind, label, digest=''):
             stream.write(f'{kind} {digest[:16]} {label}\n')
 
 
-def get(digest, label):
+def get(digest, label, *, record_miss=True):
     path = directory() / digest[:2] / (digest + '.json')
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        record('miss', label, digest)
+        if record_miss:
+            record('miss', label, digest)
         return None
     record('hit', label, digest)
     return value

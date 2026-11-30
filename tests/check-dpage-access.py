@@ -273,7 +273,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
     script="local function assert(ok,msg)if not ok then emu.breakExecution();error(msg or 'assertion')end end\n"+script
-    core=Core(home,cache=False)
+    core=Core(home)
     try:
         lua=home/'check.lua';lua.write_text(script);core.load(directory/'boundary.sfc',lua,script);core.start();log=core.wait_for('PASS boundary',60)
     finally:core.close_with_log(home/'check.log')
@@ -356,7 +356,7 @@ emu.addMemoryCallback(function()
     for name,*_ in FUNCTIONS:script+=f" assert(calls['{name}']=={2 if name in ('load_plain','index_signed') else 1},'call coverage {name}')\n"
     script+=" emu.log('CLOCKS '..(s.masterClock-first));emu.log('PASS direct-page pointer accesses');emu.breakExecution()\nend,emu.callbackType.exec,"+str(sy['main_exit'])+','+str(sy['main_exit'])+')\n'
     script="local function assert(ok,msg)if not ok then emu.breakExecution();error(msg or 'assertion')end end\n"+script
-    core=Core(home,cache=False)
+    core=Core(home)
     try:
         lua=home/'check.lua';lua.write_text(script);core.load(directory/'driver.sfc',lua,script);core.start();log=core.wait_for('PASS direct-page',60)
     finally:core.close_with_log(home/'check.log')

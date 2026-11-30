@@ -780,7 +780,11 @@ emu.addMemoryCallback(function()
     script+=f"emu.log('PASS body codegen');emu.breakExecution()end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})\n"
     if custom:script=custom
     home=directory/'run';home.mkdir(exist_ok=True);lua=home/'check.lua';lua.write_text(script)
-    subprocess.run([sys.executable,__file__,'--worker',str(rom),str(home)],check=True)
+    cached=Core.cached_wait_for(rom,script,'PASS body codegen')
+    if cached is not None:
+        assert 'FAIL' not in cached
+    else:
+        subprocess.run([sys.executable,__file__,'--worker',str(rom),str(home)],check=True)
     return hashlib.sha256(rom.read_bytes()).hexdigest()
 
 
@@ -788,7 +792,7 @@ def main():
     all_cases=['shapes','general','fixed-addresses','boundaries','span','long-call','bytes','overrides','divergence']
     parser=argparse.ArgumentParser();parser.add_argument('--worker',nargs=2);parser.add_argument('--case',action='append',choices=all_cases);parser.add_argument('--mode',action='append',choices=['optimized','fallback']);args=parser.parse_args()
     if args.worker:
-        rom,home=map(Path,args.worker);lua=home/'check.lua';core=Core(home,cache=False)
+        rom,home=map(Path,args.worker);lua=home/'check.lua';core=Core(home)
         try:core.load(rom,lua,lua.read_text());core.start();log=core.wait_for('PASS body codegen',60)
         finally:core.close_with_log(home/'check.log')
         assert 'FAIL' not in log;return

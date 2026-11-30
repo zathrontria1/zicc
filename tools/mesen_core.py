@@ -74,10 +74,25 @@ class ProfiledFunction(C.Structure):
     ]
 
 
+def _default_snes_config():
+    config = SnesConfig()
+    config.Port1.Type = 1  # SnesController; otherwise the headless core has no controller
+    config.DisableFrameSkipping = True
+    config.EnableRandomPowerOnState = False
+    config.RamPowerOnState = 1  # AllZeros, so repeated runs match
+    config.GsuClockSpeed = 100
+    config.BsxCustomDate = -1
+    for i in range(8):
+        config.ChannelVolumes[i] = 100
+    return config
+
+
 class Core:
     def __init__(self, home, dll=DEFAULT_DLL, *, level=0, symbols=None, boot=False, cache=True):
         self.cache = cache and run_cache.enabled()
-        self.dll_sha256 = run_cache.file_sha256(dll)
+        self._dll_path = Path(dll).resolve()
+        self._home = Path(home)
+        self.dll_sha256 = run_cache.file_sha256(self._dll_path)
         self._pending = None  # (rom, script_path, script) of a deferred load
         self._cached_log = None
         self._started = False
@@ -85,44 +100,79 @@ class Core:
         self.boot_symbols = symbols
         self.boot_enabled = boot
         self.boot_report = {'mode': 'legacy', 'level': 0}
-        self.dll = C.CDLL(str(Path(dll).resolve()))
-        self._bind('InitDll', None)()
-        version = self._bind('GetMesenVersion', C.c_uint32)()
-        date = self._bind('GetMesenBuildDate', C.c_char_p)()
+        self._snes_config = _default_snes_config()
+        self.config_bytes = bytes(self._snes_config)
+        self.dll = None
+        self._version = None
+        self.script_id = None
+        self._log_buffer = None
+        if not self.cache:
+            self._ensure_dll()
+
+    @classmethod
+    def cached_wait_for(cls, rom, script, tag, dll=DEFAULT_DLL, config_bytes=None):
+        """Return cached log text without loading MesenCore.dll, or None on miss."""
+        if not run_cache.enabled() or not run_cache.cacheable_script(script):
+            return None
+        if config_bytes is None:
+            config_bytes = bytes(_default_snes_config())
+        digest = run_cache.key(kind='core', startup='paused', dll=run_cache.file_sha256(dll),
+                               config=config_bytes.hex(), rom=run_cache.file_sha256(rom),
+                               script=script, tag=tag)
+        entry = run_cache.get(digest, Path(rom).name, record_miss=False)
+        return entry['log'] if entry is not None else None
+
+    @property
+    def version(self):
+        if self._version is None:
+            self._ensure_dll()
+        return self._version
+
+    def _ensure_dll(self):
+        if self.dll is not None:
+            return
+        self.dll = C.CDLL(str(self._dll_path))
+        self._bind_raw('InitDll', None)()
+        version = self._bind_raw('GetMesenVersion', C.c_uint32)()
+        date = self._bind_raw('GetMesenBuildDate', C.c_char_p)()
         if version != 0x020201 or date not in AUDITED_BUILDS or C.sizeof(C.c_void_p) != 8:
             raise RuntimeError(f'Unaudited MesenCE build: {version:#x}, {date!r}')
-        self.version = f'{version:#x} {date.decode()}'
-        home = Path(home)
-        home.mkdir(parents=True, exist_ok=True)
-        self._bind('InitializeEmu', None, C.c_char_p, C.c_void_p, C.c_void_p,
-                  C.c_bool, C.c_bool, C.c_bool, C.c_bool)(str(home).encode(), None, None, True, True, True, True)
+        self._version = f'{version:#x} {date.decode()}'
+        self._home.mkdir(parents=True, exist_ok=True)
+        self._bind_raw('InitializeEmu', None, C.c_char_p, C.c_void_p, C.c_void_p,
+                       C.c_bool, C.c_bool, C.c_bool, C.c_bool)(str(self._home).encode(), None, None, True, True, True, True)
         # Unthrottled; emulated timing is unaffected
-        self._bind('SetEmulationConfig', None, EmuConfig)(EmuConfig(0, 300, 100, 0))
+        self._bind_raw('SetEmulationConfig', None, EmuConfig)(EmuConfig(0, 300, 100, 0))
         self._configure_snes()
-        self.script_id = None
         self._log_buffer = C.create_string_buffer(1 << 22)
 
-    def _bind(self, name, result, *types):
+    def _bind_raw(self, name, result, *types):
         fn = getattr(self.dll, name)
         fn.restype, fn.argtypes = result, types
         return fn
 
+    def _bind(self, name, result, *types):
+        self._ensure_dll()
+        return self._bind_raw(name, result, *types)
+
     def bind(self, name, result, *types):
         # Callers' raw DLL access: SetSnesConfig is recorded as part of the
         # cache key; any other function may change state the key cannot see
-        fn = self._bind(name, result, *types)
         if name == 'SetSnesConfig':
             def configure(config):
+                self._snes_config = config
                 self.config_bytes = bytes(config)
-                return fn(config)
+                if self.dll is not None:
+                    return self._bind_raw(name, result, *types)(config)
             return configure
         self._go_live('raw DLL call ' + name)
-        return fn
+        return self._bind(name, result, *types)
 
     def _go_live(self, reason):
         if self._cached_log is not None:
             raise RuntimeError(f'{reason} after a cached emulator result; construct Core(..., cache=False)')
         self.cache = False
+        self._ensure_dll()
         if self._pending:
             rom, script_path, script = self._pending
             self._pending = None
@@ -132,22 +182,13 @@ class Core:
 
     def _configure_snes(self):
         # SetSnesConfig's installed x64 setter copies 0x2730 bytes by value
-        setter = self._bind('SetSnesConfig', None, SnesConfig)
+        setter = self._bind_raw('SetSnesConfig', None, SnesConfig)
         code = C.string_at(C.cast(setter, C.c_void_p), 20)
         if (C.sizeof(SnesConfig) != 10032 or SnesConfig.ChannelVolumes.offset != 9968 or
                 code[14:20] != bytes.fromhex('41 b8 30 27 00 00')):
             raise RuntimeError('Unaudited SNES configuration ABI')
-        config = SnesConfig()
-        config.Port1.Type = 1  # SnesController; otherwise the headless core has no controller
-        config.DisableFrameSkipping = True
-        config.EnableRandomPowerOnState = False
-        config.RamPowerOnState = 1  # AllZeros, so repeated runs match
-        config.GsuClockSpeed = 100
-        config.BsxCustomDate = -1
-        for i in range(8):
-            config.ChannelVolumes[i] = 100
-        setter(config)
-        self.config_bytes = bytes(config)
+        setter(self._snes_config)
+        self.config_bytes = bytes(self._snes_config)
 
     def load(self, rom, script_path, script):
         self._cached_log = None
@@ -209,6 +250,8 @@ class Core:
             if entry is not None:
                 self._pending = None
                 self._cached_log = entry['log']
+                if 'version' in entry:
+                    self._version = entry['version']
                 return self._cached_log
             self._pending = None
             self._load(rom, script_path, script)
@@ -216,7 +259,7 @@ class Core:
                 self._start()
         text = self._wait_for(tag, timeout)
         if digest:
-            run_cache.put(digest, dict(log=text, rom=str(rom), tag=tag))
+            run_cache.put(digest, dict(log=text, rom=str(rom), tag=tag, version=self.version))
         return text
 
     def _wait_for(self, tag, timeout):
@@ -245,8 +288,10 @@ class Core:
         return list(entries[:count.value])
 
     def close(self):
-        self._bind('Stop', None)()
-        self._bind('Release', None)()
+        if self.dll is None:
+            return
+        self._bind_raw('Stop', None)()
+        self._bind_raw('Release', None)()
 
     def close_with_log(self, path):
         """Close from a finally block, saving the transcript on failure or request."""

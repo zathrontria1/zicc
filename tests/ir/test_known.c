@@ -262,8 +262,49 @@ static void test_near_pointer_word_comparison(int32_t offset, int equal)
     ir_func_destroy(f);
 }
 
+static void test_loop_header_guard_widening(void)
+{
+    IrFunc *f = ir_func_create("loop_header_guard_widening", IR_U16, AS_NONE);
+    IrBlock *entry = ir_func_add_block(f, "entry");
+    IrBlock *header = ir_func_add_block(f, "header");
+    IrBlock *body = ir_func_add_block(f, "body");
+    IrBlock *latch = ir_func_add_block(f, "latch");
+    IrBlock *done = ir_func_add_block(f, "done");
+    IrValId raw = ir_build_param(f, entry, IR_U16, AS_NONE, 0u)->result;
+    IrValId mask = ir_build_const(f, entry, IR_U16, 15u)->result;
+    IrValId idx = ir_build_binary(f, entry, IR_AND, IR_U16, raw, mask)->result;
+    IrValId one = ir_build_const(f, entry, IR_U16, 1u)->result;
+    IrValId eight = ir_build_const(f, entry, IR_U16, 8u)->result;
+    IrValId limit = ir_block_add_param(f, header, IR_U16, AS_NONE);
+    IrValId cond = ir_build_cmp(f, header, IR_CMP_ULT, idx, limit)->result;
+    IrValId plus = ir_build_binary(f, body, IR_ADD, IR_U16, idx, one)->result;
+    IrValId back_cond = ir_build_param(f, entry, IR_I1, AS_NONE, 1u)->result;
+
+    // Iteration 1 narrows idx < 1 in body (plus = 1); latch back-edge widens limit to [1, 8]
+    // without re-dirtying body directly, so body must be re-evaluated via prev_val_changed
+    ir_build_br(f, entry, header->id, &one, 1u);
+    ir_build_cond_br(f, header, cond, body->id, NULL, 0u, done->id, &one, 1u);
+    ir_build_br(f, body, latch->id, NULL, 0u);
+    ir_build_cond_br(f, latch, back_cond, header->id, &eight, 1u, done->id, &plus, 1u);
+    {
+        IrValId result = ir_block_add_param(f, done, IR_U16, AS_NONE);
+
+        ir_build_ret(f, done, result);
+    }
+
+    assert(ir_func_verify(f, stderr));
+    ir_known_optimize(f, NULL);
+    assert(ir_func_verify(f, stderr));
+
+    assert(f->values[plus].known.valid);
+    assert(f->values[plus].known.umin == 1u);
+    assert(f->values[plus].known.umax == 8u);
+    ir_func_destroy(f);
+}
+
 int main(void)
 {
+    test_loop_header_guard_widening();
     test_near_pointer_word_comparison(640, 0);
     test_near_pointer_word_comparison(40 + 65536, 1);
     test_shift_wrap_range();

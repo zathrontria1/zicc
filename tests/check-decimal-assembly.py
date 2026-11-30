@@ -34,7 +34,7 @@ def build():
     (OUT/'setup.json').write_text(json.dumps(dict(run_id=uuid.uuid4().hex,fixtures=fixture_hashes())))
 
 def fixture_hashes():
-    return {str(p.relative_to(OUT)):hashlib.sha256(p.read_bytes()).hexdigest()
+    return {str(p.relative_to(OUT)):c.run_cache.file_sha256(p)
             for p in OUT.rglob('*') if p.suffix in ('.sfc','.labels','.dll')}
 
 def collect():
@@ -42,20 +42,29 @@ def collect():
     coverage={}
     setup=json.loads((OUT/'setup.json').read_text())
     assert setup['fixtures']==fixture_hashes(), 'fixtures changed after setup'
+    sy_cache = {}
+    cases_cache = {}
     for item in worker_plan():
         home=worker_home(**item)
         report=json.loads((home/'report.json').read_text())
         assert report['run_id']==setup['run_id'], 'stale decimal worker'
         assert report['worker']==item, 'wrong decimal worker'
-        assert report['result_sha256']==hashlib.sha256((home/'result.json').read_bytes()).hexdigest()
-        result=json.loads((home/'result.json').read_text())
+        result_bytes = (home/'result.json').read_bytes()
+        assert report['result_sha256']==hashlib.sha256(result_bytes).hexdigest()
+        result=json.loads(result_bytes)
         key='/'.join((item['mode'],item['region'],item['name']))
         if item['name']=='hexval':
             count=sum(row['cases'] for row in result.values())
             expected=min(BATCH_SIZES['hexval'],65536-item['batch']*BATCH_SIZES['hexval'])
         else:
-            sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(OUT/item['mode']/'driver.labels').read_text(),re.M)}
-            cases=(numeric.make_cases(item['name'],sy) if item['name'] in BATCH_SIZES else case_vectors(item['name'],sy))
+            mode = item['mode']
+            if mode not in sy_cache:
+                sy_cache[mode]={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(OUT/mode/'driver.labels').read_text(),re.M)}
+            sy = sy_cache[mode]
+            ck = (mode, item['name'])
+            if ck not in cases_cache:
+                cases_cache[ck]=(numeric.make_cases(item['name'],sy) if item['name'] in BATCH_SIZES else case_vectors(item['name'],sy))
+            cases = cases_cache[ck]
             size=BATCH_SIZES.get(item['name'],len(cases));start=item['batch']*size
             expected_cases=cases[start:start+size];count=len(result);expected=len(expected_cases)
             assert [r['case'] for r in result]==list(range(1,expected+1)), 'batch case order'
@@ -98,16 +107,23 @@ def worker_home(mode,region,name,batch=None):
     home=OUT/mode/region/name
     return home/('batch-%03d'%batch) if batch is not None else home
 
-def run_worker(mode,region,name,batch=None):
+def run_worker_range(mode, region, name, batch_start, batch_end):
     global BATCH
-    BATCH=batch
-    setup=json.loads((OUT/'setup.json').read_text())
-    assert setup['fixtures']==fixture_hashes(), 'fixtures changed after setup'
-    worker(mode,region,name)
-    home=worker_home(mode,region,name,batch)
-    (home/'report.json').write_text(json.dumps(dict(run_id=setup['run_id'],
-        worker=dict(mode=mode,region=region,name=name,batch=batch),
-        result_sha256=hashlib.sha256((home/'result.json').read_bytes()).hexdigest())))
+    setup = json.loads((OUT / 'setup.json').read_text())
+    assert setup['fixtures'] == fixture_hashes(), 'fixtures changed after setup'
+    batches = [None] if batch_start is None else list(range(batch_start, batch_end + 1))
+    for batch in batches:
+        BATCH = batch
+        worker(mode, region, name)
+        home = worker_home(mode, region, name, batch)
+        (home / 'report.json').write_text(json.dumps(dict(
+            run_id=setup['run_id'],
+            worker=dict(mode=mode, region=region, name=name, batch=batch),
+            result_sha256=hashlib.sha256((home / 'result.json').read_bytes()).hexdigest())))
+
+
+def run_worker(mode,region,name,batch=None):
+    run_worker_range(mode, region, name, batch, batch)
 
 
 def worker(mode,region,name):
@@ -294,7 +310,7 @@ end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mode',choices=('reference','assembly'));p.add_argument('--region',choices=('ntsc','pal'));p.add_argument('--function',choices=FUNCTIONS)
-    p.add_argument('--output',type=Path);p.add_argument('--before',type=Path);p.add_argument('--batch',type=int)
+    p.add_argument('--output',type=Path);p.add_argument('--before',type=Path);p.add_argument('--batch',type=int);p.add_argument('--batch-end',type=int)
     for flag in ('setup','list-workers','collect'):p.add_argument('--'+flag,action='store_true')
     a=p.parse_args()
     if a.output:OUT=a.output.resolve()
@@ -303,7 +319,7 @@ if __name__=='__main__':
     if a.list_workers:print(json.dumps(worker_plan()))
     elif a.setup:build()
     elif a.collect:collect()
-    elif a.mode:run_worker(a.mode,a.region,a.function,a.batch)
+    elif a.mode:run_worker_range(a.mode,a.region,a.function,a.batch,a.batch if a.batch_end is None else a.batch_end)
     else:
         build()
         for item in worker_plan():

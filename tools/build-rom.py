@@ -7,6 +7,7 @@ it tries. A standard HiROM holds up to 4 MiB.
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -15,9 +16,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from run_cache import file_sha256
 from runtime_ram import RUNTIME_RAM, backfill
 import application_wram as wram
@@ -65,19 +68,63 @@ def prune_evidence_runs(evidence, keep=2):
         shutil.rmtree(stale, ignore_errors=True)
 
 
+_RUNTIME_TEXT_CACHE = {}
+_RUNTIME_OBJ_MEM_CACHE = {}
+_RUNTIME_MANIFEST_CACHE = {}
+_RAM_INIT_DEBUG_SOURCES = {}
+_RAM_INIT_LOCK = threading.Lock()
+_EXPORT_DIRECTIVE = re.compile(r'^\s*\.export(?:zp)?\s+(.*)')
+
+
+def cached_file_sha256(path):
+    return file_sha256(path)
+
+
+def _parse_exports(text):
+    exports = []
+    for line in text.splitlines():
+        match = _EXPORT_DIRECTIVE.match(line)
+        if match:
+            body = match.group(1).split(';')[0]
+            for item in body.split(','):
+                lhs = item.split(':=')[0]
+                exports.extend(re.findall(r'\b[A-Za-z_]\w*', lhs))
+    return tuple(exports)
+
+
+def read_runtime_source(path):
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    entry = _RUNTIME_TEXT_CACHE.get(key)
+    if entry is None:
+        raw_text = path.read_text()
+        entry = (raw_text, _parse_exports(raw_text))
+        _RUNTIME_TEXT_CACHE[key] = entry
+    return entry
+
+
 class BuildTranscript:
     def __init__(self, evidence):
         self.evidence = evidence
         self.compile_cache_hits = []
         self.keep_assembly = set()
+        self._lock = threading.Lock()
+        self._stream = (self.evidence / 'build.log').open('a', encoding='utf-8')
 
     def write(self, text):
-        with (self.evidence / 'build.log').open('a', encoding='utf-8') as stream:
-            stream.write(text.rstrip('\n') + '\n\n')
+        with self._lock:
+            self._stream.write(text.rstrip('\n') + '\n\n')
+
+    def close(self):
+        with self._lock:
+            if self._stream is not None:
+                self._stream.close()
+                self._stream = None
 
     def compile_hit(self, asm, entry):
-        self.compile_cache_hits.append(asm.relative_to(self.evidence).as_posix())
-        self.write(f'Compile cache hit: {asm} <- {entry}')
+        with self._lock:
+            self.compile_cache_hits.append(asm.relative_to(self.evidence).as_posix())
+            self._stream.write(f'Compile cache hit: {asm} <- {entry}\n\n')
 
     def prune_intermediates(self):
         for path in self.evidence.rglob('*'):
@@ -93,8 +140,9 @@ def run(command, log=None):
         log.write(diagnostic)
     if p.returncode:
         if log is not None:
-            log.keep_assembly.update(Path(arg) for arg in command
-                                     if Path(arg).suffix == '.s' and Path(arg).is_relative_to(log.evidence))
+            with log._lock:
+                log.keep_assembly.update(Path(arg) for arg in command
+                                         if Path(arg).suffix == '.s' and Path(arg).is_relative_to(log.evidence))
         raise RuntimeError(diagnostic)
     return p.stdout
 
@@ -425,7 +473,122 @@ def config(units, placements, banks, nmi_parts, runtime_ram=None, near_objects=(
     return 'SYMBOLS {\n'+'\n'.join(symbols)+'\n}\nMEMORY {\n'+'\n'.join(memory)+'\n}\nSEGMENTS {\n'+'\n'.join(segments)+'\n}\n'
 
 
+def _o65_read_var(data, pos):
+    val = 0
+    shift = 0
+    while True:
+        b = data[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+
+
+def _o65_skip_expr(data, pos):
+    op = data[pos]
+    pos += 1
+    if op == 0:
+        return pos
+    if op & 0x80:
+        if op == 0x81:
+            return pos + 4
+        if op in (0x82, 0x83, 0x84):
+            _, pos = _o65_read_var(data, pos)
+            return pos
+        raise ValueError(f'unknown expr leaf 0x{op:02x}')
+    pos = _o65_skip_expr(data, pos)
+    return _o65_skip_expr(data, pos)
+
+
+def _inspect_o65_fast(obj):
+    data = Path(obj).read_bytes()
+    if len(data) < 96:
+        return None
+    magic, version, _ = struct.unpack_from('<IHH', data, 0)
+    if magic != 0x616E7A55 or version != 0x0011:
+        return None
+    hdr = struct.unpack_from('<22I', data, 8)
+    seg_off, seg_size = hdr[4], hdr[5]
+    imp_off, imp_size = hdr[6], hdr[7]
+    exp_off, exp_size = hdr[8], hdr[9]
+    str_off, str_size = hdr[14], hdr[15]
+
+    pos = str_off
+    str_count, pos = _o65_read_var(data, pos)
+    strings = []
+    for _ in range(str_count):
+        slen, pos = _o65_read_var(data, pos)
+        strings.append(data[pos:pos + slen].decode('latin1'))
+        pos += slen
+    if pos != str_off + str_size:
+        return None
+
+    segs = []
+    pos = seg_off
+    seg_count, pos = _o65_read_var(data, pos)
+    for _ in range(seg_count):
+        (rec_size,) = struct.unpack_from('<I', data, pos)
+        pos += 4
+        rec_end = pos + rec_size
+        name_idx, pos = _o65_read_var(data, pos)
+        _, pos = _o65_read_var(data, pos)  # flags
+        size, pos = _o65_read_var(data, pos)
+        align, pos = _o65_read_var(data, pos)
+        segs.append((strings[name_idx], size, align))
+        pos = rec_end
+    if pos != seg_off + seg_size:
+        return None
+
+    imports = set()
+    pos = imp_off
+    imp_count, pos = _o65_read_var(data, pos)
+    for _ in range(imp_count):
+        pos += 1  # addr_size
+        name_idx, pos = _o65_read_var(data, pos)
+        imports.add(strings[name_idx])
+        n_def, pos = _o65_read_var(data, pos)
+        for _ in range(n_def):
+            _, pos = _o65_read_var(data, pos)
+        n_ref, pos = _o65_read_var(data, pos)
+        for _ in range(n_ref):
+            _, pos = _o65_read_var(data, pos)
+    if pos != imp_off + imp_size:
+        return None
+
+    exports = set()
+    pos = exp_off
+    exp_count, pos = _o65_read_var(data, pos)
+    for _ in range(exp_count):
+        etype, pos = _o65_read_var(data, pos)
+        pos += 1 + (etype & 0x07)  # addr_size + condes
+        name_idx, pos = _o65_read_var(data, pos)
+        exports.add(strings[name_idx])
+        if etype & 0x10:
+            pos = _o65_skip_expr(data, pos)
+        else:
+            pos += 4
+        if etype & 0x08:
+            _, pos = _o65_read_var(data, pos)
+        n_def, pos = _o65_read_var(data, pos)
+        for _ in range(n_def):
+            _, pos = _o65_read_var(data, pos)
+        n_ref, pos = _o65_read_var(data, pos)
+        for _ in range(n_ref):
+            _, pos = _o65_read_var(data, pos)
+    if pos != exp_off + exp_size:
+        return None
+
+    return segs, imports, exports
+
+
 def inspect(obj, log):
+    try:
+        fast = _inspect_o65_fast(obj)
+        if fast is not None:
+            return fast
+    except (ValueError, IndexError, struct.error):
+        pass
     dump = run([CC65 / f'od65{EXE}', '--dump-segments', '--dump-imports', '--dump-exports', obj], log)
     segment_text, rest = dump.split('  Imports:', 1)
     imports, exports = rest.split('  Exports:', 1)
@@ -442,15 +605,20 @@ def assemble_object(source, asm, obj, text, flags, cacheable, log):
     if (cacheable and (cache_directory or (ROOT / 'build').is_dir())
             and os.environ.get('ZICC_RUNTIME_OBJECT_CACHE', '1') != '0'
             and not re.search(r'\.(?:include|incbin)\b', text, re.I)):
-        key = [1, text, str(assembler.resolve()), file_sha256(assembler),
-               file_sha256(CC65 / f'od65{EXE}'), list(map(str, options))]
+        key = [1, text, str(assembler.resolve()), cached_file_sha256(assembler),
+               cached_file_sha256(CC65 / f'od65{EXE}'), list(map(str, options))]
         digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
         directory = Path(cache_directory or ROOT / 'build/runtime-object-cache')
         entry = directory / digest[:2] / (digest + '.json')
-        try:
-            cached = json.loads(entry.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            cached = None
+        mem_key = (str(directory), digest)
+        cached = _RUNTIME_OBJ_MEM_CACHE.get(mem_key)
+        if cached is None:
+            try:
+                cached = json.loads(entry.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                cached = None
+            if cached:
+                _RUNTIME_OBJ_MEM_CACHE[mem_key] = cached
         # The linked debug file is redirected to this build's assembly
         if cached:
             log.write(f'Runtime object cache hit: {obj} <- {cached["assembly"]}')
@@ -463,6 +631,7 @@ def assemble_object(source, asm, obj, text, flags, cacheable, log):
     if entry is not None:
         cached = dict(assembly=str(asm), object=base64.b64encode(obj.read_bytes()).decode('ascii'),
                       segments=segments, imports=sorted(imports), exports=sorted(exports))
+        _RUNTIME_OBJ_MEM_CACHE[(str(entry.parent.parent), digest)] = cached
         entry.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=entry.parent, suffix='.tmp')
         try:
@@ -788,9 +957,52 @@ def assemble_ram_initializer(directory, runs, runtime_segments, log, variant="",
     lines.append('    rtl')
     if wram.near_tail(expanded):
         lines.extend((f'.segment "{wram.TAIL}"', '    .res 1'))
-    save(asm, '\n'.join(lines) + '\n')
+    text = '\n'.join(lines) + '\n'
+    save(asm, text)
     obj = asm.with_suffix('.o')
-    run([CC65/f'ca65{EXE}', '--cpu', '65816', '-g', '-I', ROOT, '-o', obj, asm], log)
+    assembler = CC65 / f'ca65{EXE}'
+    cache_directory = os.environ.get('ZICC_RUNTIME_OBJECT_CACHE_DIR')
+    if (cache_directory or (ROOT / 'build').is_dir()) and os.environ.get('ZICC_RUNTIME_OBJECT_CACHE', '1') != '0':
+        key = [3, text, str(assembler.resolve()), cached_file_sha256(assembler),
+               cached_file_sha256(ROOT / 'runtime/startup-dma.inc')]
+        digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        cache_root = Path(cache_directory or ROOT / 'build/runtime-object-cache')
+        mem_key = ('ram-init', str(cache_root), digest)
+        cached = _RUNTIME_OBJ_MEM_CACHE.get(mem_key)
+        entry = cache_root / digest[:2] / (digest + '.raminit.json')
+        if cached is None:
+            try:
+                cached = json.loads(entry.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                cached = None
+            if cached is not None:
+                _RUNTIME_OBJ_MEM_CACHE[mem_key] = cached
+        if cached is not None:
+            obj.write_bytes(base64.b64decode(cached['object']))
+            with _RAM_INIT_LOCK:
+                _RAM_INIT_DEBUG_SOURCES[obj] = cached['assembly']
+            return obj
+        run([assembler, '--cpu', '65816', '-g', '-I', ROOT, '-o', obj, asm], log)
+        with _RAM_INIT_LOCK:
+            _RAM_INIT_DEBUG_SOURCES.pop(obj, None)
+        cached = dict(assembly=str(asm), object=base64.b64encode(obj.read_bytes()).decode('ascii'))
+        _RUNTIME_OBJ_MEM_CACHE[mem_key] = cached
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=entry.parent, suffix='.tmp')
+        try:
+            with os.fdopen(handle, 'w', encoding='utf-8') as stream:
+                json.dump(cached, stream)
+            try:
+                os.replace(temporary, entry)
+            except PermissionError:
+                if not entry.is_file():
+                    raise
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        return obj
+    run([assembler, '--cpu', '65816', '-g', '-I', ROOT, '-o', obj, asm], log)
+    with _RAM_INIT_LOCK:
+        _RAM_INIT_DEBUG_SOURCES.pop(obj, None)
     return obj
 
 
@@ -872,7 +1084,8 @@ def transform_input(source, text, ident, owner, stage, runtime_symbols, candidat
     return text, descriptions
 
 
-def resolve_objects(objects, mandatory, metadata, directory, stage, runtime_symbols, log):
+def resolve_objects(objects, mandatory, metadata, directory, stage, runtime_symbols, log,
+                    materialize_provider=None):
     # Resolve runtime members like an archive, application definitions winning
     selected = list(mandatory)
     while True:
@@ -881,11 +1094,15 @@ def resolve_objects(objects, mandatory, metadata, directory, stage, runtime_symb
         added = False
         for name in sorted(missing):
             provider = next((o for o in objects if name in o['exports']), None)
+            if provider is None and materialize_provider is not None:
+                provider = materialize_provider(name, objects, metadata)
             if provider is None and name.startswith(('__fnptr_', '__fnptr64_')):
                 wide_result = name.startswith('__fnptr64_')
                 prefix = '__fnptr64_' if wide_result else '__fnptr_'
                 target = '_' + name.removeprefix(prefix)
                 entry = next((o for o in objects if target in o['exports']), None)
+                if entry is None and materialize_provider is not None:
+                    entry = materialize_provider(target, objects, metadata)
                 if entry is not None:
                     owner = entry['owner']
                     ident = f'callback_{len(objects)}'
@@ -935,7 +1152,8 @@ def measure_wram(selected, sizes, aligns, near_objects, promoted, near_start):
 
 
 def specialize_wram(inputs, objects, mandatory, metadata, directory, stage, runtime_symbols, candidates,
-                    compiles, cache_dir, show, track_dependencies, expanded, near_objects, promoted, near_start, log):
+                    compiles, cache_dir, show, track_dependencies, expanded, near_objects, promoted, near_start, log,
+                    materialize_provider=None):
     if not expanded:
         return None
     near_names = {obj['name'] for obj in expanded['objects'] if obj['end'] <= wram.BOUNDARY}
@@ -971,7 +1189,8 @@ def specialize_wram(inputs, objects, mandatory, metadata, directory, stage, runt
             return None
         providers = [replacements.get(o['ident'], o) for o in objects]
         roots = [replacements.get(o['ident'], o) for o in mandatory]
-        selected = resolve_objects(providers, roots, descriptions, alternate, stage, runtime_symbols, log)
+        selected = resolve_objects(providers, roots, descriptions, alternate, stage, runtime_symbols, log,
+                                   materialize_provider=materialize_provider)
         sizes, aligns = segment_sizes(selected)
         declared = [(name, aligns[name]) for name in sizes if name.startswith(('NEAR_BSS_', 'NEAR_DATA_'))]
         if near_objects != declared:
@@ -1001,6 +1220,7 @@ def build(args):
     try:
         return build_image(args, output, log)
     finally:
+        log.close()
         if not getattr(args, 'keep_intermediates', False):
             log.prune_intermediates()
         prune_evidence_runs(evidence)
@@ -1013,50 +1233,60 @@ def build_image(args, output, log):
     output.unlink(missing_ok=True)
     output.with_suffix('.allocation.json').unlink(missing_ok=True)
     history = []
-    runtime_paths = [ROOT / 'runtime' / (n + '.s') for n in
-                     ['startup', 'vectors', 'rom_header', 'nmi', 'nmi-bank', 'clock', 'clock_rate', 'dp-scratch',
-                      'malloc', 'free', 'strcpy', 'strcmp', 'memcpy', 'memcpy-near', 'memset', 'memmove',
-                      'terminate', 'sprintf', 'fabs', 'fabsf', 'ldexp', 'ldexpf', 'errno', 'sram']]
-    runtime_paths += sorted((ROOT / 'runtime/integers').glob('*.s'))
-    runtime_paths += sorted((ROOT / 'runtime/conversions').glob('*.s'))
-    runtime_paths += sorted((ROOT / 'runtime/math').glob('*.s'))
-    runtime_paths += sorted((ROOT / 'runtime/strings').glob('*.s'))
-    runtime_paths += sorted((ROOT / 'runtime/bitops').glob('*.s'))
-    runtime_paths += sorted((ROOT / 'runtime/ctype').glob('*.s'))
-    runtime_paths += [ROOT / 'runtime/ieee32' / (name + '.s') for name in
-                      ('fadd32', 'fsub32', 'fmul32', 'fdiv32', 'fcmp32',
-                       'unpack', 'pack', 'right-a', 'normalize', 'addsub', 'mul', 'div', 'cmp', 'test', 'marker',
-                       'tables', 'decimal-state')]
-    runtime_paths += [ROOT / 'runtime/int64' / (name + '.s') for name in ('shift', 'mul', 'div', 'cmp', 'format')]
-    ieee64 = ('environment-state', 'environment', 'cmp', 'neg', 'extend', 'truncate', 'fromint32', 'toint32',
-              'fromint64', 'fromint64-to-float', 'toint64', 'addsub', 'mul', 'div')
-    if args.binary64:
-        ieee64 += ('sqrt', 'log', 'exp', 'atan', 'trig')
-    ieee64 += ('decimal', 'decimal-compare', 'decimal-estimate', 'decimal-refine',
-               'decimal-parse', 'hexparse', 'rounded', 'format')
-    runtime_paths += [ROOT / 'runtime/ieee64' / (name + '.s') for name in ieee64]
-    decimal_members = re.search(r'^DECIMAL_ASM := (.+)$', (ROOT/'Makefile').read_text(), re.M)[1].split()
-    runtime_paths += [ROOT/'runtime/ieee32'/(name+'.s') for name in decimal_members]
-    if args.console: runtime_paths += [ROOT / 'runtime/console.s']
+    manifest_key = (bool(args.binary64), bool(args.console))
+    cached_manifest = _RUNTIME_MANIFEST_CACHE.get(manifest_key)
+    if cached_manifest is None:
+        runtime_paths = [ROOT / 'runtime' / (n + '.s') for n in
+                         ['startup', 'vectors', 'rom_header', 'nmi', 'nmi-bank', 'clock', 'clock_rate', 'dp-scratch',
+                          'malloc', 'free', 'strcpy', 'strcmp', 'memcpy', 'memcpy-near', 'memset', 'memmove',
+                          'terminate', 'sprintf', 'fabs', 'fabsf', 'ldexp', 'ldexpf', 'errno', 'sram']]
+        runtime_paths += sorted((ROOT / 'runtime/integers').glob('*.s'))
+        runtime_paths += sorted((ROOT / 'runtime/conversions').glob('*.s'))
+        runtime_paths += sorted((ROOT / 'runtime/math').glob('*.s'))
+        runtime_paths += sorted((ROOT / 'runtime/strings').glob('*.s'))
+        runtime_paths += sorted((ROOT / 'runtime/bitops').glob('*.s'))
+        runtime_paths += sorted((ROOT / 'runtime/ctype').glob('*.s'))
+        runtime_paths += [ROOT / 'runtime/ieee32' / (name + '.s') for name in
+                          ('fadd32', 'fsub32', 'fmul32', 'fdiv32', 'fcmp32',
+                           'unpack', 'pack', 'right-a', 'normalize', 'addsub', 'mul', 'div', 'cmp', 'test', 'marker',
+                           'tables', 'decimal-state')]
+        runtime_paths += [ROOT / 'runtime/int64' / (name + '.s') for name in ('shift', 'mul', 'div', 'cmp', 'format')]
+        ieee64 = ('environment-state', 'environment', 'cmp', 'neg', 'extend', 'truncate', 'fromint32', 'toint32',
+                  'fromint64', 'fromint64-to-float', 'toint64', 'addsub', 'mul', 'div')
+        if args.binary64:
+            ieee64 += ('sqrt', 'log', 'exp', 'atan', 'trig')
+        ieee64 += ('decimal', 'decimal-compare', 'decimal-estimate', 'decimal-refine',
+                   'decimal-parse', 'hexparse', 'rounded', 'format')
+        runtime_paths += [ROOT / 'runtime/ieee64' / (name + '.s') for name in ieee64]
+        decimal_members = re.search(r'^DECIMAL_ASM := (.+)$', (ROOT/'Makefile').read_text(), re.M)[1].split()
+        runtime_paths += [ROOT/'runtime/ieee32'/(name+'.s') for name in decimal_members]
+        if args.console: runtime_paths += [ROOT / 'runtime/console.s']
+        runtime_paths += [ROOT / 'runtime/io.s']
+        runtime_paths += [ROOT / 'runtime/qsort.s', ROOT / 'runtime/bsearch.s', ROOT / 'runtime/assert.s']
+        runtime_paths += [ROOT / 'runtime/strtoint.s', ROOT / 'runtime/strto64.s', ROOT / 'runtime/abs.s', ROOT / 'runtime/labs.s']
+        runtime_paths += [ROOT / 'runtime/calloc.s', ROOT / 'runtime/realloc.s']
+        runtime_paths += [ROOT / 'runtime/int64/mul32.s']
+        runtime_providers = {}
+        runtime_texts = {}
+        runtime_exports = {}
+        for p in runtime_paths:
+            if p.suffix == '.s':
+                raw_text, exports = read_runtime_source(p)
+                runtime_texts[p] = raw_text
+                runtime_exports[p] = exports
+                for symbol in exports:
+                    runtime_providers.setdefault(symbol, []).append(p)
+        for file, names in FAR_LIBRARY.items():
+            for name in names:
+                runtime_providers[name] = [ROOT / 'runtime' / file]
+        runtime_symbols = set(runtime_providers)
+        cached_manifest = (runtime_paths, runtime_texts, runtime_exports, runtime_providers, runtime_symbols)
+        _RUNTIME_MANIFEST_CACHE[manifest_key] = cached_manifest
+    else:
+        runtime_paths, runtime_texts, runtime_exports, runtime_providers, runtime_symbols = cached_manifest
     input_copy = evidence/'input.bin'
     input_copy.write_bytes(args.input.read_bytes().replace(b'\r\n', b'\n') if args.input else b'')
-    runtime_paths += [ROOT / 'runtime/io.s']
-    runtime_paths += [ROOT / 'runtime/qsort.s', ROOT / 'runtime/bsearch.s', ROOT / 'runtime/assert.s']
-    runtime_paths += [ROOT / 'runtime/strtoint.s', ROOT / 'runtime/strto64.s', ROOT / 'runtime/abs.s', ROOT / 'runtime/labs.s']
-    runtime_paths += [ROOT / 'runtime/calloc.s', ROOT / 'runtime/realloc.s']
-    runtime_paths += [ROOT / 'runtime/int64/mul32.s']
-    runtime_providers = {}
-    for p in runtime_paths:
-        if p.suffix == '.s':
-            for line in p.read_text().splitlines():
-                if line.startswith('.export '):
-                    for symbol in re.findall(r'\b[A-Za-z_]\w*', line.split(';')[0][8:].split(':=')[0]):
-                        runtime_providers.setdefault(symbol, []).append(p)
-    for file, names in FAR_LIBRARY.items():
-        for name in names:
-            runtime_providers[name] = [ROOT / 'runtime' / file]
     far_import = re.compile(r'\b(?:' + '|'.join(name for names in FAR_LIBRARY.values() for name in names) + r')\b')
-    runtime_symbols = set(runtime_providers)
     compile_cache = getattr(args, 'compile_cache', None) if not args.lto else None
     cache_dir = compile_cache.resolve() if compile_cache else None
     compile_dependencies = {}
@@ -1077,45 +1307,80 @@ def build_image(args, output, log):
                 application_compiles = {}
                 compile_errors = []
                 application_sources=args.sources[:1] if args.lto else args.sources
-                for i, (source, owner) in enumerate([(p.resolve(), 'application') for p in application_sources+getattr(args,'assembly',[])] + [(p, 'runtime') for p in runtime_paths]):
+                all_entries = ([(p.resolve(), 'application') for p in application_sources + getattr(args, 'assembly', [])]
+                               + [(p, 'runtime') for p in runtime_paths])
+                app_c_tasks = []
+                for i, (source, owner) in enumerate(all_entries):
+                    if owner == 'application' and source.suffix == '.c':
+                        ident = f'{i}_' + re.sub(r'[^A-Za-z0-9_]', '_', source.stem)
+                        asm = directory / (ident + '.s')
+                        long_return = stage == 4 or stage == 3 and owner == 'runtime'
+                        flags = []
+                        if args.lto:
+                            flags = ['--lto', *[item for path in args.sources[1:]
+                                                for item in ('--lto-source', path.resolve())]]
+                        flags.append('--large-rom-objects')
+                        flags.extend(sram.compiler_flags())
+                        if args.binary64: flags.append('--binary64')
+                        if args.no_inline: flags.append('--no-inline')
+                        if long_return: flags.append('--long-return')
+                        if stage == 3:
+                            flags += ['--long-calls', ','.join(sorted(runtime_symbols))]
+                        app_c_tasks.append((i, source, ident, asm, flags))
+                app_c_results = {}
+                if len(app_c_tasks) >= 2:
+                    def _compile_one(task):
+                        idx, src, ident, asm, flags = task
+                        try:
+                            text, deps = compile_unit(src, asm, flags, cache_dir, stage, show, log,
+                                                      track_dependencies=can_prove_rounding)
+                            return idx, (flags, text, deps, None)
+                        except RuntimeError as error:
+                            return idx, (flags, None, None, str(error))
+                    workers = min(len(app_c_tasks), max(4, (os.cpu_count() or 1) - 2))
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        for idx, res in pool.map(_compile_one, app_c_tasks):
+                            app_c_results[idx] = res
+                else:
+                    for idx, src, ident, asm, flags in app_c_tasks:
+                        try:
+                            text, deps = compile_unit(src, asm, flags, cache_dir, stage, show, log,
+                                                      track_dependencies=can_prove_rounding)
+                            app_c_results[idx] = (flags, text, deps, None)
+                        except RuntimeError as error:
+                            app_c_results[idx] = (flags, None, None, str(error))
+                console_text = None
+                for i, (source, owner) in enumerate(all_entries):
                     if owner == 'runtime' and compile_errors:
                         raise RuntimeError('\n'.join(compile_errors))
                     resources = set()
                     ident = f'{i}_' + re.sub(r'[^A-Za-z0-9_]', '_', source.stem); asm = directory / (ident + '.s'); obj = asm.with_suffix('.o')
                     long_return = stage == 4 or stage == 3 and owner == 'runtime'
                     if source.suffix == '.c':
-                        flags = []
-                        if args.lto and owner == 'application':
-                            flags = ['--lto', *[item for path in args.sources[1:]
-                                                for item in ('--lto-source', path.resolve())]]
-                        if owner == 'application':
-                            flags.append('--large-rom-objects')
-                            flags.extend(sram.compiler_flags())
-                        if args.binary64: flags.append('--binary64')
-                        if args.no_inline and owner == 'application': flags.append('--no-inline')
-                        if long_return: flags.append('--long-return')
-                        if stage == 3 and owner == 'application':
-                            flags += ['--long-calls', ','.join(sorted(runtime_symbols))]
-                        try:
-                            text, dependencies = compile_unit(source, asm, flags, cache_dir, stage, show, log,
-                                                              track_dependencies=can_prove_rounding and owner == 'application')
-                        except RuntimeError as error:
-                            if owner == 'application':
-                                compile_errors.append(str(error))
+                        if i in app_c_results:
+                            flags, text, dependencies, err = app_c_results[i]
+                            if err is not None:
+                                compile_errors.append(err)
                                 continue
-                            raise
+                        else:
+                            flags = []
+                            if args.binary64: flags.append('--binary64')
+                            if long_return: flags.append('--long-return')
+                            text, dependencies = compile_unit(source, asm, flags, cache_dir, stage, show, log,
+                                                              track_dependencies=False)
                         if owner == 'application':
                             application_compiles[ident] = (flags, dependencies)
                         compile_dependencies.update(dependencies)
                         resources.update(re.findall(r'^; Embedded resource: (.*)$', text, re.M))
                         resources.update(re.findall(r'^; Source LTO dependency: (.*)$', text, re.M))
                     else:
-                        text = source.read_text()
+                        text = runtime_texts[source] if source in runtime_texts else source.read_text()
                         if owner == 'runtime' and source.stem == 'sprintf':
-                            text = 'STRING_FORMAT=1\n.ifndef CALC\nCALC=1\n.endif\n' + (ROOT/'runtime/console.s').read_text()
+                            if console_text is None:
+                                console_text = (ROOT/'runtime/console.s').read_text()
+                            text = 'STRING_FORMAT=1\n.ifndef CALC\nCALC=1\n.endif\n' + console_text
                         if args.binary64: text = 'ZICC_BINARY64=1\n' + text
                         if owner == 'runtime' and source.stem == 'io': text = text.replace('build/input.bin', input_copy.as_posix())
-                        if long_return and owner=='runtime': text = runtime_long(text, source)
                     # Reset optional console hook may cross banks in stage 3/4
                     if owner == 'runtime' and source.stem == 'startup' and stage >= 3:
                         text = text.replace('jsr .loword(__console_init)', 'jsl __console_init')
@@ -1137,14 +1402,16 @@ def build_image(args, output, log):
                             text, _ = compile_unit(source, directory / (ident + '.s'), flags, cache_dir, stage, show, log)
                         else:
                             text = source.read_text()
-                            if long_return:
-                                text = runtime_long(text, source)
                         inputs.append((source, 'runtime', ident, long_return, text, set()))
                 if can_prove_rounding:
                     inputs = specialize_default_rounding(inputs, application_compiles, runtime_providers,
                                                          directory, cache_dir, stage, show, log)
                 candidates, interrupt_groups = interrupt_objects(inputs)
-                for source, owner, ident, long_return, text, resources in inputs:
+
+                def _assemble_unit(unit):
+                    source, owner, ident, long_return, text, resources = unit
+                    if long_return and owner == 'runtime' and source.suffix != '.c':
+                        text = runtime_long(text, source)
                     asm = directory / (ident + '.s'); obj = asm.with_suffix('.o')
                     text, descriptions = transform_input(source, text, ident, owner, stage, runtime_symbols, candidates)
                     for dependency in re.findall(r'(?m)^\s*\.(?:incbin|include)\s+"([^"]+)"', text):
@@ -1152,7 +1419,8 @@ def build_image(args, output, log):
                         if not candidate.exists(): candidate = source.parent/dependency
                         resources.add(str(candidate.resolve()))
                     if owner == 'application':
-                        log.keep_assembly.add(asm)
+                        with log._lock:
+                            log.keep_assembly.add(asm)
                     flags = ['-D', 'HIROM=1']
                     if source == ROOT/'runtime/startup.s': flags += ['-D', 'AUTO_RAM_INIT=1']
                     if owner=='application' and source.suffix=='.s': flags += ['-D',f'ZICC_LONG_CALLS={int(long_return)}']
@@ -1165,9 +1433,56 @@ def build_image(args, output, log):
                         info.update(cached=cached, assembly=text)
                         if getattr(args, 'keep_intermediates', False):
                             materialize_object(info)
+                    return info, descriptions
+
+                eager_units = []
+                pending_units = []
+                pending_by_symbol = {}
+                for unit in inputs:
+                    source, owner, ident, long_return, text, resources = unit
+                    if owner == 'application' or source.stem in {'startup', 'vectors', 'rom_header', 'console'}:
+                        eager_units.append(unit)
+                    else:
+                        idx = len(pending_units)
+                        pending_units.append(unit)
+                        if source in runtime_exports and source.stem != 'sprintf':
+                            unit_exports = runtime_exports[source]
+                        else:
+                            unit_exports = _parse_exports(text)
+                        for sym in unit_exports:
+                            pending_by_symbol.setdefault(sym, []).append(idx)
+                        for file, names in FAR_LIBRARY.items():
+                            if source == ROOT / 'runtime' / file:
+                                for sym in names:
+                                    pending_by_symbol.setdefault(sym, []).append(idx)
+
+                if len(eager_units) >= 2:
+                    workers = min(len(eager_units), max(4, (os.cpu_count() or 1) - 2))
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        eager_results = list(pool.map(_assemble_unit, eager_units))
+                else:
+                    eager_results = [_assemble_unit(u) for u in eager_units]
+
+                for info, descriptions in eager_results:
                     objects.append(info); metadata.update(descriptions)
-                    if owner == 'application' or source.stem in {'startup', 'vectors', 'rom_header', 'console'}: mandatory.append(info)
-                selected = resolve_objects(objects, mandatory, metadata, directory, stage, runtime_symbols, log)
+                    mandatory.append(info)
+
+                assembled_pending = {}
+
+                def _materialize_provider(name, obj_list, meta_dict):
+                    for idx in pending_by_symbol.get(name, ()):
+                        if idx not in assembled_pending:
+                            assembled_pending[idx] = _assemble_unit(pending_units[idx])
+                        info, descriptions = assembled_pending[idx]
+                        if info not in obj_list:
+                            obj_list.append(info)
+                            meta_dict.update(descriptions)
+                        if name in info['exports']:
+                            return info
+                    return None
+
+                selected = resolve_objects(objects, mandatory, metadata, directory, stage, runtime_symbols, log,
+                                           materialize_provider=_materialize_provider)
                 # Keep NMI ordering independent of dependency traversal order
                 sizes, aligns = segment_sizes(selected)
                 near_objects = [(name, aligns[name]) for name in sizes if name.startswith(('NEAR_BSS_', 'NEAR_DATA_'))]
@@ -1175,7 +1490,8 @@ def build_image(args, output, log):
                 runtime_ram, spans, expanded = measure_wram(selected, sizes, aligns, near_objects, promoted, near_start)
                 specialized = specialize_wram(inputs, objects, mandatory, metadata, directory, stage, runtime_symbols,
                                               candidates, application_compiles, cache_dir, show, can_prove_rounding, expanded,
-                                              near_objects, promoted, near_start, log)
+                                              near_objects, promoted, near_start, log,
+                                              materialize_provider=_materialize_provider)
                 if specialized:
                     selected, metadata = specialized
                     sizes, aligns = segment_sizes(selected)
@@ -1259,11 +1575,15 @@ def build_image(args, output, log):
                     batches = [batch for batch in runs if len(batch) > 1 and not batch[0].clear]
                     suffix = '' if group_data else '-unbatched'
                     initializer = assemble_ram_initializer(directory, runs, runtime_segments, log, suffix, expanded)
+                    with _RAM_INIT_LOCK:
+                        init_debug_source = _RAM_INIT_DEBUG_SOURCES.pop(initializer, None)
                     init_segments, _, _ = inspect(initializer, log)
                     init_units = [Unit(name, size, alignment, 'code', 'runtime')
                                   for name, size, alignment in init_segments if size and name != wram.TAIL]
                     init_object = dict(path=initializer, source=initializer.with_suffix('.s'), resources=set(),
                                        segments=init_segments, owner='runtime')
+                    if init_debug_source is not None:
+                        init_object['debug_source'] = init_debug_source
                     variants[group_data] = init_object, init_units, batches
                 init_object, init_units, batches = variants[group_data]
                 link_units = units + init_units
@@ -1349,7 +1669,7 @@ def build_image(args, output, log):
                                              for o in selected},
                             sources={str(o['source'].relative_to(ROOT) if o['source'].is_relative_to(ROOT) else o['source']):hashlib.sha256(o['source'].read_bytes()).hexdigest() for o in selected},
                             resources={name:hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in sorted(resources)},
-                            tools={name:hashlib.sha256((CC65/name).read_bytes()).hexdigest() for name in [f'ca65{EXE}',f'ld65{EXE}',f'od65{EXE}']},
+                            tools={name:cached_file_sha256(CC65/name) for name in [f'ca65{EXE}',f'ld65{EXE}',f'od65{EXE}']},
                             compiler_sha256=file_sha256(compiler_executable()),
                             source_lto=args.lto, lto_sources={str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest() for p in args.sources} if args.lto else {})
             if expanded:
@@ -1369,7 +1689,7 @@ def build_image(args, output, log):
                        + json.dumps(history) + hint)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('sources', type=Path, nargs='+', help='one or more C source files')
     p.add_argument('-o', '--output', type=Path, required=True, help='path for the raw ROM image')
@@ -1394,7 +1714,7 @@ def main():
     p.add_argument('--rom-size', type=int, choices=[6144, 8192], metavar='KIB',
                    help='required ExHiROM image size, 6144 or 8192 KiB')
     p.add_argument('--max-rom', type=int, help='maximum HiROM bytes, up to 4 MiB')
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if not 256 <= args.stack_size <= 7936:
         p.error('--stack-size must be between 256 and 7936 bytes')
     if any(source.suffix != '.c' for source in args.sources): p.error('application inputs must be C translation units')

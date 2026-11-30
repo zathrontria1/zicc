@@ -1,6 +1,11 @@
 """Verify cartridge SRAM configuration, access, placement, and persistence."""
+import base64
+import hashlib
+import io
+import importlib.util
 import json
 import os
+from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 import re
 import shutil
@@ -9,16 +14,56 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import run_cache
 CC65 = Path(os.environ.get('CC65_BIN', 'C:/bin/cc65/bin'))
 BUILDER = ROOT / 'tools/build-rom.py'
 MANUAL = ROOT / 'tools/link-runtime-ram.py'
 ZICC = ROOT / 'build/zicc.exe'
 ROMTOOL = ROOT / 'build/romtool.exe'
+_BUILD_ROM = None
+_LINK_RUNTIME_RAM = None
+
+
+def _load_build_rom():
+    global _BUILD_ROM
+    if _BUILD_ROM is None:
+        spec = importlib.util.spec_from_file_location('sram_build_rom', BUILDER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _BUILD_ROM = module
+    return _BUILD_ROM
+
+
+def _load_link_runtime_ram():
+    global _LINK_RUNTIME_RAM
+    if _LINK_RUNTIME_RAM is None:
+        spec = importlib.util.spec_from_file_location('sram_link_runtime_ram', MANUAL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _LINK_RUNTIME_RAM = module
+    return _LINK_RUNTIME_RAM
 
 
 def run(arguments, error=None):
-    result = subprocess.run([str(x) for x in arguments], cwd=ROOT, text=True,
-                            capture_output=True, timeout=120)
+    str_args = [str(x) for x in arguments]
+    if error is None and len(str_args) > 1 and Path(str_args[1]).resolve() == BUILDER.resolve():
+        builder = _load_build_rom()
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        try:
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                builder.main(str_args[2:])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            assert code == 0, stdout_buf.getvalue() + stderr_buf.getvalue()
+        return stdout_buf.getvalue()
+    if error is None and len(str_args) > 1 and Path(str_args[1]).resolve() == MANUAL.resolve():
+        linker = _load_link_runtime_ram()
+        stdout, stderr = linker.run_link(str_args[2:])
+        return stdout
+    result = subprocess.run(str_args, cwd=ROOT, text=True,
+                            capture_output=True, timeout=120,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if error is None:
         assert result.returncode == 0, result.stdout + result.stderr
     else:
@@ -113,8 +158,35 @@ emu.addEventCallback(function()
 end,emu.eventType.endFrame)
 ''')
     args = ['--snes.enableStrictBoardMappings=true'] if strict else []
+    save_path = emulator.parent / 'Saves' / (rom.stem + '.srm')
+    digest = None
+    if run_cache.enabled():
+        init_srm_hash = hashlib.sha256(save_path.read_bytes()).hexdigest() if save_path.is_file() else None
+        settings = emulator.parent / 'settings.json'
+        digest = run_cache.key(
+            kind='sram-testrunner',
+            mesen=run_cache.file_sha256(emulator),
+            settings=settings.read_text() if settings.exists() else None,
+            rom=run_cache.file_sha256(rom),
+            lua=run_cache.file_sha256(lua),
+            args=args,
+            initial_srm=init_srm_hash,
+        )
+        cached = run_cache.get(digest, rom.name)
+        if cached is not None:
+            final_srm = cached.get('final_srm')
+            if final_srm is not None:
+                save_path.write_bytes(base64.b64decode(final_srm))
+            elif save_path.exists():
+                save_path.unlink()
+            out = cached['stdout']
+            assert ('PASS SRAM\t2' if reset else 'PASS SRAM\t1') in out and 'FAIL' not in out, out
+            return
     out = run([emulator, '--testRunner', '--doNotSaveSettings', '--timeout=60', *args, rom, lua])
     assert ('PASS SRAM\t2' if reset else 'PASS SRAM\t1') in out and 'FAIL' not in out, out
+    if digest is not None:
+        final_srm = base64.b64encode(save_path.read_bytes()).decode('ascii') if save_path.is_file() else None
+        run_cache.put(digest, dict(stdout=out, final_srm=final_srm, rom=rom.name))
 
 
 def api_source(capacity, boundary):
@@ -379,7 +451,12 @@ def main():
         directory = Path(stem)
         emulator = directory/'mesen'/'Mesen.exe'
         (emulator.parent/'Saves').mkdir(parents=True)
-        shutil.copyfile('C:/bin/Mesen/Mesen.exe', emulator)
+        original_mesen = Path('C:/bin/Mesen/Mesen.exe')
+        try:
+            os.link(original_mesen, emulator)
+        except OSError:
+            shutil.copy2(original_mesen, emulator)
+        run_cache.seed_file_sha256(emulator, run_cache.file_sha256(original_mesen))
         (emulator.parent/'settings.json').write_text('{}')
         check_api(directory, emulator)
         check_declarations(directory, emulator)

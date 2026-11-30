@@ -43,6 +43,104 @@ def emulator_run_key(command):
                          settings=settings.read_text() if settings.exists() else None, arguments=parts), label
 
 
+_LINK_RUNTIME_RAM = None
+_BUILD_ROM = None
+
+
+def _load_link_runtime_ram():
+    global _LINK_RUNTIME_RAM
+    if _LINK_RUNTIME_RAM is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('link_runtime_ram', ROOT / 'tools/link-runtime-ram.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _LINK_RUNTIME_RAM = module
+    return _LINK_RUNTIME_RAM
+
+
+def _load_build_rom():
+    global _BUILD_ROM
+    if _BUILD_ROM is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('build_rom_tool', ROOT / 'tools/build-rom.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _BUILD_ROM = module
+    return _BUILD_ROM
+
+
+def _finalize_rom_inprocess(raw_path, out_path, title_path):
+    mib = 1024 * 1024
+    try:
+        title_bytes = Path(title_path).read_bytes()
+    except OSError:
+        return None
+    if len(title_bytes) >= 24:
+        return None
+    if title_bytes.endswith(b'\n'):
+        title_bytes = title_bytes[:-1]
+        if title_bytes.endswith(b'\r'):
+            title_bytes = title_bytes[:-1]
+    if len(title_bytes) > 21 or any(b < 0x20 or b > 0x7E for b in title_bytes):
+        return None
+    title = title_bytes.ljust(21, b' ')
+    try:
+        rom = bytearray(Path(raw_path).read_bytes())
+    except OSError:
+        return None
+    rom_size = len(rom)
+    standard_size = 32768 <= rom_size <= 4 * mib and (rom_size & (rom_size - 1)) == 0
+    if not standard_size and rom_size not in (6 * mib, 8 * mib):
+        return None
+    if rom_size > 4 * mib:
+        header_offset = 0x40FFC0
+        map_mode = rom[header_offset + 21]
+        if map_mode not in (0x25, 0x35):
+            return None
+    else:
+        lorom_sram = (rom[0x7FC0 + 21] == 0x30 and rom[0x7FC0 + 22] == 2 and
+                      all(rom[i] >= 0x80 for i in range(0x7FC0 + 33, 0x7FC0 + 64, 2)))
+        map_mode = 0x31 if (not lorom_sram and rom_size >= 65536 and rom[0xFFC0 + 21] == 0x31) else 0x30
+        header_offset = 0xFFC0 if map_mode == 0x31 else 0x7FC0
+    if rom[header_offset + 21] != map_mode:
+        rom[header_offset + 22] = 0
+        rom[header_offset + 24] = 0
+    else:
+        cart_type = rom[header_offset + 22]
+        exponent = rom[header_offset + 24]
+        maximum = 9 if rom_size > 4 * mib else 8
+        if not (cart_type == 0 and exponent == 0):
+            if cart_type != 2 or exponent < 1 or exponent > maximum:
+                return None
+            if map_mode == 0x30 and exponent > 5 and rom_size < 2 * mib:
+                return None
+    if any(rom[i] < 0x80 for i in range(header_offset + 33, header_offset + 64, 2)):
+        return None
+    rom[header_offset:header_offset + 21] = title
+    rom[header_offset + 21] = map_mode
+    declared = 8 * mib if rom_size == 6 * mib else rom_size
+    size_exp = 0
+    kib = declared // 1024
+    while kib > 1:
+        kib >>= 1
+        size_exp += 1
+    rom[header_offset + 23] = size_exp
+    rom[header_offset + 25] = 0
+    rom[header_offset + 26] = 0
+    rom[header_offset + 27] = 0
+    rom[header_offset + 28:header_offset + 32] = b'\xff\xff\x00\x00'
+    checksum = sum(rom) & 0xFFFF
+    if rom_size == 6 * mib:
+        checksum = (checksum + sum(rom[4 * mib:])) & 0xFFFF
+    complement = checksum ^ 0xFFFF
+    rom[header_offset + 28] = complement & 0xFF
+    rom[header_offset + 29] = (complement >> 8) & 0xFF
+    rom[header_offset + 30] = checksum & 0xFF
+    rom[header_offset + 31] = (checksum >> 8) & 0xFF
+    Path(out_path).write_bytes(rom)
+    return f'{out_path}: {rom_size} bytes, checksum ${checksum:04X}, complement ${complement:04X}\n'
+
+
 def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
     # These cases use 64-bit doubles by default. Pass binary64=False to test
     # the compiler with its usual 32-bit doubles
@@ -50,9 +148,46 @@ def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
                      len(command) > 1 and Path(command[1]).name == 'build-rom.py'):
         if '--binary64' not in command:
             command = [*command, '--binary64']
+    if (expected == 0 and len(command) == 4 and Path(command[0]).name.lower() == 'romtool.exe' and
+            Path(cwd).resolve() == Path.cwd().resolve()):
+        out_text = _finalize_rom_inprocess(command[1], command[2], command[3])
+        if out_text is not None:
+            return subprocess.CompletedProcess(list(map(str, command)), 0, out_text, '')
+    if (len(command) > 1 and Path(command[1]).name == 'build-rom.py' and
+            Path(command[1]).resolve() == (ROOT / 'tools/build-rom.py').resolve() and
+            expected == 0 and Path(cwd).resolve() == Path.cwd().resolve() and
+            __import__('threading').current_thread() is __import__('threading').main_thread()):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        builder = _load_build_rom()
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        argv = list(map(str, command[2:]))
+        old_logs = os.environ.get('ZICC_LOGS_DIR')
+        os.environ['ZICC_LOGS_DIR'] = str(LOGS)
+        try:
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                builder.main(argv)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            if code != 0:
+                raise AssertionError(f'{command}: exit {code}\n{stdout_buf.getvalue()}{stderr_buf.getvalue()}')
+        finally:
+            if old_logs is None:
+                os.environ.pop('ZICC_LOGS_DIR', None)
+            else:
+                os.environ['ZICC_LOGS_DIR'] = old_logs
+        return subprocess.CompletedProcess(list(map(str, command)), 0, stdout_buf.getvalue(), stderr_buf.getvalue())
     if Path(command[0]).name.lower()=='ld65.exe' and '-C' in command:
         config=Path(command[command.index('-C')+1]).resolve()
         if config.parent==ROOT/'linker':
+            if expected == 0 and Path(cwd).resolve() == Path.cwd().resolve():
+                linker = _load_link_runtime_ram()
+                argv = list(map(str, command[1:]))
+                try:
+                    stdout, stderr = linker.run_link(argv)
+                except (SystemExit, ValueError, RuntimeError) as exc:
+                    raise AssertionError(f'{command}: {exc}')
+                return subprocess.CompletedProcess(list(map(str, command)), 0, stdout, stderr)
             command=[sys.executable,ROOT/'tools/link-runtime-ram.py',*command[1:]]
     host=host_cache.prepare(command,cwd) if expected==0 else None
     if host and 'hit' in host:return host['hit']
@@ -89,8 +224,21 @@ def mesen_executable(output=None):
     tools.mkdir(parents=True, exist_ok=True)
     emulator = tools / 'Mesen.exe'
     original = Path('C:/bin/Mesen/Mesen.exe')
-    if not emulator.exists() or hashlib.sha256(emulator.read_bytes()).digest() != hashlib.sha256(original.read_bytes()).digest():
-        shutil.copyfile(original, emulator)
+    orig_stat = original.stat()
+    orig_hash = run_cache.file_sha256(original)
+    needs_copy = not emulator.exists()
+    if not needs_copy:
+        emu_stat = emulator.stat()
+        if emu_stat.st_size != orig_stat.st_size or emu_stat.st_mtime_ns != orig_stat.st_mtime_ns:
+            needs_copy = run_cache.file_sha256(emulator) != orig_hash
+    if needs_copy:
+        if emulator.exists():
+            emulator.unlink()
+        try:
+            os.link(original, emulator)
+        except OSError:
+            shutil.copy2(original, emulator)
+    run_cache.seed_file_sha256(emulator, orig_hash)
     (tools / 'settings.json').write_text('{}')
     _MESEN_EXECUTABLES[tools] = emulator
     return emulator
@@ -224,12 +372,15 @@ end,emu.eventType.endFrame)
     lua = OUT / (rom.stem + '.lua')
     log = OUT / (rom.stem + '.log')
     if embedded:
+        from mesen_core import Core
         checks = checks.replace('emu.stop(bad and 1 or 0)',
                                 "emu.log('TARGET_VERDICT '..(bad and 'FAIL' or 'PASS')); emu.breakExecution()")
         lua.write_text(checks)
-        result = run([sys.executable, __file__, '--embedded-worker', rom, lua, timeout_seconds],
-                     cwd=OUT, timeout=timeout_seconds + 10)
-        output = result.stdout
+        output = Core.cached_wait_for(rom, checks, 'TARGET_VERDICT')
+        if output is None:
+            result = run([sys.executable, __file__, '--embedded-worker', rom, lua, timeout_seconds],
+                         cwd=OUT, timeout=timeout_seconds + 10)
+            output = result.stdout
         assert 'TARGET_VERDICT PASS' in output and 'FAIL' not in output, output
         return output
     lua.write_text(checks)
@@ -264,11 +415,13 @@ def compile_case(name, source, console=False, extra_objects=(), console_object='
     run([CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', obj, asm])
     supplied = {Path(o).name for o in extra_objects} | ({f'{console_object}.o'} if console else set())
     if '.importzp __arith_lhs' in asm.read_text() and not supplied & {'arithmetic.o', 'workspace.o', 'dp-scratch.o'}:
-        workspace = OUT / 'workspace.s'
-        workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'
-                             '__arith_lhs: .res 4\n__arith_rhs: .res 28\n')
-        run([CC65 / 'ca65.exe', '-o', OUT / 'workspace.o', workspace])
-        extra_objects = [*extra_objects, OUT / 'workspace.o']
+        workspace_obj = OUT / 'workspace.o'
+        if not workspace_obj.is_file():
+            workspace = OUT / 'workspace.s'
+            workspace.write_text('.exportzp __arith_lhs,__arith_rhs\n.segment "DP_SCRATCH": zeropage\n'
+                                 '__arith_lhs: .res 4\n__arith_rhs: .res 28\n')
+            run([CC65 / 'ca65.exe', '-o', workspace_obj, workspace])
+        extra_objects = [*extra_objects, workspace_obj]
     # Resolve optional wide helpers for fixtures that explicitly provide the
     # legacy arithmetic objects. Archive members are selected only if needed
     if 'arithmetic.o' in supplied and 'libc.a' not in supplied:

@@ -1401,6 +1401,14 @@ static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
     uint32_t nb = mf->block_count;
     uint32_t sw = (mf->slot_count + 31u) / 32u;
     uint32_t *cur_s;
+    uint32_t *gen_r;
+    uint32_t *kill_r;
+    uint64_t *gen_dp;
+    uint64_t *kill_dp;
+    uint32_t *gen_s;
+    uint32_t *kill_s;
+    uint8_t *has_mid;
+    uint32_t *last_tgt;
     uint32_t bi;
     int changed = 1;
 
@@ -1418,50 +1426,106 @@ static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
     li->dp_in = calloc(nb ? nb : 1u, sizeof *li->dp_in);
     li->dp_out = calloc(nb ? nb : 1u, sizeof *li->dp_out);
     cur_s = calloc(sw, sizeof *cur_s);
+    gen_r = calloc(nb ? nb : 1u, sizeof *gen_r);
+    kill_r = calloc(nb ? nb : 1u, sizeof *kill_r);
+    gen_dp = calloc(nb ? nb : 1u, sizeof *gen_dp);
+    kill_dp = calloc(nb ? nb : 1u, sizeof *kill_dp);
+    gen_s = calloc((size_t)(nb ? nb : 1u) * sw, sizeof *gen_s);
+    kill_s = calloc((size_t)(nb ? nb : 1u) * sw, sizeof *kill_s);
+    has_mid = calloc(nb ? nb : 1u, sizeof *has_mid);
+    last_tgt = malloc((nb ? nb : 1u) * sizeof *last_tgt);
 
-    if (!li->reg_in || !li->reg_out || !li->spill_in || !li->spill_out || !li->dp_in || !li->dp_out || !cur_s) {
+    if (!li->reg_in || !li->reg_out || !li->spill_in || !li->spill_out || !li->dp_in ||
+        !li->dp_out || !cur_s || !gen_r || !kill_r || !gen_dp || !kill_dp ||
+        !gen_s || !kill_s || !has_mid || !last_tgt) {
         fputs("zicc: out of memory in mir liveness\n", stderr);
         exit(EXIT_FAILURE);
     }
 
-    // Exact backward instruction-level dataflow handling mid-block conditional branches
+    // Precompute per-block gen/kill summaries once for blocks without mid-block branches
+    for (bi = 0; bi < nb; ++bi) {
+        MirBlock *b = mf->blocks[bi];
+        MirInst *inst;
+        uint32_t gr = 0u;
+        uint32_t kr = 0u;
+        uint64_t gdp = 0;
+        uint64_t kdp = 0;
+        uint32_t *gs = gen_s + (size_t)bi * sw;
+        uint32_t *ks = kill_s + (size_t)bi * sw;
+
+        last_tgt[bi] = nb;
+
+        if (b->last && mir_op_is_branch(b->last->op) && b->last->src.kind == MOP_LABEL &&
+            b->last->src.label_block < nb) {
+            last_tgt[bi] = b->last->src.label_block;
+        }
+
+        for (inst = b->last; inst; inst = inst->prev) {
+            uint32_t u = 0u;
+            uint32_t d = 0u;
+            uint32_t sid;
+            uint64_t dp_defs;
+            uint64_t dp_uses;
+
+            if (inst != b->last && mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
+                inst->src.label_block < nb) {
+                has_mid[bi] = 1;
+                break;
+            }
+
+            inst_liveness_du(mf, inst, &d, &u);
+            dp_liveness_bytes(inst, d, u, &dp_defs, &dp_uses);
+            gr = (gr & ~d) | u;
+            kr |= d;
+            gdp = (gdp & ~dp_defs) | dp_uses;
+            kdp |= dp_defs;
+
+            if (inst_is_spill_store(mf, inst, &sid) && inst->width_req != MW_A8) {
+                bit_set(ks, sid);
+                bit_clear(gs, sid);
+            }
+
+            if (inst_is_spill_load(mf, inst, &sid)) {
+                bit_set(gs, sid);
+            }
+        }
+
+        gen_r[bi] = gr;
+        kill_r[bi] = kr;
+        gen_dp[bi] = gdp;
+        kill_dp[bi] = kdp;
+    }
+
+    // Exact backward dataflow using O(1) block summaries except on mid-block branches
     while (changed) {
         changed = 0;
 
         for (bi = nb; bi > 0; --bi) {
             uint32_t bid = bi - 1u;
             MirBlock *b = mf->blocks[bid];
-            MirInst *inst;
             int falls_through = (!b->last || !mir_op_is_terminator(b->last->op));
             uint32_t cur_r = 0u;
             uint64_t cur_dp = 0;
             uint32_t k;
 
-            memset(cur_s, 0, sw * sizeof *cur_s);
-
             if (falls_through && bid + 1u < nb) {
                 cur_r = li->reg_in[bid + 1u];
                 cur_dp = li->dp_in[bid + 1u];
                 memcpy(cur_s, li->spill_in + (size_t)(bid + 1u) * sw, sw * sizeof *cur_s);
+            } else {
+                memset(cur_s, 0, sw * sizeof *cur_s);
             }
 
             li->reg_out[bid] = cur_r;
             li->dp_out[bid] = cur_dp;
             memcpy(li->spill_out + (size_t)bid * sw, cur_s, sw * sizeof *cur_s);
 
-            for (inst = b->last; inst; inst = inst->prev) {
-                uint32_t u = 0u;
-                uint32_t d = 0u;
-                uint32_t sid;
-                uint64_t dp_defs;
-                uint64_t dp_uses;
+            if (!has_mid[bid]) {
+                uint32_t tid = last_tgt[bid];
+                uint32_t *gs = gen_s + (size_t)bid * sw;
+                uint32_t *ks = kill_s + (size_t)bid * sw;
 
-                inst_liveness_du(mf, inst, &d, &u);
-                dp_liveness_bytes(inst, d, u, &dp_defs, &dp_uses);
-
-                if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
-                    inst->src.label_block < nb) {
-                    uint32_t tid = inst->src.label_block;
+                if (tid < nb) {
                     uint32_t *t_in_s = li->spill_in + (size_t)tid * sw;
 
                     cur_r |= li->reg_in[tid];
@@ -1472,15 +1536,48 @@ static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
                     }
                 }
 
-                cur_r = (cur_r & ~d) | u;
-                cur_dp = (cur_dp & ~dp_defs) | dp_uses;
+                cur_r = (cur_r & ~kill_r[bid]) | gen_r[bid];
+                cur_dp = (cur_dp & ~kill_dp[bid]) | gen_dp[bid];
 
-                if (inst_is_spill_store(mf, inst, &sid) && inst->width_req != MW_A8) {
-                    bit_clear(cur_s, sid);
+                for (k = 0; k < sw; ++k) {
+                    cur_s[k] = (cur_s[k] & ~ks[k]) | gs[k];
                 }
+            } else {
+                MirInst *inst;
 
-                if (inst_is_spill_load(mf, inst, &sid)) {
-                    bit_set(cur_s, sid);
+                for (inst = b->last; inst; inst = inst->prev) {
+                    uint32_t u = 0u;
+                    uint32_t d = 0u;
+                    uint32_t sid;
+                    uint64_t dp_defs;
+                    uint64_t dp_uses;
+
+                    inst_liveness_du(mf, inst, &d, &u);
+                    dp_liveness_bytes(inst, d, u, &dp_defs, &dp_uses);
+
+                    if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
+                        inst->src.label_block < nb) {
+                        uint32_t tid = inst->src.label_block;
+                        uint32_t *t_in_s = li->spill_in + (size_t)tid * sw;
+
+                        cur_r |= li->reg_in[tid];
+                        cur_dp |= li->dp_in[tid];
+
+                        for (k = 0; k < sw; ++k) {
+                            cur_s[k] |= t_in_s[k];
+                        }
+                    }
+
+                    cur_r = (cur_r & ~d) | u;
+                    cur_dp = (cur_dp & ~dp_defs) | dp_uses;
+
+                    if (inst_is_spill_store(mf, inst, &sid) && inst->width_req != MW_A8) {
+                        bit_clear(cur_s, sid);
+                    }
+
+                    if (inst_is_spill_load(mf, inst, &sid)) {
+                        bit_set(cur_s, sid);
+                    }
                 }
             }
 
@@ -1508,6 +1605,14 @@ static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
     }
 
     free(cur_s);
+    free(gen_r);
+    free(kill_r);
+    free(gen_dp);
+    free(kill_dp);
+    free(gen_s);
+    free(kill_s);
+    free(has_mid);
+    free(last_tgt);
 }
 
 static void free_liveness(MirLiveInfo *li)

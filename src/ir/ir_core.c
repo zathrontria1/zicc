@@ -1093,6 +1093,63 @@ void ir_func_replace_all_uses(IrFunc *f, IrValId old_val, IrValId new_val)
     }
 }
 
+static IrValId ir_remap_resolve(IrValId *remap, uint32_t remap_count, IrValId v)
+{
+    IrValId cur = v;
+
+    while (cur < remap_count && remap[cur] != cur) {
+        cur = remap[cur];
+    }
+
+    while (v < remap_count && remap[v] != cur) {
+        IrValId next = remap[v];
+
+        remap[v] = cur;
+        v = next;
+    }
+
+    return cur;
+}
+
+void ir_func_apply_remap(IrFunc *f, IrValId *remap, uint32_t remap_count)
+{
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *b = f->blocks[bi];
+
+        for (IrInst *inst = b->first; inst; inst = inst->next) {
+            for (uint8_t k = 0; k < inst->op_count; ++k) {
+                inst->ops[k] = ir_remap_resolve(remap, remap_count, inst->ops[k]);
+            }
+
+            if (inst->op == IR_CALL) {
+                if (inst->u.call.callee_val != IR_VAL_NONE) {
+                    inst->u.call.callee_val = ir_remap_resolve(remap, remap_count, inst->u.call.callee_val);
+                }
+
+                if (inst->u.call.sret_ptr != IR_VAL_NONE) {
+                    inst->u.call.sret_ptr = ir_remap_resolve(remap, remap_count, inst->u.call.sret_ptr);
+                }
+
+                for (uint32_t a = 0; a < inst->u.call.args.count; ++a) {
+                    inst->u.call.args.items[a] = ir_remap_resolve(remap, remap_count, inst->u.call.args.items[a]);
+                }
+            } else if (inst->op == IR_BR) {
+                for (uint32_t a = 0; a < inst->u.br.args.count; ++a) {
+                    inst->u.br.args.items[a] = ir_remap_resolve(remap, remap_count, inst->u.br.args.items[a]);
+                }
+            } else if (inst->op == IR_COND_BR) {
+                for (uint32_t a = 0; a < inst->u.cond_br.true_args.count; ++a) {
+                    inst->u.cond_br.true_args.items[a] = ir_remap_resolve(remap, remap_count, inst->u.cond_br.true_args.items[a]);
+                }
+
+                for (uint32_t a = 0; a < inst->u.cond_br.false_args.count; ++a) {
+                    inst->u.cond_br.false_args.items[a] = ir_remap_resolve(remap, remap_count, inst->u.cond_br.false_args.items[a]);
+                }
+            }
+        }
+    }
+}
+
 static void ir_bump_use(IrFunc *f, IrValId v)
 {
     if (v != IR_VAL_NONE && v < f->value_count) {
@@ -1407,30 +1464,82 @@ void ir_func_compute_doms(IrFunc *f)
         }
     }
 
+    for (i = 0; i < f->block_count; ++i) {
+        f->blocks[i]->dom_tin = 0;
+        f->blocks[i]->dom_tout = 0;
+    }
+
+    // Assign DFS entry/exit timestamps on the dominator tree for O(1) dominance checks
+    {
+        uint32_t nb = f->block_count;
+        IrBlockId *first_child = xcalloc(nb, sizeof *first_child);
+        IrBlockId *next_sib = xcalloc(nb, sizeof *next_sib);
+        IrBlockId *stk_blk = xcalloc(nb, sizeof *stk_blk);
+        IrBlockId *stk_child = xcalloc(nb, sizeof *stk_child);
+        uint32_t top = 0;
+        uint32_t timer = 0;
+
+        for (i = 0; i < nb; ++i) {
+            first_child[i] = IR_BLOCK_NONE;
+            next_sib[i] = IR_BLOCK_NONE;
+        }
+
+        for (i = 1; i < f->rpo_count; ++i) {
+            IrBlockId bid = f->rpo_order[i];
+            IrBlockId parent = f->blocks[bid]->idom;
+
+            if (parent != IR_BLOCK_NONE && parent != bid) {
+                next_sib[bid] = first_child[parent];
+                first_child[parent] = bid;
+            }
+        }
+
+        stk_blk[top] = 0;
+        stk_child[top] = first_child[0];
+        f->blocks[0]->dom_tin = ++timer;
+        ++top;
+
+        while (top > 0) {
+            IrBlockId c = stk_child[top - 1u];
+
+            if (c != IR_BLOCK_NONE) {
+                stk_child[top - 1u] = next_sib[c];
+                stk_blk[top] = c;
+                stk_child[top] = first_child[c];
+                f->blocks[c]->dom_tin = ++timer;
+                ++top;
+            } else {
+                f->blocks[stk_blk[top - 1u]]->dom_tout = timer;
+                --top;
+            }
+        }
+
+        free(first_child);
+        free(next_sib);
+        free(stk_blk);
+        free(stk_child);
+    }
+
     f->dom_valid = 1;
 }
 
 int ir_block_dominates(const IrFunc *f, IrBlockId a, IrBlockId b)
 {
-    IrBlockId cur = b;
+    const IrBlock *ba;
+    const IrBlock *bb;
 
     if (a >= f->block_count || b >= f->block_count) {
         return 0;
     }
 
-    if (!f->blocks[a]->reachable || !f->blocks[b]->reachable) {
+    ba = f->blocks[a];
+    bb = f->blocks[b];
+
+    if (!ba->reachable || !bb->reachable) {
         return 0;
     }
 
-    while (cur != a) {
-        if (cur == 0 || cur == IR_BLOCK_NONE) {
-            return 0;
-        }
-
-        cur = f->blocks[cur]->idom;
-    }
-
-    return 1;
+    return ba->dom_tin != 0 && ba->dom_tin <= bb->dom_tin && bb->dom_tout <= ba->dom_tout;
 }
 
 static void remove_param_at(IrFunc *f, IrBlock *b, uint32_t pidx)
@@ -2259,45 +2368,45 @@ void ir_cfg_simplify(IrFunc *f)
 
         // 5. Merge single-predecessor fallthrough blocks (only when CFG is fresh)
         if (!changed) {
-            ir_func_rebuild_cfg(f);
+            if (!f->cfg_valid) {
+                ir_func_rebuild_cfg(f);
+            }
 
             for (bi = 0; bi < f->block_count; ++bi) {
                 IrBlock *a = f->blocks[bi];
 
-                if (!a->reachable || !a->last || a->last->op != IR_BR ||
-                    a->last->u.br.args.count != 0u) {
+                if (!a->reachable) {
                     continue;
                 }
 
-                {
+                while (a->last && a->last->op == IR_BR && a->last->u.br.args.count == 0u) {
                     IrBlock *b = f->blocks[a->last->u.br.target];
 
-                    if (b->id != 0 && b->id != a->id && b->param_count == 0u &&
-                        b->pred_count == 1u) {
-                        IrInst *inst;
-
-                        ir_block_remove(a, a->last);
-                        inst = b->first;
-
-                        while (inst) {
-                            IrInst *next = inst->next;
-
-                            ir_block_remove(b, inst);
-                            ir_block_append(a, inst);
-
-                            if (inst->result != IR_VAL_NONE) {
-                                f->values[inst->result].def_block = a->id;
-                            }
-
-                            inst = next;
-                        }
-
-                        f->cfg_valid = 0;
-                        f->dom_valid = 0;
-                        changed = 1;
-                        any_changed = 1;
+                    if (b->id == 0 || b->id == a->id || !b->reachable || b->param_count != 0u ||
+                        b->pred_count != 1u) {
                         break;
                     }
+
+                    ir_block_remove(a, a->last);
+
+                    for (IrInst *inst = b->first; inst;) {
+                        IrInst *next = inst->next;
+
+                        ir_block_remove(b, inst);
+                        ir_block_append(a, inst);
+
+                        if (inst->result != IR_VAL_NONE) {
+                            f->values[inst->result].def_block = a->id;
+                        }
+
+                        inst = next;
+                    }
+
+                    b->reachable = 0;
+                    f->cfg_valid = 0;
+                    f->dom_valid = 0;
+                    changed = 1;
+                    any_changed = 1;
                 }
             }
         }

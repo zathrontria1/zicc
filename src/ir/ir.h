@@ -405,6 +405,8 @@ struct IrBlock {
 
     IrBlockId idom;
     uint32_t dom_depth;
+    uint32_t dom_tin;
+    uint32_t dom_tout;
     uint32_t rpo_index;
     uint32_t loop_depth;
     uint8_t reachable;
@@ -558,6 +560,7 @@ void ir_vallist_push(IrFunc *f, IrValList *list, IrValId val);
 int ir_inst_uses_value(const IrInst *inst, IrValId value);
 void ir_block_replace_uses(IrBlock *b, IrValId old_val, IrValId new_val);
 void ir_func_replace_all_uses(IrFunc *f, IrValId old_val, IrValId new_val);
+void ir_func_apply_remap(IrFunc *f, IrValId *remap, uint32_t remap_count);
 void ir_func_recompute_uses(IrFunc *f);
 void ir_func_rebuild_cfg(IrFunc *f);
 void ir_func_compute_doms(IrFunc *f);

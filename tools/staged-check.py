@@ -15,6 +15,8 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import run_cache
 SCRIPTS = ('time','interrupts','assembly-render','scalar-values','far-loop-interrupts','assembly-match','assembly-rounded','literal-copies','dp-counters','loop-unroll')
 
 def location(name):
@@ -25,7 +27,7 @@ def location(name):
     return Path(os.environ.get('ZICC_LOGS_DIR', 'logs')).resolve() / match[1]
 
 def fixture_hashes(out):
-    return {str(p.relative_to(out)):hashlib.sha256(p.read_bytes()).hexdigest()
+    return {str(p.relative_to(out)):run_cache.file_sha256(p)
             for p in out.rglob('*') if p.suffix in ('.sfc','.labels','.dll')}
 
 def main():
@@ -33,6 +35,7 @@ def main():
     p.add_argument('script',choices=SCRIPTS)
     p.add_argument('--setup',action='store_true');p.add_argument('--list-workers',action='store_true')
     p.add_argument('--collect',action='store_true');p.add_argument('--worker',type=int)
+    p.add_argument('--worker-range',type=int,nargs=2,metavar=('FIRST','LAST'))
     a=p.parse_args();out=location(a.script);manifest=out/'queue-setup.json'
     os.environ['ZICC_LOGS_DIR'] = str(out.parent)
     if a.list_workers:
@@ -58,15 +61,21 @@ def main():
         return
     setup=json.loads(manifest.read_text())
     assert fixture_hashes(out)==setup['fixtures'],'fixtures changed after setup'
-    if a.worker is not None:
-        item=setup['workers'][a.worker];home=out/'queue-workers'/str(a.worker);home.mkdir(parents=True,exist_ok=True)
-        result=subprocess.run(item['command'],cwd=item['cwd'],timeout=max(60, item['timeout']),capture_output=True,text=True,
-                              creationflags=subprocess.CREATE_NO_WINDOW)
-        assert result.returncode==0,result.stdout+result.stderr
-        (home/'report.json').write_text(json.dumps(dict(run_id=setup['run_id'],worker=item,stdout=result.stdout)))
-        if result.stderr:
-            print(result.stderr, file=sys.stderr, end='', flush=True)
-        print(result.stdout,flush=True);return
+    if a.worker is not None or a.worker_range is not None:
+        if a.worker_range is not None:
+            indices = range(a.worker_range[0], a.worker_range[1] + 1)
+        else:
+            indices = (a.worker,)
+        for idx in indices:
+            item=setup['workers'][idx];home=out/'queue-workers'/str(idx);home.mkdir(parents=True,exist_ok=True)
+            result=subprocess.run(item['command'],cwd=item['cwd'],timeout=max(60, item['timeout']),capture_output=True,text=True,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+            assert result.returncode==0,result.stdout+result.stderr
+            (home/'report.json').write_text(json.dumps(dict(run_id=setup['run_id'],worker=item,stdout=result.stdout)))
+            if result.stderr:
+                print(result.stderr, file=sys.stderr, end='', flush=True)
+            print(result.stdout,flush=True)
+        return
     if a.collect:
         reports=[]
         for item in setup['workers']:

@@ -2529,9 +2529,24 @@ uint64_t ir_unsigned_max_at(const IrFunc *f, IrValId value, IrBlockId use_block)
     return upper;
 }
 
+static void mark_val_use_blocks_dirty(IrValId v, uint32_t nv,
+                                      const uint32_t *use_off, const IrBlockId *use_blks,
+                                      uint8_t *blk_dirty)
+{
+    if (v >= nv) {
+        return;
+    }
+
+    for (uint32_t k = use_off[v]; k < use_off[v + 1u]; ++k) {
+        blk_dirty[use_blks[k]] = 1;
+    }
+}
+
 static void record_edge_args(const IrFunc *f, IrBlockId src_id, IrBlockId dst_id,
                              const IrValList *args, const IrInst *compare, int taken,
-                             LatVal *vals, int *changed)
+                             LatVal *vals, int *changed, uint32_t nv,
+                             const uint32_t *use_off, const IrBlockId *use_blks,
+                             uint8_t *blk_dirty, uint8_t *val_changed)
 {
     const IrBlock *dst = f->blocks[dst_id];
     uint32_t i;
@@ -2615,6 +2630,15 @@ static void record_edge_args(const IrFunc *f, IrBlockId src_id, IrBlockId dst_id
             if (!lat_equal(&cur, &next)) {
                 vals[pv] = next;
                 *changed = 1;
+
+                if (blk_dirty) {
+                    blk_dirty[dst_id] = 1;
+                    mark_val_use_blocks_dirty(pv, nv, use_off, use_blks, blk_dirty);
+                }
+
+                if (val_changed && pv < nv) {
+                    val_changed[pv] = 1;
+                }
             }
         }
     }
@@ -2843,103 +2867,325 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
     // Guarded ranges walk the dominator tree while the dataflow runs
     ir_func_compute_doms(f);
 
-    // Iterative sparse conditional constant + known-bits + range dataflow
+    // Build compact value -> use-blocks CSR for worklist dataflow
     {
+        uint32_t *use_off = calloc(nv + 1u, sizeof *use_off);
+        uint32_t *use_cur = calloc(nv ? nv : 1u, sizeof *use_cur);
+        uint8_t *blk_dirty = calloc(nb ? nb : 1u, sizeof *blk_dirty);
+        uint8_t *guard_dirty = calloc(nb ? nb : 1u, sizeof *guard_dirty);
+        uint8_t *val_changed = calloc(nv ? nv : 1u, sizeof *val_changed);
+        uint8_t *prev_val_changed = calloc(nv ? nv : 1u, sizeof *prev_val_changed);
+        IrBlockId *use_blks = NULL;
+        uint32_t total_uses = 0;
         uint32_t max_iters = nb * 4u + 64u;
+
+        if (!use_off || !use_cur || !blk_dirty || !guard_dirty || !val_changed || !prev_val_changed) {
+            fputs("zicc: out of memory in ir_known_optimize\n", stderr);
+            exit(EXIT_FAILURE);
+        }
+
+        for (uint32_t r = 0; r < f->rpo_count; ++r) {
+            IrBlockId bid = f->rpo_order[r];
+            const IrBlock *b = f->blocks[bid];
+
+            for (const IrInst *inst = b->first; inst; inst = inst->next) {
+                for (uint8_t k = 0; k < inst->op_count; ++k) {
+                    if (inst->ops[k] < nv) {
+                        ++use_off[inst->ops[k] + 1u];
+                    }
+                }
+
+                if (inst->op == IR_LOAD && inst->op_count >= 1u) {
+                    IrValId cur = inst->ops[0];
+
+                    for (int depth = 0; depth < 16 && cur < nv; ++depth) {
+                        const IrInst *d = f->values[cur].def_inst;
+
+                        if (!d) {
+                            break;
+                        }
+
+                        if (d->op == IR_PTR_ADD) {
+                            if (d->op_count == 2u && d->ops[1] < nv) {
+                                ++use_off[d->ops[1] + 1u];
+                            }
+
+                            cur = d->ops[0];
+                        } else if (d->op == IR_NEAR_TO_FAR || d->op == IR_FAR_TO_NEAR) {
+                            cur = d->ops[0];
+                        } else {
+                            break;
+                        }
+                    }
+                } else if (inst->op == IR_DIVMOD_REM && inst->op_count >= 1u && inst->ops[0] < nv) {
+                    const IrInst *div_inst = f->values[inst->ops[0]].def_inst;
+
+                    if (div_inst) {
+                        for (uint8_t k = 0; k < div_inst->op_count; ++k) {
+                            if (div_inst->ops[k] < nv) {
+                                ++use_off[div_inst->ops[k] + 1u];
+                            }
+                        }
+                    }
+                } else if (inst->op == IR_BR) {
+                    for (uint32_t a = 0; a < inst->u.br.args.count; ++a) {
+                        if (inst->u.br.args.items[a] < nv) {
+                            ++use_off[inst->u.br.args.items[a] + 1u];
+                        }
+                    }
+                } else if (inst->op == IR_COND_BR) {
+                    const IrInst *test = inst->ops[0] < nv ? f->values[inst->ops[0]].def_inst : NULL;
+
+                    if (test && (test->op == IR_CMP || test->op == IR_BOOL)) {
+                        for (uint8_t k = 0; k < test->op_count; ++k) {
+                            if (test->ops[k] < nv) {
+                                ++use_off[test->ops[k] + 1u];
+                            }
+                        }
+                    }
+
+                    for (uint32_t a = 0; a < inst->u.cond_br.true_args.count; ++a) {
+                        if (inst->u.cond_br.true_args.items[a] < nv) {
+                            ++use_off[inst->u.cond_br.true_args.items[a] + 1u];
+                        }
+                    }
+
+                    for (uint32_t a = 0; a < inst->u.cond_br.false_args.count; ++a) {
+                        if (inst->u.cond_br.false_args.items[a] < nv) {
+                            ++use_off[inst->u.cond_br.false_args.items[a] + 1u];
+                        }
+                    }
+                }
+            }
+        }
+
+        for (uint32_t v = 0; v < nv; ++v) {
+            use_off[v + 1u] += use_off[v];
+            use_cur[v] = use_off[v];
+        }
+
+        total_uses = use_off[nv];
+        use_blks = malloc((total_uses ? total_uses : 1u) * sizeof *use_blks);
+
+        if (!use_blks) {
+            fputs("zicc: out of memory in ir_known_optimize\n", stderr);
+            exit(EXIT_FAILURE);
+        }
+
+        for (uint32_t r = 0; r < f->rpo_count; ++r) {
+            IrBlockId bid = f->rpo_order[r];
+            const IrBlock *b = f->blocks[bid];
+
+            for (const IrInst *inst = b->first; inst; inst = inst->next) {
+                for (uint8_t k = 0; k < inst->op_count; ++k) {
+                    if (inst->ops[k] < nv) {
+                        use_blks[use_cur[inst->ops[k]]++] = bid;
+                    }
+                }
+
+                if (inst->op == IR_LOAD && inst->op_count >= 1u) {
+                    IrValId cur = inst->ops[0];
+
+                    for (int depth = 0; depth < 16 && cur < nv; ++depth) {
+                        const IrInst *d = f->values[cur].def_inst;
+
+                        if (!d) {
+                            break;
+                        }
+
+                        if (d->op == IR_PTR_ADD) {
+                            if (d->op_count == 2u && d->ops[1] < nv) {
+                                use_blks[use_cur[d->ops[1]]++] = bid;
+                            }
+
+                            cur = d->ops[0];
+                        } else if (d->op == IR_NEAR_TO_FAR || d->op == IR_FAR_TO_NEAR) {
+                            cur = d->ops[0];
+                        } else {
+                            break;
+                        }
+                    }
+                } else if (inst->op == IR_DIVMOD_REM && inst->op_count >= 1u && inst->ops[0] < nv) {
+                    const IrInst *div_inst = f->values[inst->ops[0]].def_inst;
+
+                    if (div_inst) {
+                        for (uint8_t k = 0; k < div_inst->op_count; ++k) {
+                            if (div_inst->ops[k] < nv) {
+                                use_blks[use_cur[div_inst->ops[k]]++] = bid;
+                            }
+                        }
+                    }
+                } else if (inst->op == IR_BR) {
+                    for (uint32_t a = 0; a < inst->u.br.args.count; ++a) {
+                        if (inst->u.br.args.items[a] < nv) {
+                            use_blks[use_cur[inst->u.br.args.items[a]]++] = bid;
+                        }
+                    }
+                } else if (inst->op == IR_COND_BR) {
+                    const IrInst *test = inst->ops[0] < nv ? f->values[inst->ops[0]].def_inst : NULL;
+
+                    if (test && (test->op == IR_CMP || test->op == IR_BOOL)) {
+                        for (uint8_t k = 0; k < test->op_count; ++k) {
+                            if (test->ops[k] < nv) {
+                                use_blks[use_cur[test->ops[k]]++] = bid;
+                            }
+                        }
+                    }
+
+                    for (uint32_t a = 0; a < inst->u.cond_br.true_args.count; ++a) {
+                        if (inst->u.cond_br.true_args.items[a] < nv) {
+                            use_blks[use_cur[inst->u.cond_br.true_args.items[a]]++] = bid;
+                        }
+                    }
+
+                    for (uint32_t a = 0; a < inst->u.cond_br.false_args.count; ++a) {
+                        if (inst->u.cond_br.false_args.items[a] < nv) {
+                            use_blks[use_cur[inst->u.cond_br.false_args.items[a]]++] = bid;
+                        }
+                    }
+                }
+            }
+        }
+
+        free(use_cur);
 
         if (max_iters > 2048u) {
             max_iters = 2048u;
         }
+
+        blk_dirty[0] = 1;
 
         while (changed && iter < max_iters) {
             uint32_t r;
 
             changed = 0;
             ++iter;
+            memset(guard_dirty, 0, nb);
 
-        for (r = 0; r < f->rpo_count; ++r) {
-            IrBlockId bid = f->rpo_order[r];
-            IrBlock *b = f->blocks[bid];
-            IrInst *inst;
+            for (r = 0; r < f->rpo_count; ++r) {
+                IrBlockId bid = f->rpo_order[r];
+                IrBlock *b = f->blocks[bid];
+                IrInst *inst;
 
-            if (!blk_exec[bid]) {
-                continue;
+                if (b->idom != IR_BLOCK_NONE && b->idom != bid && guard_dirty[b->idom]) {
+                    guard_dirty[bid] = 1;
+                    blk_dirty[bid] = 1;
+                }
+
+                if (!blk_exec[bid] || !blk_dirty[bid]) {
+                    continue;
+                }
+
+                blk_dirty[bid] = 0;
+
+                for (inst = b->first; inst; inst = inst->next) {
+                    if (inst->result != IR_VAL_NONE) {
+                        int allow_ipa = !(p && p->runtime_objects);
+                        LatVal next;
+
+                        // Constant arithmetic can keep the narrower input established by a guard
+                        if (inst->op == IR_NEG ||
+                            ((inst->op == IR_ADD || inst->op == IR_SUB || inst->op == IR_MUL ||
+                              inst->op == IR_SHL || inst->op == IR_LSHR) && inst->op_count == 2u &&
+                             vals[inst->ops[1]].kind == LAT_CONST && inst->ops[0] != inst->ops[1])) {
+                            LatVal saved = vals[inst->ops[0]];
+
+                            vals[inst->ops[0]] = guarded_range(f, inst->ops[0], bid, vals);
+                            next = eval_inst(f, p, inst, vals, allow_ipa);
+                            vals[inst->ops[0]] = saved;
+                        } else {
+                            next = eval_inst(f, p, inst, vals, allow_ipa);
+                        }
+
+                        if (!lat_equal(&vals[inst->result], &next)) {
+                            vals[inst->result] = next;
+                            changed = 1;
+                            val_changed[inst->result] = 1;
+                            mark_val_use_blocks_dirty(inst->result, nv, use_off, use_blks, blk_dirty);
+                        }
+                    }
+
+                    if (inst->op == IR_BR) {
+                        IrBlockId dst = inst->u.br.target;
+
+                        if (!blk_exec[dst]) {
+                            blk_exec[dst] = 1;
+                            blk_dirty[dst] = 1;
+                            changed = 1;
+                        }
+
+                        record_edge_args(f, bid, dst, &inst->u.br.args, NULL, 0, vals, &changed,
+                                         nv, use_off, use_blks, blk_dirty, val_changed);
+                    } else if (inst->op == IR_COND_BR) {
+                        LatVal cv = vals[inst->ops[0]];
+                        int take_t = 1;
+                        int take_f = 1;
+                        const IrInst *test = inst->ops[0] < nv ? f->values[inst->ops[0]].def_inst : NULL;
+
+                        if (test && (test->op == IR_CMP || test->op == IR_BOOL)) {
+                            for (uint8_t k = 0; k < test->op_count; ++k) {
+                                if (test->ops[k] < nv &&
+                                    (val_changed[test->ops[k]] || prev_val_changed[test->ops[k]])) {
+                                    guard_dirty[bid] = 1;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (cv.kind == LAT_UNDEF) {
+                            take_t = 0;
+                            take_f = 0;
+                        } else if (cv.kind == LAT_CONST) {
+                            take_t = ((cv.cval & 1ULL) != 0ULL);
+                            take_f = !take_t;
+                        }
+
+                        if (take_t) {
+                            IrBlockId dst = inst->u.cond_br.true_target;
+
+                            if (!blk_exec[dst]) {
+                                blk_exec[dst] = 1;
+                                blk_dirty[dst] = 1;
+                                changed = 1;
+                            }
+
+                            record_edge_args(f, bid, dst, &inst->u.cond_br.true_args,
+                                             f->values[inst->ops[0]].def_inst, 1, vals, &changed,
+                                             nv, use_off, use_blks, blk_dirty, val_changed);
+                        }
+
+                        if (take_f) {
+                            IrBlockId dst = inst->u.cond_br.false_target;
+
+                            if (!blk_exec[dst]) {
+                                blk_exec[dst] = 1;
+                                blk_dirty[dst] = 1;
+                                changed = 1;
+                            }
+
+                            record_edge_args(f, bid, dst, &inst->u.cond_br.false_args,
+                                             f->values[inst->ops[0]].def_inst, 0, vals, &changed,
+                                             nv, use_off, use_blks, blk_dirty, val_changed);
+                        }
+                    }
+                }
             }
 
-            for (inst = b->first; inst; inst = inst->next) {
-                if (inst->result != IR_VAL_NONE) {
-                    int allow_ipa = !(p && p->runtime_objects);
-                    LatVal next;
+            {
+                uint8_t *tmp = prev_val_changed;
 
-                    // Constant arithmetic can keep the narrower input established by a guard
-                    if (inst->op == IR_NEG ||
-                        ((inst->op == IR_ADD || inst->op == IR_SUB || inst->op == IR_MUL ||
-                          inst->op == IR_SHL || inst->op == IR_LSHR) && inst->op_count == 2u &&
-                         vals[inst->ops[1]].kind == LAT_CONST && inst->ops[0] != inst->ops[1])) {
-                        LatVal saved = vals[inst->ops[0]];
-
-                        vals[inst->ops[0]] = guarded_range(f, inst->ops[0], bid, vals);
-                        next = eval_inst(f, p, inst, vals, allow_ipa);
-                        vals[inst->ops[0]] = saved;
-                    } else {
-                        next = eval_inst(f, p, inst, vals, allow_ipa);
-                    }
-
-                    if (!lat_equal(&vals[inst->result], &next)) {
-                        vals[inst->result] = next;
-                        changed = 1;
-                    }
-                }
-
-                if (inst->op == IR_BR) {
-                    IrBlockId dst = inst->u.br.target;
-
-                    if (!blk_exec[dst]) {
-                        blk_exec[dst] = 1;
-                        changed = 1;
-                    }
-
-                    record_edge_args(f, bid, dst, &inst->u.br.args, NULL, 0, vals, &changed);
-                } else if (inst->op == IR_COND_BR) {
-                    LatVal cv = vals[inst->ops[0]];
-                    int take_t = 1;
-                    int take_f = 1;
-
-                    if (cv.kind == LAT_UNDEF) {
-                        take_t = 0;
-                        take_f = 0;
-                    } else if (cv.kind == LAT_CONST) {
-                        take_t = ((cv.cval & 1ULL) != 0ULL);
-                        take_f = !take_t;
-                    }
-
-                    if (take_t) {
-                        IrBlockId dst = inst->u.cond_br.true_target;
-
-                        if (!blk_exec[dst]) {
-                            blk_exec[dst] = 1;
-                            changed = 1;
-                        }
-
-                        record_edge_args(f, bid, dst, &inst->u.cond_br.true_args,
-                                         f->values[inst->ops[0]].def_inst, 1, vals, &changed);
-                    }
-
-                    if (take_f) {
-                        IrBlockId dst = inst->u.cond_br.false_target;
-
-                        if (!blk_exec[dst]) {
-                            blk_exec[dst] = 1;
-                            changed = 1;
-                        }
-
-                        record_edge_args(f, bid, dst, &inst->u.cond_br.false_args,
-                                         f->values[inst->ops[0]].def_inst, 0, vals, &changed);
-                    }
-                }
-                }
+                prev_val_changed = val_changed;
+                val_changed = tmp;
+                memset(val_changed, 0, nv ? nv : 1u);
             }
         }
+
+        free(use_off);
+        free(use_blks);
+        free(blk_dirty);
+        free(guard_dirty);
+        free(val_changed);
+        free(prev_val_changed);
     }
 
     // Never fold or publish facts from an unconverged SCCP table
@@ -2980,6 +3226,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
 
     // Pass 1: fold branches, selects, redundant masks, and identity casts (before creating new vals)
     ir_func_compute_doms(f);
+    ir_func_recompute_uses(f);
 
     for (bi = 0; bi < nb; ++bi) {
         IrBlock *b = f->blocks[bi];
@@ -2991,7 +3238,8 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
 
         // Propagate the condition where every entry must take the same edge
         if (b->last && b->last->op == IR_COND_BR && b->last->ops[0] < nv &&
-            vals[b->last->ops[0]].kind != LAT_CONST) {
+            vals[b->last->ops[0]].kind != LAT_CONST &&
+            f->values[b->last->ops[0]].use_count > 1u) {
             IrValId cond_v = b->last->ops[0];
             IrBlockId targets[2] = {b->last->u.cond_br.true_target, b->last->u.cond_br.false_target};
 
@@ -3349,65 +3597,87 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
     }
 
     // Pass 2: materialize remaining pure constant-folded instructions as IR_CONST
-    for (bi = 0; bi < nb; ++bi) {
-        IrBlock *b = f->blocks[bi];
-        IrInst *inst;
+    {
+        IrValId *remap = malloc((nv ? nv : 1u) * sizeof *remap);
+        int any_remapped = 0;
 
-        if (!blk_exec[bi]) {
-            continue;
+        if (!remap) {
+            fputs("zicc: out of memory in ir_known_optimize\n", stderr);
+            exit(EXIT_FAILURE);
         }
 
-        // Distinct predecessors can compute the same constant without sharing an SSA definition
-        for (vi = 0; vi < b->param_count; ++vi) {
-            IrValId param = b->params[vi];
-            IrType type = f->values[param].type;
+        for (vi = 0; vi < nv; ++vi) {
+            remap[vi] = vi;
+        }
 
-            if (vals[param].kind == LAT_CONST && (ir_type_is_int(type) || type == IR_F32)) {
-                IrInst *constant = ir_inst_create(f, IR_CONST, type, AS_NONE);
+        for (bi = 0; bi < nb; ++bi) {
+            IrBlock *b = f->blocks[bi];
+            IrInst *inst;
 
-                constant->u.imm.u64 = vals[param].cval;
-                ir_block_insert_before(b, b->first, constant);
-                f->values[constant->result].def_block = b->id;
-                f->values[constant->result].known = f->values[param].known;
-                ir_func_replace_all_uses(f, param, constant->result);
-                folded_any = 1;
+            if (!blk_exec[bi]) {
+                continue;
             }
-        }
 
-        inst = b->first;
+            // Distinct predecessors can compute the same constant without sharing an SSA definition
+            for (vi = 0; vi < b->param_count; ++vi) {
+                IrValId param = b->params[vi];
+                IrType type = f->values[param].type;
 
-        while (inst) {
-            IrInst *next = inst->next;
+                if (vals[param].kind == LAT_CONST && (ir_type_is_int(type) || type == IR_F32)) {
+                    IrInst *constant = ir_inst_create(f, IR_CONST, type, AS_NONE);
 
-            if (inst->result != IR_VAL_NONE && inst->result < nv &&
-                inst->op != IR_CONST && inst->op != IR_PARAM &&
-                !ir_op_has_side_effect(inst->op) &&
-                !(inst->op == IR_LOAD && (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) &&
-                (ir_type_is_int(inst->type) || inst->type == IR_F32) &&
-                vals[inst->result].kind == LAT_CONST) {
-                // Keep a div alive if its paired IR_DIVMOD_REM is not also constant-folded
-                if ((inst->op == IR_UDIV || inst->op == IR_SDIV) &&
-                    inst->next && inst->next->op == IR_DIVMOD_REM &&
-                    inst->next->ops[0] == inst->result &&
-                    (inst->next->result >= nv || vals[inst->next->result].kind != LAT_CONST)) {
-                    inst = next;
-                    continue;
-                }
-
-                {
-                    IrInst *c = ir_inst_create(f, IR_CONST, inst->type, AS_NONE);
-
-                    c->u.imm.u64 = vals[inst->result].cval;
-                    ir_block_insert_before(b, inst, c);
-                    f->values[c->result].def_block = b->id;
-                    f->values[c->result].known = f->values[inst->result].known;
-                    ir_func_replace_all_uses(f, inst->result, c->result);
+                    constant->u.imm.u64 = vals[param].cval;
+                    ir_block_insert_before(b, b->first, constant);
+                    f->values[constant->result].def_block = b->id;
+                    f->values[constant->result].known = f->values[param].known;
+                    remap[param] = constant->result;
+                    any_remapped = 1;
                     folded_any = 1;
                 }
             }
 
-            inst = next;
+            inst = b->first;
+
+            while (inst) {
+                IrInst *next = inst->next;
+
+                if (inst->result != IR_VAL_NONE && inst->result < nv &&
+                    inst->op != IR_CONST && inst->op != IR_PARAM &&
+                    !ir_op_has_side_effect(inst->op) &&
+                    !(inst->op == IR_LOAD && (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) &&
+                    (ir_type_is_int(inst->type) || inst->type == IR_F32) &&
+                    vals[inst->result].kind == LAT_CONST) {
+                    // Keep a div alive if its paired IR_DIVMOD_REM is not also constant-folded
+                    if ((inst->op == IR_UDIV || inst->op == IR_SDIV) &&
+                        inst->next && inst->next->op == IR_DIVMOD_REM &&
+                        inst->next->ops[0] == inst->result &&
+                        (inst->next->result >= nv || vals[inst->next->result].kind != LAT_CONST)) {
+                        inst = next;
+                        continue;
+                    }
+
+                    {
+                        IrInst *c = ir_inst_create(f, IR_CONST, inst->type, AS_NONE);
+
+                        c->u.imm.u64 = vals[inst->result].cval;
+                        ir_block_insert_before(b, inst, c);
+                        f->values[c->result].def_block = b->id;
+                        f->values[c->result].known = f->values[inst->result].known;
+                        remap[inst->result] = c->result;
+                        any_remapped = 1;
+                        folded_any = 1;
+                    }
+                }
+
+                inst = next;
+            }
         }
+
+        if (any_remapped) {
+            ir_func_apply_remap(f, remap, nv);
+        }
+
+        free(remap);
     }
 
     free(vals);
@@ -3597,7 +3867,8 @@ static int try_prove_inert_path(const IrFunc *f, const Parser *p,
                         changed = 1;
                     }
 
-                    record_edge_args(f, bid, dst, &inst->u.br.args, NULL, 0, vals, &changed);
+                    record_edge_args(f, bid, dst, &inst->u.br.args, NULL, 0, vals, &changed,
+                                     0u, NULL, NULL, NULL, NULL);
 
                     for (i = 0; i < f->blocks[dst]->param_count && i < inst->u.br.args.count; ++i) {
                         IrValId pv = f->blocks[dst]->params[i];
@@ -3629,7 +3900,8 @@ static int try_prove_inert_path(const IrFunc *f, const Parser *p,
                         }
 
                         record_edge_args(f, bid, dst, &inst->u.cond_br.true_args,
-                                         f->values[inst->ops[0]].def_inst, 1, vals, &changed);
+                                         f->values[inst->ops[0]].def_inst, 1, vals, &changed,
+                                         0u, NULL, NULL, NULL, NULL);
 
                         for (i = 0; i < f->blocks[dst]->param_count &&
                                     i < inst->u.cond_br.true_args.count; ++i) {
@@ -3651,7 +3923,8 @@ static int try_prove_inert_path(const IrFunc *f, const Parser *p,
                         }
 
                         record_edge_args(f, bid, dst, &inst->u.cond_br.false_args,
-                                         f->values[inst->ops[0]].def_inst, 0, vals, &changed);
+                                         f->values[inst->ops[0]].def_inst, 0, vals, &changed,
+                                         0u, NULL, NULL, NULL, NULL);
 
                         for (i = 0; i < f->blocks[dst]->param_count &&
                                     i < inst->u.cond_br.false_args.count; ++i) {

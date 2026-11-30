@@ -454,30 +454,67 @@ void ir_prepare_private_arguments(Parser *p)
         goto cleanup;
     }
 
-    for (unsigned i = 0; i < p->symbol_count; ++i) {
-        IrFunc *ir = functions[i].ir;
+    {
+        uint8_t *needs_opt = calloc(p->symbol_count, sizeof *needs_opt);
 
-        if (ir) {
-            ir_legalize(ir, p);
-            ir_mem2reg(ir);
+        if (!needs_opt) {
+            fputs("zicc: out of memory preparing private arguments\n", stderr);
+            exit(EXIT_FAILURE);
         }
-    }
 
-    for (unsigned round = 0; round < 8; ++round) {
         for (unsigned i = 0; i < p->symbol_count; ++i) {
             IrFunc *ir = functions[i].ir;
 
-            if (ir) {
-                ir_apply_private_arguments(ir, 0);
-                ir_gvn_optimize(ir, p);
-                ir_cfg_simplify(ir);
-                collect_arguments(p, functions, ir);
+            if (!ir) {
+                continue;
+            }
+
+            if (functions[i].incoming) {
+                needs_opt[i] = 1;
+                continue;
+            }
+
+            for (uint32_t bi = 0; bi < ir->block_count && !needs_opt[i]; ++bi) {
+                for (const IrInst *inst = ir->blocks[bi]->first; inst; inst = inst->next) {
+                    if (inst->op == IR_CALL && inst->u.call.callee &&
+                        functions[inst->u.call.callee - p->symbols].incoming) {
+                        needs_opt[i] = 1;
+                        break;
+                    }
+                }
             }
         }
 
-        if (!update_arguments(p, functions)) {
-            break;
+        for (unsigned i = 0; i < p->symbol_count; ++i) {
+            IrFunc *ir = functions[i].ir;
+
+            if (ir && needs_opt[i]) {
+                ir_legalize(ir, p);
+                ir_mem2reg(ir);
+            }
         }
+
+        for (unsigned round = 0; round < 8; ++round) {
+            for (unsigned i = 0; i < p->symbol_count; ++i) {
+                IrFunc *ir = functions[i].ir;
+
+                if (ir && needs_opt[i]) {
+                    if (round == 0u || functions[i].incoming) {
+                        ir_apply_private_arguments(ir, 0);
+                        ir_gvn_optimize(ir, p);
+                        ir_cfg_simplify(ir);
+                    }
+
+                    collect_arguments(p, functions, ir);
+                }
+            }
+
+            if (!update_arguments(p, functions)) {
+                break;
+            }
+        }
+
+        free(needs_opt);
     }
 
 cleanup:

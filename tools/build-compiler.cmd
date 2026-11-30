@@ -9,5 +9,5 @@ call "%TASK_VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
 :compile
 if not exist build mkdir build
-cl /nologo /std:c17 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS /Fo:build\ /Fe:build\zicc.exe src\main.c src\preprocess.c src\relax.c src\ir\*.c
+cl /nologo /MP /std:c17 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS /Fo:build\ /Fe:build\zicc.exe src\main.c src\preprocess.c src\relax.c src\ir\*.c
 exit /b %errorlevel%

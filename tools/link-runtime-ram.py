@@ -83,8 +83,12 @@ def config(text, layout=None, *, sram=None, sram_objects=()):
     return text.replace('MEMORY {','MEMORY {\n'+'\n'.join(memory)).replace('SEGMENTS {','SEGMENTS {\n'+'\n'.join(segments)).replace('SYMBOLS {','SYMBOLS {\n'+'\n'.join(symbols))
 
 
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
 def run(command,log, *, cwd=None, rom_hint=''):
-    result=subprocess.run(list(map(str,command)),capture_output=True,text=True,cwd=cwd)
+    result=subprocess.run(list(map(str,command)),capture_output=True,text=True,cwd=cwd,
+                          creationflags=_NO_WINDOW)
     with log.open('a', encoding='utf-8') as stream:
         stream.write(subprocess.list2cmdline(list(map(str,command)))+'\n'+result.stdout+result.stderr+'\n')
     if result.returncode:
@@ -138,8 +142,12 @@ def inspect(path, evidence):
             re.findall(r'Name:\s*"([^"]+)"\s+Flags:\s+\d+\s+Size:\s+(\d+)\s+Alignment:\s+(\d+)', dump)]
 
 
+_RUNTIME_RAM_BYTES = tuple(name.encode('ascii') for name in RUNTIME_RAM)
+
+
 def annotated_segments(probe, evidence):
     names = {}
+    has_runtime_ram = False
     log = evidence / 'link.log'
 
     def record(path):
@@ -149,6 +157,8 @@ def annotated_segments(probe, evidence):
 
     for i, path in enumerate(dict.fromkeys(input_files(probe))):
         data = path.read_bytes()
+        if not has_runtime_ram and any(token in data for token in _RUNTIME_RAM_BYTES):
+            has_runtime_ram = True
         if b'ZWRAM_' not in data and b'ZSRAM_' not in data:
             continue
         if data[:4] == b'naUz':
@@ -169,7 +179,7 @@ def annotated_segments(probe, evidence):
             directory.rmdir()
         else:
             record(path)
-    return names
+    return names, has_runtime_ram
 
 
 def probe_config(original, names, sram):
@@ -250,12 +260,12 @@ def expanded_config(original, runtime, expanded, evidence, probe_labels, rom_hin
     return text, obj, load_addresses
 
 
-def main():
+def run_link(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__,
                                      epilog='Pass the usual ld65 options, including -C and -o.')
     parser.add_argument('--sram-size', type=int, default=0, metavar='KIB')
     parser.add_argument('--mapping', choices=['lorom', 'hirom'])
-    options, args = parser.parse_known_args()
+    options, args = parser.parse_known_args(argv)
     cfg=Path(args[args.index('-C')+1]).resolve()
     named_mapping = re.fullmatch(r'(lorom|hirom)\d+', cfg.stem, re.IGNORECASE)
     config_mapping = named_mapping[1].lower() if named_mapping else None
@@ -279,7 +289,41 @@ def main():
             if args[index] in output_options:index+=2
             else:probe.append(args[index]);index+=1
         ld65=CC65/f'ld65{EXE}'
-        names=annotated_segments(probe,evidence)
+        names, has_runtime_ram = annotated_segments(probe, evidence)
+        expanded=None
+        sram_objects=[]
+        if not names:
+            # Try a single direct link with empty runtime RAM first; if ld65 pulls in a
+            # RUNTIME_RAM segment from an archive member, it fails and we run the 2-pass probe
+            layout=backfill([])
+            final_cfg=evidence/'link.cfg'
+            final=list(args);final[final.index('-C')+1]=str(final_cfg)
+            final_text=config(original,layout,sram=sram,sram_objects=[])
+            final_output = output
+            if mapping:
+                final_output = evidence/'image.raw'
+                final[final.index('-o')+1] = str(final_output)
+            final_cfg.write_text(final_text)
+            fast_cmd = list(map(str, [ld65, *final]))
+            fast_result=subprocess.run(fast_cmd,capture_output=True,text=True,
+                                       creationflags=_NO_WINDOW)
+            if fast_result.returncode == 0:
+                with (evidence/'link.log').open('a', encoding='utf-8') as stream:
+                    stream.write(subprocess.list2cmdline(fast_cmd)+'\n'+fast_result.stdout+fast_result.stderr+'\n')
+                sram.check_rom_size(final_output.stat().st_size)
+                if mapping:
+                    sram.check_manual_header(final_output)
+                    final_output.replace(output)
+                if sram.capacity:
+                    manifest=dict(evidence=str(evidence),runtime_ram=layout,sram=dict(sram.manifest(),objects=[]))
+                    output.with_suffix('.allocation.json').write_text(json.dumps(manifest,indent=2)+'\n')
+                else:
+                    output.with_suffix('.allocation.json').unlink(missing_ok=True)
+                (evidence/'runtime-ram.json').write_text(json.dumps(layout,indent=2)+'\n')
+                return fast_result.stdout, fast_result.stderr
+            if not has_runtime_ram:
+                # Re-run through run() so overflow hints and stderr formatting match exactly
+                run([ld65,*final],evidence/'link.log', rom_hint=rom_hint)
         probe_cfg.write_text(probe_config(original,names,sram) if names else config(original,sram=sram))
         probe_map=evidence/'probe.map'
         label=evidence/'probe.labels'
@@ -298,8 +342,6 @@ def main():
                     if m and int(m[1],16):members.append(dict(object=owner,owner='explicit-runtime-class',size=int(m[1],16),alignment=int(m[2],16)))
                 records.append(dict(name=name,size=int(match[1],16),alignment=int(match[2],16),members=members))
         layout=backfill(records)
-        expanded=None
-        sram_objects=[]
         if names:
             extents=map_extents(text)
             live=wram.objects((name,size,alignment) for name,(_,size,alignment) in extents.items())
@@ -363,9 +405,15 @@ def main():
         else:
             output.with_suffix('.allocation.json').unlink(missing_ok=True)
         (evidence/'runtime-ram.json').write_text(json.dumps(layout,indent=2)+'\n')
-        sys.stdout.write(result.stdout);sys.stderr.write(result.stderr)
+        return result.stdout, result.stderr
     finally:
         prune_evidence_runs(evidence)
+
+
+def main():
+    stdout, stderr = run_link()
+    sys.stdout.write(stdout)
+    sys.stderr.write(stderr)
 
 
 if __name__=='__main__':

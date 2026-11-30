@@ -151,9 +151,17 @@ int main(int argc,char **argv){
 }
 ''')
     exe = OUT/'inspect.exe'
-    support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/W4','/WX','/O2',
-                 '/D_CRT_SECURE_NO_WARNINGS','/Fo'+str(OUT)+'/', '/Fe'+str(exe),
-                 inspector,ROOT/'src/preprocess.c',ROOT/'src/relax.c',*sorted((ROOT/'src/ir').glob('*.c'))])
+    extra_sources = [ROOT/'src/preprocess.c', ROOT/'src/relax.c', *sorted((ROOT/'src/ir').glob('*.c'))]
+    headers = list((ROOT/'src/ir').glob('*.h')) + list((ROOT/'src/headers').glob('*.h'))
+    newest_header = max((h.stat().st_mtime_ns for h in headers), default=0)
+    prebuilt = [ROOT/'build'/(src.stem + '.obj') for src in extra_sources]
+    if all(obj.is_file() and obj.stat().st_mtime_ns >= max(src.stat().st_mtime_ns, newest_header)
+           for obj, src in zip(prebuilt, extra_sources)):
+        inputs = [inspector, *prebuilt]
+    else:
+        inputs = [inspector, *extra_sources]
+    support.run([ROOT/'tools/msvc.cmd','/nologo','/MP','/std:c17','/W4','/WX','/O2',
+                 '/D_CRT_SECURE_NO_WARNINGS','/Fo'+str(OUT)+'/', '/Fe'+str(exe), *inputs])
     definitions = OUT/'definitions.c'
     definitions.write_text(LAYOUT)
     layout = support.run([exe,definitions]).stdout.splitlines()

@@ -3170,7 +3170,11 @@ typedef struct {
     const char *sym_name;
     IrValId result;
     IrInst *inst;
+    uint32_t hash;
+    uint32_t prev_in_bucket;
 } GvnEntry;
+
+enum { GVN_HASH_BUCKETS = 512u, GVN_HASH_MASK = GVN_HASH_BUCKETS - 1u };
 
 // Entry for non-volatile load CSE and store-to-load forwarding
 typedef struct {
@@ -3186,6 +3190,7 @@ typedef struct {
     GvnEntry *stack;
     uint32_t count;
     uint32_t cap;
+    uint32_t buckets[GVN_HASH_BUCKETS];
     LoadEntry *rom_loads;
     uint32_t rom_count;
     uint32_t rom_cap;
@@ -3197,8 +3202,82 @@ typedef struct {
     const Symbol *escape_syms[32];
     uint8_t escape_safe[32];
     uint32_t escape_count;
+    IrValId *remap;
+    uint32_t remap_count;
+    int any_remapped;
     int changed;
 } GvnCtx;
+
+static IrValId gvn_remap_resolve(GvnCtx *gc, IrValId v)
+{
+    IrValId cur = v;
+
+    while (cur < gc->remap_count && gc->remap[cur] != cur) {
+        cur = gc->remap[cur];
+    }
+
+    while (v < gc->remap_count && gc->remap[v] != cur) {
+        IrValId next = gc->remap[v];
+
+        gc->remap[v] = cur;
+        v = next;
+    }
+
+    return cur;
+}
+
+static void gvn_record_remap(GvnCtx *gc, IrValId old_val, IrValId new_val)
+{
+    if (old_val == new_val || old_val == IR_VAL_NONE) {
+        return;
+    }
+
+    new_val = gvn_remap_resolve(gc, new_val);
+
+    if (old_val < gc->remap_count) {
+        gc->remap[old_val] = new_val;
+        gc->any_remapped = 1;
+    } else {
+        ir_func_replace_all_uses(gc->f, old_val, new_val);
+    }
+}
+
+static void gvn_resolve_inst_operands(GvnCtx *gc, IrInst *inst)
+{
+    if (!gc->any_remapped) {
+        return;
+    }
+
+    for (uint8_t k = 0; k < inst->op_count; ++k) {
+        inst->ops[k] = gvn_remap_resolve(gc, inst->ops[k]);
+    }
+
+    if (inst->op == IR_CALL) {
+        if (inst->u.call.callee_val != IR_VAL_NONE) {
+            inst->u.call.callee_val = gvn_remap_resolve(gc, inst->u.call.callee_val);
+        }
+
+        if (inst->u.call.sret_ptr != IR_VAL_NONE) {
+            inst->u.call.sret_ptr = gvn_remap_resolve(gc, inst->u.call.sret_ptr);
+        }
+
+        for (uint32_t a = 0; a < inst->u.call.args.count; ++a) {
+            inst->u.call.args.items[a] = gvn_remap_resolve(gc, inst->u.call.args.items[a]);
+        }
+    } else if (inst->op == IR_BR) {
+        for (uint32_t a = 0; a < inst->u.br.args.count; ++a) {
+            inst->u.br.args.items[a] = gvn_remap_resolve(gc, inst->u.br.args.items[a]);
+        }
+    } else if (inst->op == IR_COND_BR) {
+        for (uint32_t a = 0; a < inst->u.cond_br.true_args.count; ++a) {
+            inst->u.cond_br.true_args.items[a] = gvn_remap_resolve(gc, inst->u.cond_br.true_args.items[a]);
+        }
+
+        for (uint32_t a = 0; a < inst->u.cond_br.false_args.count; ++a) {
+            inst->u.cond_br.false_args.items[a] = gvn_remap_resolve(gc, inst->u.cond_br.false_args.items[a]);
+        }
+    }
+}
 
 static int is_gvn_pure(const IrInst *inst)
 {
@@ -3377,8 +3456,35 @@ static int hoist_common_arm_prefixes(IrFunc *f)
     return changed;
 }
 
+static uint32_t gvn_key_hash(const GvnEntry *k)
+{
+    uint32_t h = 2166136261u;
+
+    h = (h ^ (uint32_t)k->op) * 16777619u;
+    h = (h ^ (uint32_t)k->type) * 16777619u;
+    h = (h ^ (uint32_t)k->as) * 16777619u;
+    h = (h ^ k->op0) * 16777619u;
+    h = (h ^ k->op1) * 16777619u;
+    h = (h ^ (uint32_t)k->extra0) * 16777619u;
+    h = (h ^ (uint32_t)(k->extra0 >> 32)) * 16777619u;
+    h = (h ^ (uint32_t)k->extra1) * 16777619u;
+    h = (h ^ (uint32_t)(k->extra1 >> 32)) * 16777619u;
+
+    if (k->sym_name) {
+        for (const unsigned char *s = (const unsigned char *)k->sym_name; *s; ++s) {
+            h = (h ^ *s) * 16777619u;
+        }
+    }
+
+    return h;
+}
+
 static void gvn_push(GvnCtx *gc, const GvnEntry *e)
 {
+    uint32_t idx;
+    uint32_t b;
+    uint32_t h;
+
     if (gc->count == gc->cap) {
         uint32_t new_cap = gc->cap ? gc->cap * 2u : 128u;
         GvnEntry *grown = realloc(gc->stack, new_cap * sizeof *grown);
@@ -3392,7 +3498,23 @@ static void gvn_push(GvnCtx *gc, const GvnEntry *e)
         gc->cap = new_cap;
     }
 
-    gc->stack[gc->count++] = *e;
+    idx = gc->count++;
+    h = gvn_key_hash(e);
+    b = h & GVN_HASH_MASK;
+    gc->stack[idx] = *e;
+    gc->stack[idx].hash = h;
+    gc->stack[idx].prev_in_bucket = gc->buckets[b];
+    gc->buckets[b] = idx;
+}
+
+static void gvn_pop_to(GvnCtx *gc, uint32_t saved_count)
+{
+    while (gc->count > saved_count) {
+        uint32_t idx = --gc->count;
+        uint32_t b = gc->stack[idx].hash & GVN_HASH_MASK;
+
+        gc->buckets[b] = gc->stack[idx].prev_in_bucket;
+    }
 }
 
 static void load_push(LoadEntry **arr, uint32_t *count, uint32_t *cap,
@@ -3990,12 +4112,15 @@ static IrValId reuse_word_byte(GvnCtx *gc, IrBlock *b, IrInst *inst, int is_rom)
 
 static const GvnEntry *gvn_find(const GvnCtx *gc, const GvnEntry *key)
 {
-    uint32_t i;
+    uint32_t h = gvn_key_hash(key);
+    uint32_t idx = gc->buckets[h & GVN_HASH_MASK];
 
-    for (i = gc->count; i-- > 0;) {
-        if (gvn_key_equal(&gc->stack[i], key)) {
-            return &gc->stack[i];
+    while (idx != UINT32_MAX) {
+        if (gc->stack[idx].hash == h && gvn_key_equal(&gc->stack[idx], key)) {
+            return &gc->stack[idx];
         }
+
+        idx = gc->stack[idx].prev_in_bucket;
     }
 
     return NULL;
@@ -4102,7 +4227,7 @@ static int store_on_changed_arm(GvnCtx *gc, IrBlock *arm)
     }
 
     parameter = join->params[0];
-    address = store->ops[0];
+    address = gvn_remap_resolve(gc, store->ops[0]);
     type = f->values[parameter].type;
     bytes = (uint8_t)ir_type_bytes(type);
 
@@ -4510,6 +4635,8 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
     while (inst) {
         IrInst *next = inst->next;
 
+        gvn_resolve_inst_operands(gc, inst);
+
         if (do_cse && inst->op == IR_CMP && fold_incoming_equality(gc->f, b, inst)) {
             gc->changed = 1;
         }
@@ -4551,7 +4678,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
                 }
 
                 if (hit != IR_VAL_NONE) {
-                    ir_func_replace_all_uses(gc->f, inst->result, hit);
+                    gvn_record_remap(gc, inst->result, hit);
                     gc->changed = 1;
                 } else {
                     uint32_t sk;
@@ -4585,7 +4712,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
             }
 
             if (stored != IR_VAL_NONE) {
-                ir_func_replace_all_uses(gc->f, inst->result, stored);
+                gvn_record_remap(gc, inst->result, stored);
                 gc->changed = 1;
                 inst = next;
                 continue;
@@ -4600,7 +4727,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
                        slot_read->addr_space == inst->addr_space &&
                        slot_read->u.slot.slot_id == inst->u.slot.slot_id &&
                        slot_read->u.slot.offset == inst->u.slot.offset) {
-                ir_func_replace_all_uses(gc->f, inst->result, slot_read->result);
+                gvn_record_remap(gc, inst->result, slot_read->result);
                 gc->changed = 1;
             } else {
                 slot_read = inst;
@@ -4733,7 +4860,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
             if (hit && !(inst->op == IR_PTR_ADD && inst->op_count == 1u &&
                          inst->u.ptr_add.imm_offset > 0 &&
                          hit->inst && hit->inst->block_id != bid)) {
-                ir_func_replace_all_uses(gc->f, inst->result, hit->result);
+                gvn_record_remap(gc, inst->result, hit->result);
                 gc->changed = 1;
             } else if (!(inst->op == IR_PTR_ADD && inst->op_count == 1u &&
                          inst->u.ptr_add.imm_offset > 0 && hit)) {
@@ -4753,7 +4880,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
         gvn_walk_dom(gc, child);
     }
 
-    gc->count = saved_count;
+    gvn_pop_to(gc, saved_count);
     gc->rom_count = saved_rom;
     gc->mem_count = saved_mem_count;
 
@@ -8829,6 +8956,7 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
     }
 
     memset(&gc, 0, sizeof gc);
+    memset(gc.buckets, 0xFF, sizeof gc.buckets);
     gc.f = f;
     gc.p = p;
     gc.dom_first_child = malloc(nb * sizeof *gc.dom_first_child);
@@ -8855,7 +8983,27 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
         }
     }
 
+    gc.remap_count = f->value_count;
+    gc.remap = malloc((gc.remap_count ? gc.remap_count : 1u) * sizeof *gc.remap);
+
+    if (!gc.remap) {
+        fputs("zicc: out of memory in ir_gvn_optimize\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    for (i = 0; i < gc.remap_count; ++i) {
+        gc.remap[i] = i;
+    }
+
     gvn_walk_dom(&gc, 0);
+
+    if (gc.any_remapped) {
+        ir_func_apply_remap(f, gc.remap, gc.remap_count);
+    }
+
+    free(gc.remap);
+    gc.remap = NULL;
+    gc.remap_count = 0;
 
     if ((!p || !p->no_body_optimizations) && group_byte_stores(&gc)) {
         alg_changed = 1;

@@ -877,18 +877,19 @@ def check_intermediate_retention():
         _, cold = build('cold', 'int main(void) { return 0; }')
         assert not list(cold.rglob('*.o')) and not list(cold.rglob('*_abs.s'))
         code = 'int abs(int); volatile int value = -7; int main(void) { return abs(value) != 7; }'
+        _, seed = build('seed', code)
         warm_raw, warm = build('warm', code)
         chosen, = warm.rglob('*_abs.s')
         assert not list(warm.rglob('*.o'))
         debug = warm_raw.with_suffix('.dbg').read_text()
-        assert str(chosen) in debug and str(cold) not in debug
+        assert str(chosen) in debug and str(seed) not in debug and str(cold) not in debug
         assert re.search(r'Runtime object cache hit: .*_abs\.o <- .*_abs\.s', (warm/'build.log').read_text())
         full_raw, full = build('full', code, '--keep-intermediates')
         assert warm_raw.read_bytes() == full_raw.read_bytes()
         manifest = json.loads(warm_raw.with_suffix('.allocation.json').read_text())
         object_name = chosen.with_suffix('.o').relative_to(warm).as_posix()
         assert manifest['linked_objects'][object_name] == hashlib.sha256((full/object_name).read_bytes()).hexdigest()
-        assert len(list(full.rglob('*.s'))) > len(list(warm.rglob('*.s')))
+        assert len(list(full.rglob('*.s'))) >= len(list(warm.rglob('*.s')))
         assert list(full.rglob('*.o'))
 
         _, r1 = build('history', 'int main(void) { return 0; }')

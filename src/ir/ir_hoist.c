@@ -189,7 +189,7 @@ static int anticipated(const IrFunc *f, IrBlockId b, const IrInst *like, uint8_t
 }
 
 // Try one branch block: returns 1 when it hoisted something
-static int hoist_at(IrFunc *f, IrBlockId d)
+static int hoist_at(IrFunc *f, IrBlockId d, IrInst *const *all_hoist, uint32_t all_count)
 {
     IrBlock *block = f->blocks[d];
     IrInst *cand[HOIST_MAX_CANDIDATES];
@@ -200,26 +200,23 @@ static int hoist_at(IrFunc *f, IrBlockId d)
         return 0;
     }
 
-    for (uint32_t bi = 0; bi < f->block_count && cand_count < HOIST_MAX_CANDIDATES; ++bi) {
-        IrBlock *x = f->blocks[bi];
+    for (uint32_t idx = 0; idx < all_count && cand_count < HOIST_MAX_CANDIDATES; ++idx) {
+        IrInst *inst = all_hoist[idx];
+        IrBlockId bi = inst->block_id;
+        int ok;
 
-        if (bi == d || !x->reachable || !ir_block_dominates(f, d, bi)) {
+        if (bi == d || !f->blocks[bi]->reachable || !ir_block_dominates(f, d, bi)) {
             continue;
         }
 
-        for (IrInst *inst = x->first; inst && cand_count < HOIST_MAX_CANDIDATES; inst = inst->next) {
-            // A fixed offset folds into the access that uses it, so only indexed sums are worth keeping
-            int ok = is_hoistable_op(inst->op) && inst->result != IR_VAL_NONE &&
-                     f->values[inst->result].use_count > 0u &&
-                     (inst->op != IR_PTR_ADD || inst->op_count >= 2u);
+        ok = inst->result != IR_VAL_NONE && f->values[inst->result].use_count > 0u;
 
-            for (uint32_t k = 0; k < inst->op_count && ok; ++k) {
-                ok = available_at(f, d, inst->ops[k], HOIST_CAST_DEPTH);
-            }
+        for (uint32_t k = 0; k < inst->op_count && ok; ++k) {
+            ok = available_at(f, d, inst->ops[k], HOIST_CAST_DEPTH);
+        }
 
-            if (ok) {
-                cand[cand_count++] = inst;
-            }
+        if (ok) {
+            cand[cand_count++] = inst;
         }
     }
 
@@ -304,6 +301,29 @@ int ir_hoist_shared_values(IrFunc *f)
 {
     int changed = 0;
     int again = 1;
+    uint32_t cond_br_count = 0;
+    uint32_t hoist_count = 0;
+    uint32_t hoist_cap = 0;
+    IrInst **all_hoist = NULL;
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *b = f->blocks[bi];
+
+        if (b->last && b->last->op == IR_COND_BR) {
+            ++cond_br_count;
+        }
+
+        for (IrInst *inst = b->first; inst; inst = inst->next) {
+            if (is_hoistable_op(inst->op) && inst->result != IR_VAL_NONE &&
+                (inst->op != IR_PTR_ADD || inst->op_count >= 2u)) {
+                ++hoist_count;
+            }
+        }
+    }
+
+    if (cond_br_count == 0u || hoist_count < 2u) {
+        return 0;
+    }
 
     ir_func_rebuild_cfg(f);
     ir_func_compute_doms(f);
@@ -312,15 +332,52 @@ int ir_hoist_shared_values(IrFunc *f)
     // Each hoist can expose a larger expression whose parts now match, so repeat
     while (again) {
         again = 0;
+        hoist_count = 0;
+
+        for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+            IrBlock *b = f->blocks[bi];
+
+            if (!b->reachable) {
+                continue;
+            }
+
+            for (IrInst *inst = b->first; inst; inst = inst->next) {
+                if (is_hoistable_op(inst->op) && inst->result != IR_VAL_NONE &&
+                    f->values[inst->result].use_count > 0u &&
+                    (inst->op != IR_PTR_ADD || inst->op_count >= 2u)) {
+                    if (hoist_count == hoist_cap) {
+                        uint32_t new_cap = hoist_cap ? hoist_cap * 2u : 32u;
+                        IrInst **grown = realloc(all_hoist, new_cap * sizeof *grown);
+
+                        if (!grown) {
+                            free(all_hoist);
+                            return changed;
+                        }
+
+                        all_hoist = grown;
+                        hoist_cap = new_cap;
+                    }
+
+                    all_hoist[hoist_count++] = inst;
+                }
+            }
+        }
+
+        if (hoist_count < 2u) {
+            break;
+        }
 
         for (uint32_t i = 0; i < f->rpo_count; ++i) {
-            if (hoist_at(f, f->rpo_order[i])) {
+            if (hoist_at(f, f->rpo_order[i], all_hoist, hoist_count)) {
                 ir_func_recompute_uses(f);
                 again = 1;
                 changed = 1;
+                break;
             }
         }
     }
+
+    free(all_hoist);
 
     if (changed) {
         ir_dce(f);

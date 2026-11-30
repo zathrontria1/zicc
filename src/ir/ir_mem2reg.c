@@ -75,7 +75,27 @@ typedef struct {
     BlockList *dom_children;
     ValStack *stacks;
     IrValId *undefs; // cached entry IR_UNDEF per promo slot
+    IrValId *remap;
+    uint32_t remap_count;
 } RenameCtx;
+
+static IrValId remap_resolve(IrValId *remap, uint32_t remap_count, IrValId v)
+{
+    IrValId cur = v;
+
+    while (cur < remap_count && remap[cur] != cur) {
+        cur = remap[cur];
+    }
+
+    while (v < remap_count && remap[v] != cur) {
+        IrValId next = remap[v];
+
+        remap[v] = cur;
+        v = next;
+    }
+
+    return cur;
+}
 
 static IrValId current_val(RenameCtx *rc, uint32_t pi)
 {
@@ -142,16 +162,24 @@ static void rename_block(RenameCtx *rc, IrBlockId bid)
             int32_t idx = rc->slot_to_promo[inst->u.slot.slot_id];
 
             if (idx >= 0) {
-                IrValId replacement = current_val(rc, (uint32_t)idx);
+                IrValId replacement = remap_resolve(rc->remap, rc->remap_count,
+                                                    current_val(rc, (uint32_t)idx));
 
-                ir_func_replace_all_uses(rc->f, inst->result, replacement);
+                if (inst->result < rc->remap_count) {
+                    rc->remap[inst->result] = replacement;
+                } else {
+                    ir_func_replace_all_uses(rc->f, inst->result, replacement);
+                }
+
                 ir_block_remove(b, inst);
             }
         } else if (inst->op == IR_SLOT_STORE) {
             int32_t idx = rc->slot_to_promo[inst->u.slot.slot_id];
 
             if (idx >= 0) {
-                vs_push(&rc->stacks[(uint32_t)idx], inst->ops[0]);
+                IrValId stored = remap_resolve(rc->remap, rc->remap_count, inst->ops[0]);
+
+                vs_push(&rc->stacks[(uint32_t)idx], stored);
                 ir_block_remove(b, inst);
             }
         }
@@ -769,7 +797,21 @@ void ir_mem2reg(IrFunc *f)
         }
 
         // Rename loads/stores and fill branch arguments in dominator-tree preorder
+        rc.remap_count = f->value_count;
+        rc.remap = malloc((rc.remap_count ? rc.remap_count : 1u) * sizeof *rc.remap);
+
+        if (!rc.remap) {
+            fputs("zicc: out of memory in mem2reg remap\n", stderr);
+            exit(EXIT_FAILURE);
+        }
+
+        for (uint32_t vi = 0; vi < rc.remap_count; ++vi) {
+            rc.remap[vi] = vi;
+        }
+
         rename_block(&rc, 0);
+        ir_func_apply_remap(f, rc.remap, rc.remap_count);
+        free(rc.remap);
 
         // Clear unreachable blocks so stale branches cannot violate block-param arg counts
         for (bi = 0; bi < n; ++bi) {
