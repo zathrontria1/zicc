@@ -74,31 +74,34 @@ def main():
     source = c.OUT / 'main.c'
     source.write_text('int trig_probe(void);int main(void){return trig_probe();}\n')
     maximum = 0
+    expected_by_name = {
+        name: ','.join(f'0x{reference(x, name):016x}' for x in CASES)
+        for name in ('sin', 'cos')
+    }
     for stage in ((args.stage,) if args.stage else (1, 2, 3, 4)):
         for name in ('sin', 'cos'):
             call = f'jsr .loword(__d{name})' if stage in (1, 2) else f'jsl __d{name}'
             ret = 'rtl' if stage == 4 else 'rts'
-            for batch in range((len(CASES)+63)//64):
-                rows = CASES[batch*64:(batch+1)*64]
-                lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                         f'.import __d{name}', '.export _trig_probe, _trig_after',
-                         '.segment "CODE"', '_trig_probe:', 'phy']
-                for value in rows:
-                    for off in (0, 2, 4, 6):
-                        lines += [f'lda #${(value >> (off*8)) & 65535:04x}', f'sta z:__arith_lhs+{off}']
-                    lines += ['ldy #$5aa5', call, 'jsr .loword(_trig_after)']
-                lines += ['lda #0', 'ply', ret, '_trig_after:', 'rts']
-                driver = c.OUT / f'{name}-driver-{stage}-{batch}.s'
-                driver.write_text('\n'.join(lines)+'\n')
-                raw = c.OUT / f'{name}-{stage}-{batch}.raw'
-                c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--assembly', driver,
-                       '--stage', str(stage), '-o', raw], timeout=300)
-                sy = {n.removeprefix('_'): int(a, 16) for a, n in
-                      re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-                rom = raw.with_suffix('.sfc')
-                c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-                expected = ','.join(f'0x{reference(x,name):016x}' for x in rows)
-                checks = f"""
+            rows = CASES
+            lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
+                     f'.import __d{name}', '.export _trig_probe, _trig_after',
+                     '.segment "CODE"', '_trig_probe:', 'phy']
+            for value in rows:
+                for off in (0, 2, 4, 6):
+                    lines += [f'lda #${(value >> (off*8)) & 65535:04x}', f'sta z:__arith_lhs+{off}']
+                lines += ['ldy #$5aa5', call, 'jsr .loword(_trig_after)']
+            lines += ['lda #0', 'ply', ret, '_trig_after:', 'rts']
+            driver = c.OUT / f'{name}-driver-{stage}.s'
+            driver.write_text('\n'.join(lines)+'\n')
+            raw = c.OUT / f'{name}-{stage}.raw'
+            c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--assembly', driver,
+                   '--stage', str(stage), '-o', raw], timeout=300)
+            sy = {n.removeprefix('_'): int(a, 16) for a, n in
+                  re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+            rom = raw.with_suffix('.sfc')
+            c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
+            expected = expected_by_name[name]
+            checks = f"""
 local expected={{{expected}}};local calls=0;local maximum=0;local reported=false
 emu.addMemoryCallback(function()
  calls=calls+1;local s=emu.getState()
@@ -111,8 +114,8 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['trig_after']},{sy['trig_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(rows)},'trig call count');if not reported then print('MAX_ULP '..maximum);reported=true end end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 """
-                output = c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=90)
-                maximum = max(maximum, int(re.search(r'MAX_ULP (\d+)', output)[1]))
+            output = c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=180)
+            maximum = max(maximum, int(re.search(r'MAX_ULP (\d+)', output)[1]))
     public = c.OUT / 'public.c'
     public.write_text(r'''
 #include <math.h>

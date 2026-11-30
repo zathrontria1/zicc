@@ -43,6 +43,7 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--stage',type=int,choices=(1,2,3,4));args=parser.parse_args()
     source=c.OUT/'main.c';source.write_text('int exp_probe(void);int main(void){return exp_probe();}\n')
     maximum=0
+    expected=','.join(f'0x{reference(x):016x}' for x in CASES)
     for stage in ((args.stage,) if args.stage else (1,2,3,4)):
         call='jsr .loword(__dexp)' if stage in (1,2) else 'jsl __dexp'
         ret='rtl' if stage==4 else 'rts'
@@ -57,7 +58,6 @@ def main():
         c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',output],timeout=300)
         sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',output.with_suffix('.labels').read_text(),re.M)}
         rom=output.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',output,rom,ROOT/'tests/title.txt'])
-        expected=','.join(f'0x{reference(x):016x}' for x in CASES)
         checks=f'''
 local expected={{{expected}}};local calls=0;local maximum=0;local reported=false
 emu.addMemoryCallback(function()

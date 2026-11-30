@@ -1518,7 +1518,7 @@ def build_image(args, output, log):
                     if args.console: flags += ['-D', 'CONSOLE=1']
                     if args.input: flags += ['-D', 'CALC=1']
                     segs, imports, exports, cached = assemble_object(
-                        source, asm, obj, text, flags, owner == 'runtime' or source.suffix == '.s', log)
+                        source, asm, obj, text, flags, True, log)
                     info = dict(path=obj, source=source, owner=owner, segments=segs, imports=imports, exports=exports,
                                 resources=resources, ident=ident, flags=flags)
                     if cached is not None:

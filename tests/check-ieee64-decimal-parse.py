@@ -61,16 +61,10 @@ def main():
     assert '_ieee64_parse_decimal' not in labels
     source = c.OUT/'main.c'
     source.write_text('int parse_probe(void);int main(void){return parse_probe();}\n')
-    # Keep exceptionally long exact midpoint subjects in separate ROMs
-    batches=[];pending=[]
-    for row in CASES:
-        if len(row[0])>300:
-            if pending:batches.append(pending);pending=[]
-            batches.append([row])
-        else:
-            pending.append(row)
-            if len(pending)==6:batches.append(pending);pending=[]
-    if pending:batches.append(pending)
+    # Keep exceptionally long exact midpoint subjects separate from short cases
+    short_rows = [row for row in CASES if len(row[0]) <= 300]
+    long_rows = [row for row in CASES if len(row[0]) > 300]
+    batches = [group for group in (short_rows, long_rows) if group]
     for stage in ((args.stage,) if args.stage else (1, 2, 3, 4)):
         call = 'jsr .loword(__ieee64_parse_decimal)' if stage in (1, 2) else 'jsl __ieee64_parse_decimal'
         ret = 'rtl' if stage == 4 else 'rts'
@@ -107,7 +101,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['parse_after']},{sy['parse_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(rows)},'parse call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
-            c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=60)
+            c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=120)
     print(f'PASS: {len(CASES)} binary64 decimal parsing cases, '+(f'stage {args.stage}' if args.stage else 'stages 1/2/3/4'))
 
 if __name__ == '__main__':

@@ -106,9 +106,12 @@ def suite_inputs(script):
             continue
         text = path.read_text(errors='replace')
         names = set(re.findall(r"tests/([\w./-]+\.[\w-]+)", text))
+        names |= set(re.findall(r"with_name\(['\"]([\w.-]+\.[\w-]+)['\"]\)", text))
         names |= {name + '.py' for name in re.findall(r'^\s*(?:import|from)\s+(\w+)', text, re.M)}
         names |= {f'check-{name}.py' for name in re.findall(r"^\s*\('([\w-]+)', \d+\),$", text, re.M)}  # PARTS
         pending += [ROOT / 'tests' / name for name in names if (ROOT / 'tests' / name).exists()]
+        samples = set(re.findall(r"samples/([\w./-]+\.[\w-]+)", text))
+        pending += [ROOT / 'samples' / name for name in samples if (ROOT / 'samples' / name).exists()]
     return sorted(seen)
 
 
@@ -123,6 +126,147 @@ def suite_fingerprint(name, command, shared):
     for path in suite_inputs(script) + extra:
         digest.update(str(path.relative_to(ROOT)).encode() + sha256(path).encode())
     return digest.hexdigest()
+
+
+ALL_SUITE_NAMES = {name for name, _ in SUITES}
+
+
+def git_head(root=None):
+    base = ROOT if root is None else Path(root)
+
+    if not (base / '.git').exists():
+        return None
+
+    try:
+        result = subprocess.run(
+            ['git', 'rev-parse', 'HEAD'],
+            cwd=base, capture_output=True, text=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if getattr(result, 'returncode', 1) != 0:
+        return None
+
+    head = result.stdout.strip()
+    return head or None
+
+
+def git_changed_paths(root=None):
+    base = ROOT if root is None else Path(root)
+
+    if not (base / '.git').exists():
+        return None
+
+    try:
+        result = subprocess.run(
+            ['git', 'status', '--porcelain', '--untracked-files=normal'],
+            cwd=base, capture_output=True, text=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if getattr(result, 'returncode', 1) != 0:
+        return None
+
+    paths = []
+
+    for line in result.stdout.splitlines():
+        if len(line) < 4:
+            continue
+
+        entry = line[3:].strip()
+
+        if ' -> ' in entry:
+            entry = entry.split(' -> ', 1)[1]
+
+        entry = entry.strip('"').replace('\\', '/')
+
+        if entry:
+            paths.append(entry)
+
+    return paths
+
+
+def affected_suites(changed_paths):
+    if not changed_paths:
+        return None
+
+    selected = set()
+    suite_inputs_cache = None
+
+    def _inputs_map():
+        nonlocal suite_inputs_cache
+        if suite_inputs_cache is None:
+            suite_inputs_cache = {}
+            for name, _ in SUITES:
+                script = ROOT / ('tests/check-rom.ps1' if name == 'rom' else f'tests/check-{name}.py')
+                suite_inputs_cache[name] = {
+                    p.relative_to(ROOT).as_posix()
+                    for p in suite_inputs(script) if p.is_relative_to(ROOT)
+                }
+        return suite_inputs_cache
+
+    for raw in changed_paths:
+        rel = raw.replace('\\', '/').lstrip('./')
+
+        if not rel or rel.endswith('.md') or rel in {'.gitignore', 'handoff.md'}:
+            continue
+
+        if rel.startswith(('docs/', 'plan/', 'logs/', 'build/', 'unsloth-tmp/')):
+            continue
+
+        if rel == 'tests/check-rom.ps1':
+            selected.add('rom')
+            continue
+
+        if rel == 'tests/test-check-runner.py':
+            continue
+
+        if rel.startswith('tests/ir/'):
+            selected.add('ir')
+            continue
+
+        if rel.startswith('tests/wram/'):
+            selected.add('compiler')
+            continue
+
+        if rel.startswith('tests/'):
+            matched_suites = {name for name, paths in _inputs_map().items() if rel in paths}
+
+            if matched_suites:
+                selected.update(matched_suites)
+                continue
+
+            return set(ALL_SUITE_NAMES)
+
+        if rel.startswith('samples/'):
+            matched_suites = {name for name, paths in _inputs_map().items() if rel in paths}
+            selected.update(matched_suites | {'rom', 'compiler'})
+            continue
+
+        if rel.startswith('runtime/ieee64/'):
+            selected.add('compiler')
+            continue
+
+        if rel.startswith('runtime/ieee32/'):
+            selected.update({'decimal', 'compiler', 'scalar-runtime', 'rom', 'prompt'})
+            continue
+
+        if rel.startswith('runtime/int64/'):
+            selected.update({'compiler', 'wide-codegen', 'scalar-runtime', 'integer-hardware', 'divmod'})
+            continue
+
+        if rel.startswith('assets/'):
+            selected.update({'rom', 'prompt', 'compiler'})
+            continue
+
+        # Compiler sources (src/), core runtime/, linker/, include/, tools/, Makefile affect all suites
+        return set(ALL_SUITE_NAMES)
+
+    return selected
 
 
 def load_state():
@@ -317,8 +461,7 @@ def expand_tasks(task, env):
     uncached = env.get('ZICC_RUN_CACHE') == '0'
     if workers and 'mode' in workers[0] and 'name' in workers[0]:
         # Each batch needs its own process when emulated live, and a cached range that
-        # misses runs its batches one after another, so keep ranges bounded
-        chunk_size = 1 if uncached else 16
+        # misses runs its batches one after another, so keep ieee-parse ranges small
         grouped = {}
         order = []
         for item in workers:
@@ -329,6 +472,7 @@ def expand_tasks(task, env):
             grouped[key].append(item['batch'])
         for mode, region, name in order:
             batches = grouped[(mode, region, name)]
+            chunk_size = 1 if uncached else (4 if name == 'ieee-parse' else 16)
             for start in range(0, len(batches), chunk_size):
                 chunk = batches[start:start + chunk_size]
                 first_b, last_b = chunk[0], chunk[-1]
@@ -490,6 +634,17 @@ def main():
         skipped = [name for name, _ in commands if state.get(name) == fingerprints[name]]
         commands = [(name, command) for name, command in commands if name not in skipped]
         print(f'Unchanged since their last pass, not run: {", ".join(skipped) or "none"}', flush=True)
+        current_head = git_head(ROOT)
+        head_matches = current_head is None or state.get('_git_head') == current_head
+        changed_paths = git_changed_paths(ROOT) if head_matches else None
+        mapped = affected_suites(changed_paths)
+
+        if mapped and commands:
+            path_skipped = [name for name, _ in commands if name in state and name not in mapped]
+            commands = [(name, command) for name, command in commands if name not in path_skipped]
+
+            if path_skipped:
+                print(f'Unaffected by changed paths, not run: {", ".join(path_skipped)}', flush=True)
     elif record_state:
         def _compute_fingerprints():
             try:
@@ -568,6 +723,11 @@ def main():
                 state[row['name']] = fingerprints[row['name']]
             else:
                 state.pop(row['name'], None)
+        current_head = git_head(ROOT)
+
+        if current_head is not None:
+            state['_git_head'] = current_head
+
         STATE.parent.mkdir(parents=True, exist_ok=True)
         STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + '\n')
     totals = {kind: sum(task.get('cache', {}).get(kind, 0) for task in results.values())

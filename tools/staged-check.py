@@ -5,7 +5,9 @@ instead of launching them. Each worker retains the original command, timeout,
 home and assertions. Collection requires every report from this setup.
 """
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+import mesen_core
 import run_cache
 SCRIPTS = ('time','interrupts','assembly-render','scalar-values','far-loop-interrupts','assembly-match','assembly-rounded','literal-copies','dp-counters','loop-unroll')
 
@@ -67,14 +70,55 @@ def main():
         else:
             indices = (a.worker,)
         for idx in indices:
-            item=setup['workers'][idx];home=out/'queue-workers'/str(idx);home.mkdir(parents=True,exist_ok=True)
-            result=subprocess.run(item['command'],cwd=item['cwd'],timeout=max(60, item['timeout']),capture_output=True,text=True,
-                                  creationflags=subprocess.CREATE_NO_WINDOW)
-            assert result.returncode==0,result.stdout+result.stderr
-            (home/'report.json').write_text(json.dumps(dict(run_id=setup['run_id'],worker=item,stdout=result.stdout)))
-            if result.stderr:
-                print(result.stderr, file=sys.stderr, end='', flush=True)
-            print(result.stdout,flush=True)
+            item = setup['workers'][idx]
+            home = out / 'queue-workers' / str(idx)
+            home.mkdir(parents=True, exist_ok=True)
+            cmd = item['command']
+            can_inprocess = (
+                not mesen_core.dll_started
+                and len(cmd) > 1
+                and Path(cmd[1]).resolve() == script
+                and Path(item['cwd']).resolve() == Path.cwd().resolve()
+            )
+
+            if can_inprocess:
+                stdout_buf = io.StringIO()
+                stderr_buf = io.StringIO()
+                saved_argv = sys.argv
+                exit_code = 0
+
+                try:
+                    sys.argv = list(map(str, cmd[1:]))
+                    with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                        runpy.run_path(str(script), run_name='__main__')
+                except SystemExit as exc:
+                    if exc.code in (None, 0):
+                        exit_code = 0
+                    elif isinstance(exc.code, int):
+                        exit_code = exc.code
+                    else:
+                        stderr_buf.write(f'{exc.code}\n')
+                        exit_code = 1
+                finally:
+                    sys.argv = saved_argv
+
+                stdout_text = stdout_buf.getvalue()
+                stderr_text = stderr_buf.getvalue()
+                assert exit_code == 0, stdout_text + stderr_text
+            else:
+                result = subprocess.run(cmd, cwd=item['cwd'], timeout=max(60, item['timeout']),
+                                        capture_output=True, text=True,
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                assert result.returncode == 0, result.stdout + result.stderr
+                stdout_text = result.stdout
+                stderr_text = result.stderr
+
+            (home / 'report.json').write_text(json.dumps(dict(run_id=setup['run_id'], worker=item, stdout=stdout_text)))
+
+            if stderr_text:
+                print(stderr_text, file=sys.stderr, end='', flush=True)
+
+            print(stdout_text, flush=True)
         return
     if a.collect:
         reports=[]

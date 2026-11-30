@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -145,6 +146,114 @@ def _finalize_rom_inprocess(raw_path, out_path, title_path):
     return f'{out_path}: {rom_size} bytes, checksum ${checksum:04X}, complement ${complement:04X}\n'
 
 
+_CA65_FLAG_TAKES_VALUE = {'-o', '-I', '-D', '-t', '--cpu', '--bin-include-dir', '--include-dir'}
+_CA65_SIDECAR_FLAGS = {'-l', '--listing', '--create-dep', '--create-full-dep'}
+
+
+def _ca65_cache_prepare(command, cwd):
+    if os.environ.get('ZICC_OBJECT_CACHE', '1') == '0' or not (ROOT / 'build').is_dir():
+        return None
+
+    args = list(map(str, command[1:]))
+    out_path = None
+    positional = []
+    norm_flags = []
+    i = 0
+
+    while i < len(args):
+        arg = args[i]
+
+        if (arg in _CA65_SIDECAR_FLAGS
+                or arg.startswith(('--listing=', '--create-dep=', '--create-full-dep='))
+                or (arg.startswith('-l') and not arg.startswith('--'))):
+            return None
+
+        if arg == '-o' and i + 1 < len(args):
+            out_path = Path(args[i + 1])
+            i += 2
+            continue
+
+        if arg in _CA65_FLAG_TAKES_VALUE and i + 1 < len(args):
+            norm_flags.extend((arg, args[i + 1]))
+            i += 2
+            continue
+
+        if arg.startswith('-'):
+            norm_flags.append(arg)
+        else:
+            positional.append(arg)
+
+        i += 1
+
+    if out_path is None or len(positional) != 1:
+        return None
+
+    base = Path(cwd)
+    asm_path = Path(positional[0])
+
+    if not asm_path.is_absolute():
+        asm_path = base / asm_path
+
+    if not out_path.is_absolute():
+        out_path = base / out_path
+
+    if not asm_path.is_file():
+        return None
+
+    asm_bytes = asm_path.read_bytes()
+    lower_bytes = asm_bytes.lower()
+
+    if b'.include' in lower_bytes or b'.incbin' in lower_bytes:
+        return None
+
+    tool_path = Path(command[0])
+
+    if not tool_path.is_file():
+        return None
+
+    key = [
+        1,
+        run_cache.file_sha256(tool_path),
+        str(asm_path.resolve()),
+        hashlib.sha256(asm_bytes).hexdigest(),
+        norm_flags,
+    ]
+    digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+    cache_file = ROOT / 'build/ca65-cache' / digest[:2] / (digest + '.o')
+
+    if cache_file.is_file():
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.unlink(missing_ok=True)
+        shutil.copyfile(cache_file, out_path)
+        return dict(hit=subprocess.CompletedProcess(list(map(str, command)), 0, '', ''))
+
+    return dict(cache_file=cache_file, out_path=out_path)
+
+
+def _ca65_cache_store(plan, result):
+    if result.returncode != 0 or result.stdout or result.stderr:
+        return
+
+    out_path = plan['out_path']
+
+    if not out_path.is_file() or out_path.stat().st_size > 512 * 1024:
+        return
+
+    cache_file = plan['cache_file']
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=cache_file.parent, suffix='.tmp')
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copyfile(out_path, tmp_path)
+        try:
+            os.replace(tmp_path, cache_file)
+        except (PermissionError, FileExistsError):
+            pass
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
     # These cases use 64-bit doubles by default. Pass binary64=False to test
     # the compiler with its usual 32-bit doubles
@@ -212,6 +321,13 @@ def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
         entry = run_cache.get(digest, label)
         if entry is not None and entry['returncode'] == expected:
             return subprocess.CompletedProcess(list(map(str, command)), entry['returncode'], entry['stdout'], entry['stderr'])
+    ca65_plan = (_ca65_cache_prepare(command, cwd)
+                 if expected == 0 and command and Path(command[0]).name.lower() in ('ca65.exe', 'ca65')
+                 else None)
+
+    if ca65_plan and 'hit' in ca65_plan:
+        return ca65_plan['hit']
+
     env = dict(os.environ, ZICC_LOGS_DIR=str(LOGS))
     result = None
 
@@ -224,6 +340,8 @@ def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
 
     if result.returncode != expected:
         raise AssertionError(f'{command}: exit {result.returncode}\n{result.stdout}{result.stderr}')
+    if ca65_plan:
+        _ca65_cache_store(ca65_plan, result)
     if host:host_cache.store(host,result)
     if digest:
         run_cache.put(digest, dict(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr, rom=label))

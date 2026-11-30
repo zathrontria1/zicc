@@ -38,24 +38,23 @@ def reference(raw):
 
 def main():
     source=c.OUT/'main.c';source.write_text('int sqrt_probe(void);int main(void){return sqrt_probe();}\n')
+    expected = ','.join(f'0x{reference(x):016x}' for x in CASES)
     for stage in (1,2,3,4):
         call='jsr .loword(__dsqrt)' if stage in (1,2) else 'jsl __dsqrt'
         ret='rtl' if stage==4 else 'rts'
-        for batch in range((len(CASES)+39)//40):
-            rows=CASES[batch*40:(batch+1)*40]
-            lines=['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
-                   '.import __dsqrt','.export _sqrt_probe, _sqrt_after', '.segment "CODE"', '_sqrt_probe:', 'phy']
-            for value in rows:
-                for offset in (0,2,4,6):lines += [f'lda #${(value>>(offset*8))&65535:04x}',f'sta z:__arith_lhs+{offset}']
-                lines += ['ldx #$1234','ldy #$5aa5',call,'jsr .loword(_sqrt_after)']
-            lines += ['lda #0','ply',ret,'_sqrt_after:','rts']
-            driver=c.OUT/f'driver-{stage}-{batch}.s';driver.write_text('\n'.join(lines)+'\n')
-            raw=c.OUT/f'sqrt-{stage}-{batch}.raw'
-            c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',raw],timeout=300)
-            sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-            rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
-            expected=','.join(f'0x{reference(x):016x}' for x in rows)
-            checks=f'''
+        rows=CASES
+        lines=['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
+               '.import __dsqrt','.export _sqrt_probe, _sqrt_after', '.segment "CODE"', '_sqrt_probe:', 'phy']
+        for value in rows:
+            for offset in (0,2,4,6):lines += [f'lda #${(value>>(offset*8))&65535:04x}',f'sta z:__arith_lhs+{offset}']
+            lines += ['ldx #$1234','ldy #$5aa5',call,'jsr .loword(_sqrt_after)']
+        lines += ['lda #0','ply',ret,'_sqrt_after:','rts']
+        driver=c.OUT/f'driver-{stage}.s';driver.write_text('\n'.join(lines)+'\n')
+        raw=c.OUT/f'sqrt-{stage}.raw'
+        c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',raw],timeout=300)
+        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
+        checks=f'''
 local expected={{{expected}}};local calls=0
 emu.addMemoryCallback(function()
  calls=calls+1;local s=emu.getState()
@@ -66,7 +65,7 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['sqrt_after']},{sy['sqrt_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(rows)},'sqrt call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
-            c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=60)
+        c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=120)
     public=c.OUT/'public.c'
     public.write_text(r'''
 #include <math.h>

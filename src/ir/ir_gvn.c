@@ -8734,7 +8734,13 @@ int ir_forward_tested_loads(IrFunc *f)
 {
     int changed = 0;
 
-    ir_func_rebuild_cfg(f);
+    if (f->block_count <= 1u) {
+        return 0;
+    }
+
+    if (!f->cfg_valid) {
+        ir_func_rebuild_cfg(f);
+    }
 
     for (uint32_t i = 0; i < f->block_count; ++i) {
         changed |= forward_tested_load_from_edges(f, f->blocks[i]);
@@ -8824,7 +8830,7 @@ static int drop_loop_stores_overwritten_at_exit(GvnCtx *gc)
     return changed;
 }
 
-void ir_gvn_optimize(IrFunc *f, const Parser *p)
+int ir_gvn_optimize(IrFunc *f, const Parser *p)
 {
     GvnCtx gc;
     uint32_t nb;
@@ -8833,7 +8839,7 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
     int uses_dirty = 0;
 
     if (!f || f->block_count == 0) {
-        return;
+        return 0;
     }
 
     // Run algebraic/address simplification and short-circuit jump threading until settled
@@ -9201,5 +9207,8 @@ void ir_gvn_optimize(IrFunc *f, const Parser *p)
 
     if ((!p || !p->no_body_optimizations) && simplify_private_local_accesses(f)) {
         ir_dce(f);
+        alg_changed = 1;
     }
+
+    return alg_changed || gc.changed;
 }

@@ -92,7 +92,7 @@ void ir_fold_exact_binary32_loops(IrFunc *f, const Parser *p);
 int ir_same_read_expression(const IrFunc *f, IrValId a, IrValId b,
                             const Symbol *const *written_syms, uint32_t written_count,
                             int depth, IrValId iv_a, IrValId iv_b);
-void ir_gvn_optimize(IrFunc *f, const Parser *p);
+int ir_gvn_optimize(IrFunc *f, const Parser *p);
 void ir_order_near_word_reads(IrFunc *f);
 void ir_delay_join_cursor_steps(IrFunc *f);
 void ir_sink_single_use_loads(IrFunc *f);

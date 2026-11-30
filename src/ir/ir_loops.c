@@ -13806,8 +13806,11 @@ static int collapse_byte_bit_count(IrFunc *f, IrBlock *body, IrBlock *pre, const
 
 int ir_collapse_counted_recurrences(IrFunc *f)
 {
-    ir_func_rebuild_cfg(f);
-    ir_func_recompute_uses(f);
+    int uses_computed = 0;
+
+    if (!f->cfg_valid) {
+        ir_func_rebuild_cfg(f);
+    }
 
     for (uint32_t bi = 0; bi < f->block_count; ++bi) {
         IrBlock *body = f->blocks[bi];
@@ -13824,6 +13827,11 @@ int ir_collapse_counted_recurrences(IrFunc *f)
             branch->u.cond_br.false_target == bi ||
             branch->u.cond_br.true_args.count != body->param_count) {
             continue;
+        }
+
+        if (!uses_computed) {
+            ir_func_recompute_uses(f);
+            uses_computed = 1;
         }
 
         pre = f->blocks[body->preds[body->preds[0] == bi ? 1u : 0u]];

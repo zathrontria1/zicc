@@ -254,9 +254,59 @@ class RunnerTests(unittest.TestCase):
             calls.clear()
             self.assertEqual(self.run_main(directory, suites + ['--changed'], fake_suite, 3)[0], 0)
             self.assertEqual(calls, [])
-            with patch.object(runner, 'global_fingerprint', return_value='new compiler'):
+            with patch.object(runner, 'global_fingerprint', return_value='new compiler'), \
+                    patch.object(runner, 'git_changed_paths', return_value=None):
                 self.run_main(directory, suites + ['--changed'], fake_suite, 4)
             self.assertEqual(sorted(name for name, _ in calls), ['decimal', 'relax'])
+
+    def test_changed_path_map_narrows_and_falls_back_on_shared_files(self):
+        self.assertEqual(runner.affected_suites(['tests/check-decimal.py']), {'decimal'})
+        self.assertEqual(runner.affected_suites(['tests/ir/test_known.c']), {'ir'})
+        self.assertEqual(runner.affected_suites(['runtime/ieee64/sin.s']), {'compiler'})
+        self.assertIn('strength', runner.affected_suites(['tests/check-compiler.py']))
+        self.assertIn('divmod', runner.affected_suites(['tests/check-strength.py']))
+        self.assertIn('byte-predicates', runner.affected_suites(['tests/check-strength.py']))
+        self.assertTrue({'rom', 'compiler', 'relax', 'strength'} <= runner.affected_suites(['samples/insertion_sort.c']))
+        self.assertEqual(runner.affected_suites(['src/relax.c']), runner.ALL_SUITE_NAMES)
+        self.assertEqual(runner.affected_suites(['src/ir/ir_gvn.c']), runner.ALL_SUITE_NAMES)
+        self.assertEqual(runner.affected_suites(['docs/operations.md']), set())
+        self.assertEqual(runner.affected_suites(['Makefile']), runner.ALL_SUITE_NAMES)
+        self.assertEqual(runner.affected_suites(['src/main.c']), runner.ALL_SUITE_NAMES)
+        self.assertEqual(runner.affected_suites(['tools/build-rom.py']), runner.ALL_SUITE_NAMES)
+        self.assertIsNone(runner.affected_suites([]))
+
+        calls = []
+
+        def fake_suite(name, command, env, output, started, *, suite=None):
+            calls.append(name)
+            return dict(name=name, command=command, exit_code=0,
+                        start_seconds=0, seconds=0.01, log='test.log')
+
+        with tempfile.TemporaryDirectory() as directory:
+            suites = ['--suite', 'relax', '--suite', 'decimal', '--suite', 'ir', '--jobs', '1']
+            with patch.object(runner, 'git_head', return_value='commit-a'):
+                self.assertEqual(self.run_main(directory, suites, fake_suite, 1)[0], 0)
+            calls.clear()
+            # Same HEAD + targeted test edit narrows to affected suite only
+            with patch.object(runner, 'git_head', return_value='commit-a'), \
+                    patch.object(runner, 'global_fingerprint', return_value='rebuilt-runtime'), \
+                    patch.object(runner, 'git_changed_paths', return_value=['tests/check-decimal.py']):
+                self.assertEqual(self.run_main(directory, suites + ['--changed'], fake_suite, 2)[0], 0)
+            self.assertEqual(calls, ['decimal'])
+            calls.clear()
+            # Docs-only untracked file must never skip suites whose fingerprint actually changed
+            with patch.object(runner, 'git_head', return_value='commit-a'), \
+                    patch.object(runner, 'global_fingerprint', return_value='rebuilt-zicc'), \
+                    patch.object(runner, 'git_changed_paths', return_value=['COMPILER_SPEEDUP_PLAN.md']):
+                self.assertEqual(self.run_main(directory, suites + ['--changed'], fake_suite, 3)[0], 0)
+            self.assertEqual(sorted(calls), ['decimal', 'ir', 'relax'])
+            calls.clear()
+            # Moving HEAD disables working-tree path narrowing so committed changes are not skipped
+            with patch.object(runner, 'git_head', return_value='commit-b'), \
+                    patch.object(runner, 'global_fingerprint', return_value='rebuilt-after-commit'), \
+                    patch.object(runner, 'git_changed_paths', return_value=['tests/check-decimal.py']):
+                self.assertEqual(self.run_main(directory, suites + ['--changed'], fake_suite, 4)[0], 0)
+            self.assertEqual(sorted(calls), ['decimal', 'ir', 'relax'])
 
     def test_changed_selects_suites_that_read_edited_fixture(self):
         def fake_suite(name, command, env, output, started, *, suite=None):

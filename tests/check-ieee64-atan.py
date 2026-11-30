@@ -28,13 +28,18 @@ def series(x):
         k+=1
     return total
 
+with localcontext() as _ctx:
+    _ctx.prec = 160
+    PI_160 = 16 * series(Decimal(1) / 5) - 4 * series(Decimal(1) / 239)
+
+
 def reference(raw):
     magnitude=raw&~SIGN
     if magnitude>INF:return NAN
     if magnitude==0:return raw
     with localcontext() as ctx:
         ctx.prec=160
-        pi=16*series(Decimal(1)/5)-4*series(Decimal(1)/239)
+        pi=PI_160
         if magnitude==INF:
             result=pi/2
         else:
@@ -55,24 +60,23 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--stage',type=int,choices=(1,2,3,4));args=parser.parse_args()
     source=c.OUT/'main.c';source.write_text('int atan_probe(void);int main(void){return atan_probe();}\n')
     max_observed=0
+    expected = ','.join(f'0x{reference(x):016x}' for x in CASES)
     for stage in ((args.stage,) if args.stage else (1,2,3,4)):
         call='jsr .loword(__datan)' if stage in (1,2) else 'jsl __datan'
         ret='rtl' if stage==4 else 'rts'
-        for batch in range((len(CASES)+95)//96):
-            rows=CASES[batch*96:(batch+1)*96]
-            lines=['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
-                   '.import __datan','.export _atan_probe, _atan_after','.segment "CODE"','_atan_probe:','phy']
-            for value in rows:
-                for off in (0,2,4,6):lines += [f'lda #${(value>>(off*8))&65535:04x}',f'sta z:__arith_lhs+{off}']
-                lines += ['ldy #$5aa5',call,'jsr .loword(_atan_after)']
-            lines += ['lda #0','ply',ret,'_atan_after:','rts']
-            driver=c.OUT/f'driver-{stage}-{batch}.s';driver.write_text('\n'.join(lines)+'\n')
-            raw=c.OUT/f'atan-{stage}-{batch}.raw'
-            c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',raw],timeout=300)
-            sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-            rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
-            expected=','.join(f'0x{reference(x):016x}' for x in rows)
-            checks=f'''
+        rows=CASES
+        lines=['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
+               '.import __datan','.export _atan_probe, _atan_after','.segment "CODE"','_atan_probe:','phy']
+        for value in rows:
+            for off in (0,2,4,6):lines += [f'lda #${(value>>(off*8))&65535:04x}',f'sta z:__arith_lhs+{off}']
+            lines += ['ldy #$5aa5',call,'jsr .loword(_atan_after)']
+        lines += ['lda #0','ply',ret,'_atan_after:','rts']
+        driver=c.OUT/f'driver-{stage}.s';driver.write_text('\n'.join(lines)+'\n')
+        raw=c.OUT/f'atan-{stage}.raw'
+        c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',raw],timeout=300)
+        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
+        checks=f'''
 local expected={{{expected}}};local calls=0;local maximum=0;local reported=false
 emu.addMemoryCallback(function()
  calls=calls+1;local s=emu.getState()
@@ -85,8 +89,8 @@ emu.addMemoryCallback(function()
 end,emu.callbackType.exec,{sy['atan_after']},{sy['atan_after']})
 emu.addMemoryCallback(function()require_value(calls=={len(rows)},'atan call count');if not reported then print('MAX_ULP '..maximum);reported=true end end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 '''
-            output=c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=60)
-            max_observed=max(max_observed,int(re.search(r'MAX_ULP (\d+)',output)[1]))
+        output=c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=120)
+        max_observed=max(max_observed,int(re.search(r'MAX_ULP (\d+)',output)[1]))
     public=c.OUT/'public.c'
     public.write_text(r'''
 #include <math.h>

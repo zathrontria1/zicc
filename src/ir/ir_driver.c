@@ -572,14 +572,11 @@ static void fold_neg_record(const FoldNegEntry *key)
 static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
 {
     int folded_any = 0;
+    int uses_computed = 0;
 
     if (!p || p->runtime_objects || p->no_known_values || p->no_body_optimizations ||
         p->no_inline || fold_const_depth >= 2) {
         return 0;
-    }
-
-    if (!entry_stores) {
-        ir_func_recompute_uses(ir);
     }
 
     for (uint32_t bi = 0; bi < ir->block_count; ++bi) {
@@ -624,13 +621,19 @@ static int fold_const_arg_calls(IrFunc *ir, Parser *p, int entry_stores)
                 continue;
             }
 
-            if (!entry_stores && cf->ipa_discardable &&
-                (inst->result == IR_VAL_NONE || !ir->values[inst->result].use_count)) {
-                // The call's operands were evaluated in the caller, so their effects stay in place
-                ir_block_remove(b, inst);
-                folded_any = 1;
-                inst = next;
-                continue;
+            if (!entry_stores && cf->ipa_discardable) {
+                if (inst->result != IR_VAL_NONE && !uses_computed) {
+                    ir_func_recompute_uses(ir);
+                    uses_computed = 1;
+                }
+
+                if (inst->result == IR_VAL_NONE || !ir->values[inst->result].use_count) {
+                    // The call's operands were evaluated in the caller, so their effects stay in place
+                    ir_block_remove(b, inst);
+                    folded_any = 1;
+                    inst = next;
+                    continue;
+                }
             }
 
             if (entry_stores) {
@@ -1080,90 +1083,107 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         exit(EXIT_FAILURE);
     }
 
-    ir_cfg_simplify(ir);
-
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after cfg_simplify %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
-
-    ir_gvn_optimize(ir, p);
-
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after gvn %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
-
-    if (!p->no_body_optimizations) {
-        loop_self_tail_calls(ir);
-    }
-
-    if (ir_may_have_loops(ir)) {
-        ir_loops_optimize(ir, p);
-    }
-
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after loops %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
-
-    // Removing a branch can expose stores and loads in the same straight-line block
     {
-        uint32_t previous_insts;
-        int unrolled;
+        uint32_t blocks_before_cfg = ir->block_count;
+        uint32_t before_gvn;
+        int gvn_changed;
+        int ran_loops = 0;
 
-        do {
-            int has_loops;
+        ir_cfg_simplify(ir);
 
-            previous_insts = count_zir_insts(ir);
-            ir_known_optimize(ir, p);
+        if (p->ir_verify && !ir_func_verify(ir, stderr)) {
+            fprintf(stderr, "zicc --ir: ZIR verification failed after cfg_simplify %s\n",
+                    f->symbol->asm_name);
+            ir_func_print(ir, stderr);
+            ir_func_destroy(ir);
+            exit(EXIT_FAILURE);
+        }
 
-            // Values both sides of a branch build are built once above it
-            if (!p->no_body_optimizations && ir->block_count > 1u) {
-                ir_hoist_shared_values(ir);
-            }
+        before_gvn = count_zir_insts(ir);
+        gvn_changed = ir_gvn_optimize(ir, p);
 
-            ir_gvn_optimize(ir, p);
-            ir_cfg_simplify(ir);
-            has_loops = ir_may_have_loops(ir);
+        if (p->ir_verify && !ir_func_verify(ir, stderr)) {
+            fprintf(stderr, "zicc --ir: ZIR verification failed after gvn %s\n",
+                    f->symbol->asm_name);
+            ir_func_print(ir, stderr);
+            ir_func_destroy(ir);
+            exit(EXIT_FAILURE);
+        }
 
-            if (has_loops) {
-                ir_fold_exact_binary32_loops(ir, p);
-            }
+        if (!p->no_body_optimizations) {
+            loop_self_tail_calls(ir);
+        }
 
-            unrolled = has_loops && !p->no_loop_unroll && !p->no_body_optimizations &&
-                       ir_unroll_short_loops(ir);
+        if (ir_may_have_loops(ir)) {
+            ran_loops = 1;
+            ir_loops_optimize(ir, p);
+        }
 
-            if (has_loops && !p->no_strength_reduction && !p->no_body_optimizations &&
-                ir_collapse_counted_recurrences(ir)) {
-                unrolled = 1;
-            }
+        if (p->ir_verify && !ir_func_verify(ir, stderr)) {
+            fprintf(stderr, "zicc --ir: ZIR verification failed after loops %s\n",
+                    f->symbol->asm_name);
+            ir_func_print(ir, stderr);
+            ir_func_destroy(ir);
+            exit(EXIT_FAILURE);
+        }
 
-            if (has_loops && !p->no_loop_index_retention && !p->no_body_optimizations &&
-                ir_compress_wide_counters(ir)) {
-                unrolled = 1;
-            }
+        // Removing a branch can expose stores and loads in the same straight-line block
+        {
+            uint32_t previous_insts;
+            int unrolled;
+            int skip_initial_straightline = !ran_loops && blocks_before_cfg == 1u &&
+                                            ir->block_count == 1u && !gvn_changed &&
+                                            count_zir_insts(ir) == before_gvn;
 
-            if (fold_const_arg_calls(ir, p, 0)) {
-                unrolled = 1;
-            }
+            do {
+                int has_loops;
 
-            // Preserve memory recurrences until the loop passes can collapse them
-            if (!unrolled && count_zir_insts(ir) >= previous_insts &&
-                !p->no_loop_unroll && !p->no_body_optimizations && !p->no_value_reuse &&
-                ir_forward_tested_loads(ir)) {
-                unrolled = 1;
-            }
-        } while (unrolled || count_zir_insts(ir) < previous_insts);
+                previous_insts = count_zir_insts(ir);
+
+                if (!skip_initial_straightline) {
+                    ir_known_optimize(ir, p);
+
+                    // Values both sides of a branch build are built once above it
+                    if (!p->no_body_optimizations && ir->block_count > 1u) {
+                        ir_hoist_shared_values(ir);
+                    }
+
+                    ir_gvn_optimize(ir, p);
+                    ir_cfg_simplify(ir);
+                }
+
+                skip_initial_straightline = 0;
+                has_loops = ir_may_have_loops(ir);
+
+                if (has_loops) {
+                    ir_fold_exact_binary32_loops(ir, p);
+                }
+
+                unrolled = has_loops && !p->no_loop_unroll && !p->no_body_optimizations &&
+                           ir_unroll_short_loops(ir);
+
+                if (has_loops && !p->no_strength_reduction && !p->no_body_optimizations &&
+                    ir_collapse_counted_recurrences(ir)) {
+                    unrolled = 1;
+                }
+
+                if (has_loops && !p->no_loop_index_retention && !p->no_body_optimizations &&
+                    ir_compress_wide_counters(ir)) {
+                    unrolled = 1;
+                }
+
+                if (fold_const_arg_calls(ir, p, 0)) {
+                    unrolled = 1;
+                }
+
+                // Preserve memory recurrences until the loop passes can collapse them
+                if (!unrolled && count_zir_insts(ir) >= previous_insts &&
+                    !p->no_loop_unroll && !p->no_body_optimizations && !p->no_value_reuse &&
+                    ir_forward_tested_loads(ir)) {
+                    unrolled = 1;
+                }
+            } while (unrolled || count_zir_insts(ir) < previous_insts);
+        }
     }
 
     if (!p->no_strength_reduction && !p->no_body_optimizations) {

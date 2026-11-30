@@ -11,7 +11,7 @@ OUT=Path(os.environ.get('ZICC_LOGS_DIR', 'logs')).resolve() / 'decimal-assembly/
 FUNCTIONS=('hexval','dec-copy','exponent','dec-format','dec-format-raw','ieee-decimal','ieee-decimal-compare','hexparse','ieee-parse','dec-format-spec')
 BEFORE=None
 BATCH=None
-BATCH_SIZES={"ieee-parse":16,"hexparse":128,"ieee-decimal-compare":256,"ieee-decimal":128,"hexval":8192}
+BATCH_SIZES={"ieee-parse":64,"hexparse":128,"ieee-decimal-compare":256,"ieee-decimal":128,"hexval":8192}
 numspec=importlib.util.spec_from_file_location('numeric',ROOT/'tests/decimal_numeric_fixture.py')
 numeric=importlib.util.module_from_spec(numspec);numspec.loader.exec_module(numeric)
 
