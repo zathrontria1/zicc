@@ -34,7 +34,7 @@ For compiler-provided libraries, helpers, and functions (e.g. internal multiplic
 - Individual compiler passes may have their own small, focused unit or pass-level tests (in C or Python) to test one pass's input/output or invariant directly, alongside the end-to-end ROM verification suites.
 - Select a suite with `python tools/run-checks.py --suite members`. List compiler parts with `python tests/check-compiler.py --list-parts` and run one in parallel with `python tools/run-checks.py --part NAME`. Preserve coverage and register new checks as suites or compiler parts.
 - Run `make check` only when requested or just before committing compiler changes. Keep emulator caching enabled unless investigating the cache or its inputs.
-- `make check-ir` runs the same suites with the strict IR backend and no legacy fallback. Run it alongside `make check` when a change touches `src/ir/`.
+- `make check` includes IR verification and covers changes to `src/ir/`.
 - Run one verification invocation per checkout. Leave sources and binaries untouched while it runs. The default is `max(4, hardware threads - 2)` workers. Override it with `CHECK_JOBS` in Make or `--jobs` in the runner. See [the verification workflow](docs/technical.md) and logs under `logs/check/`.
 
 ## Temporary Test Builds

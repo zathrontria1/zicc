@@ -186,7 +186,7 @@ CHECK_OUTPUT ?=
 # Set CHECK_CHANGED=1 to run only suites whose inputs changed since their last pass
 CHECK_NO_CACHE ?=
 CHECK_CHANGED ?=
-.PHONY: check-prerequisites check-suites check-changed check-ir
+.PHONY: check-prerequisites check-suites check-changed
 ifeq ($(OS),Windows_NT)
 check:
 	+tools\check.cmd
@@ -196,8 +196,6 @@ check:
 endif
 check-changed:
 	+$(MAKE) --no-print-directory check CHECK_CHANGED=1
-
-check-ir: check
 
 check-prerequisites: smoke minimal prompt build/float_console.o build/libc.a \
 	build/arithmetic.o build/integers.o build/ieee_engine.o build/io.o build/tables.o build/decimal.o build/malloc.o build/free.o
