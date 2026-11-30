@@ -87,6 +87,10 @@ def _default_snes_config():
     return config
 
 
+# Set once this process has loaded MesenCore.dll; a second InitDll crashes
+dll_started = False
+
+
 class Core:
     def __init__(self, home, dll=DEFAULT_DLL, *, level=0, symbols=None, boot=False, cache=True):
         self.cache = cache and run_cache.enabled()
@@ -131,7 +135,11 @@ class Core:
     def _ensure_dll(self):
         if self.dll is not None:
             return
+
+        global dll_started
+
         self.dll = C.CDLL(str(self._dll_path))
+        dll_started = True  # MesenCore.dll can only be initialized once per process
         self._bind_raw('InitDll', None)()
         version = self._bind_raw('GetMesenVersion', C.c_uint32)()
         date = self._bind_raw('GetMesenBuildDate', C.c_char_p)()

@@ -183,16 +183,31 @@ def run_suite(name, command, env, output, started, *, suite=None):
 STAGED_PARTS = {'time', 'interrupts', 'assembly-render', 'scalar-values', 'far-loop-interrupts', 'assembly-match', 'assembly-rounded', 'literal-copies'}
 
 
-def plan_tasks(commands, env):
+PART_SUITES = ('compiler', 'strength')  # suites made of named parts that --part can pick from
+
+
+def plan_tasks(commands, env, wanted_parts=None):
     tasks=[]
+    found_parts = set()
+
     def manifest(command, flag):
         result=subprocess.run(command+[flag],cwd=ROOT,env=env,capture_output=True,text=True,
                               check=True,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
         return json.loads(result.stdout)
+
     for name,command in commands:
-        if name in ('compiler','strength'):
+        # With --part, suites without parts have nothing to pick, so skip them
+        if wanted_parts and name not in PART_SUITES:
+            continue
+
+        if name in PART_SUITES:
             parts=manifest(command,'--list-parts')
             if not parts or len(set(parts))!=len(parts):raise RuntimeError('invalid part manifest')
+
+            if wanted_parts:
+                found_parts.update(part for part in parts if part in wanted_parts)
+                parts = [part for part in parts if part in wanted_parts]
+
             for part in parts:
                 prefix=f'{name}-{part}'
                 if name=='strength' and part in ('dp-counters','loop-unroll'):
@@ -227,6 +242,13 @@ def plan_tasks(commands, env):
             tasks.append(dict(name=name+'-collect',suite=name,command=command+['--collect'],
                               requires=[t['name'] for t in children],stage='collect'))
         else:tasks.append(dict(name=name,suite=name,command=command))
+
+    if wanted_parts:
+        missing = sorted(set(wanted_parts) - found_parts)
+
+        if missing:
+            raise SystemExit(f'unknown part(s) for the selected suites: {", ".join(missing)}')
+
     return tasks, {}
 
 
@@ -239,7 +261,9 @@ def expand_tasks(task, env):
     children=[]
     uncached = env.get('ZICC_RUN_CACHE') == '0'
     if workers and 'mode' in workers[0] and 'name' in workers[0]:
-        chunk_size = 8 if uncached else 32
+        # Each batch needs its own process when emulated live, and a cached range that
+        # misses runs its batches one after another, so keep ranges small
+        chunk_size = 1 if uncached else 8
         grouped = {}
         order = []
         for item in workers:
@@ -347,10 +371,19 @@ def main():
                         help='retain individual cache events in cache-events.sqlite3')
     parser.add_argument('--changed', action='store_true',
                         help='run only suites whose inputs changed since they last passed')
+    parser.add_argument('--part', action='append',
+                        help='run only this part of the compiler or strength suite (repeat to select more). '
+                             'List them with tests/check-compiler.py --list-parts')
     parser.add_argument('--ir', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be at least 1')
+
+    if args.part and args.changed:
+        parser.error('--part and --changed cannot be combined')
+
+    # A partial run says nothing about the whole suite, so it must not record a pass
+    record_state = not args.ir and not args.part
     output = (args.output or LOGS / 'check' /
               datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')).resolve()
     # Refuse reuse so a failed run cannot be confused with earlier evidence
@@ -394,7 +427,7 @@ def main():
         skipped = [name for name, _ in commands if state.get(name) == fingerprints[name]]
         commands = [(name, command) for name, command in commands if name not in skipped]
         print(f'Unchanged since their last pass, not run: {", ".join(skipped) or "none"}', flush=True)
-    elif not args.ir:
+    elif record_state:
         def _compute_fingerprints():
             try:
                 shared = global_fingerprint()
@@ -404,7 +437,12 @@ def main():
                 fp_error.append(exc)
         fp_thread = threading.Thread(target=_compute_fingerprints, daemon=True)
         fp_thread.start()
-    tasks, collectors = plan_tasks(commands, env) if commands else ([], {})
+    tasks, collectors = plan_tasks(commands, env, args.part) if commands else ([], {})
+
+    if args.part:
+        planned_suites = {task['suite'] for task in tasks}
+        commands = [(name, command) for name, command in commands if name in planned_suites]
+
     print(f'Running {len(commands)} suites / {len(tasks)} jobs with '
           f'{min(args.jobs, max(len(tasks), 1))} workers; emulator cache '
           f'{"off" if args.no_cache else "on"}; logs: {output}', flush=True)
@@ -460,7 +498,7 @@ def main():
     for row in ordered:
         script = 'tests/check-' + row['name'] + ('.ps1' if row['name'] == 'rom' else '.py')
         row['script_sha256'] = sha256(ROOT / script)
-    if not args.ir:
+    if record_state:
         for row in ordered:
             row['fingerprint'] = fingerprints[row['name']]
             if row['exit_code'] == 0:
@@ -487,7 +525,7 @@ def main():
                        idle_worker_seconds=max(0,wall*args.jobs-busy),utilization=busy/(wall*args.jobs)),
                    planning_seconds=planning_seconds,
                    prerequisite_seconds=float(env.get('ZICC_PREREQUISITE_SECONDS',0)),jobs=args.jobs, seconds=time.perf_counter() - started, cache=not args.no_cache,
-                   emulator_runs=totals, changed_only=args.changed,
+                   emulator_runs=totals, changed_only=args.changed, parts=args.part,
                    msvc_initializations=setups, msvc_setup_seconds=setup_seconds,
                    compiler_sha256=sha256(ROOT / 'build/zicc.exe'), suites=ordered,
                    tasks=[results[task['name']] for task in tasks])

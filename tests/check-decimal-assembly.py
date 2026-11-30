@@ -3,6 +3,7 @@ import os
 import argparse,hashlib,importlib.util,json,random,re,struct,sys,uuid
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'tools'))
+import mesen_core
 from mesen_core import Core,SnesConfig
 spec=importlib.util.spec_from_file_location('support',ROOT/'tests/check-compiler.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
@@ -114,6 +115,15 @@ def run_worker_range(mode, region, name, batch_start, batch_end):
     batches = [None] if batch_start is None else list(range(batch_start, batch_end + 1))
     for batch in batches:
         BATCH = batch
+
+        # A live emulator already ran in this process, so later batches need their own process
+        if mesen_core.dll_started:
+            command = [sys.executable, __file__, '--output', str(OUT), '--mode', mode, '--region', region,
+                       '--function', name, '--batch', str(batch)]
+            result = c.run(command, timeout=1500)
+            print(result.stdout.strip(), flush=True)
+            continue
+
         worker(mode, region, name)
         home = worker_home(mode, region, name, batch)
         (home / 'report.json').write_text(json.dumps(dict(

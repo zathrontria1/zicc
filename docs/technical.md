@@ -554,6 +554,9 @@ After `make check-prerequisites BINARY64=1`, a focused rerun of the opt-in
 compiler and runtime checks can use
 `python tools/run-checks.py --suite members` (repeat `--suite` to select more).
 Use `--suite small-integers` to run just its batches with the shared worker limit.
+Use `--part decimal-assembly` (repeatable) to run only named parts of the
+`compiler` or `strength` suites. Partial runs do not update
+`logs/check/last-pass.json` and cannot be combined with `--changed`.
 The standalone runner also initializes MSVC once when needed. Separate full
 verification invocations still share the normal build and suite output paths;
 run those invocations one at a time within a checkout.
