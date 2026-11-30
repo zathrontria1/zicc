@@ -11112,11 +11112,13 @@ static int unroll_small_constant_loop(IrFunc *f, uint32_t early_budget)
                                             : test_br->u.cond_br.true_target;
             const IrValList *ex_args = keep_true ? &test_br->u.cond_br.false_args
                                                  : &test_br->u.cond_br.true_args;
-            IrValId mapped_args[16];
+            IrValId *mapped_args = ex_args->count
+                                       ? calloc(ex_args->count, sizeof *mapped_args)
+                                       : NULL;
             uint32_t a;
             int args_ok = 1;
 
-            for (a = 0; a < ex_args->count && a < 16u; ++a) {
+            for (a = 0; a < ex_args->count; ++a) {
                 IrValId v = ex_args->items[a];
                 int mapped = 0;
 
@@ -11153,6 +11155,7 @@ static int unroll_small_constant_loop(IrFunc *f, uint32_t early_budget)
 
                 ir_block_remove(pre, pre->last);
                 ir_build_br(f, pre, ex_target, mapped_args, ex_args->count);
+                free(mapped_args);
                 f->cfg_valid = 0;
                 f->dom_valid = 0;
                 ir_cfg_simplify(f);
@@ -11161,6 +11164,7 @@ static int unroll_small_constant_loop(IrFunc *f, uint32_t early_budget)
                 break;
             }
 
+            free(mapped_args);
             continue;
         }
 

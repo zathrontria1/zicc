@@ -403,6 +403,12 @@ static Expr *assignment_convert(Expr *e, Type target)
 {
     Type source = unqualified_value(e->type), destination = unqualified_value(target);
 
+    if (!source.pointers && source.base == TY_VOID &&
+        (destination.pointers || destination.base != TY_VOID)) {
+        report_error(e->location, "void expression has no value");
+        return bad_convert(e, target);
+    }
+
     if ((function_pointer(source) || function_pointer(destination)) &&
         !compatible_argument(destination, e)) {
         report_error(e->location, "incompatible function pointer assignment");
@@ -1858,7 +1864,11 @@ static void check_arithmetic_operands(int op, Type a, Type b, int compound, Loca
 
 static Expr *checked_condition(Expr *e)
 {
-    if (structure_object(value_type(e->type))) {
+    Type t = value_type(e->type);
+
+    if (!t.pointers && t.base == TY_VOID) {
+        error_at(e->location, "void expression has no value");
+    } else if (structure_object(t)) {
         error_at(e->location, "aggregate condition requires a scalar value");
     }
 

@@ -640,6 +640,7 @@ PARTS = [
     ('application-wram', 600),
     ('preprocessor', 60),
     ('multi-errors', 60),
+    ('void-values', 60),
     ('embed', 60),
     ('banked-rom', 600),
     ('volatile', 120),

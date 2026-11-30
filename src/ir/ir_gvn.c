@@ -1243,14 +1243,16 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                         (lv->def_inst->op == IR_ADD || lv->def_inst->op == IR_SUB) &&
                         lv->def_inst->type == inst->type &&
                         is_const_val(f, lv->def_inst->ops[1], &k1)) {
-                        uint64_t comb = (lv->def_inst->op == IR_ADD)
+                        IrInst *inner = lv->def_inst;
+                        IrValId input = inner->ops[0];
+                        uint64_t comb = (inner->op == IR_ADD)
                                             ? ((k1 + c1) & tmask)
                                             : ((c1 - k1) & tmask);
 
                         if (!keeps_shared_step(lv, b, comb)) {
                             IrInst *nc = insert_const_before(f, b, inst, inst->type, comb);
 
-                            inst->ops[0] = lv->def_inst->ops[0];
+                            inst->ops[0] = input;
                             inst->ops[1] = nc->result;
                             changed = 1;
                         }
@@ -1291,15 +1293,17 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                         (lv->def_inst->op == IR_ADD || lv->def_inst->op == IR_SUB) &&
                         lv->def_inst->type == inst->type &&
                         is_const_val(f, lv->def_inst->ops[1], &k1)) {
-                        uint64_t net = lv->def_inst->op == IR_SUB ? ((k1 + c1) & tmask) : ((k1 - c1) & tmask);
+                        IrInst *inner = lv->def_inst;
+                        IrValId input = inner->ops[0];
+                        uint64_t net = inner->op == IR_SUB ? ((k1 + c1) & tmask) : ((k1 - c1) & tmask);
 
                         if (keeps_shared_step(lv, b, net)) {
                             // The shared step stays, and this one steps from it
-                        } else if (lv->def_inst->op == IR_SUB) {
+                        } else if (inner->op == IR_SUB) {
                             uint64_t comb = (k1 + c1) & tmask;
                             IrInst *nc = insert_const_before(f, b, inst, inst->type, comb);
 
-                            inst->ops[0] = lv->def_inst->ops[0];
+                            inst->ops[0] = input;
                             inst->ops[1] = nc->result;
                             changed = 1;
                         } else {
@@ -1307,7 +1311,7 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                             IrInst *nc = insert_const_before(f, b, inst, inst->type, comb);
 
                             inst->op = IR_ADD;
-                            inst->ops[0] = lv->def_inst->ops[0];
+                            inst->ops[0] = input;
                             inst->ops[1] = nc->result;
                             changed = 1;
                         }
@@ -1840,6 +1844,7 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                            ir_type_bits(inst->type) == 16u &&
                            f->values[sv->def_inst->ops[0]].type == inst->type) {
                     // zext(trunc(x16 -> u8) -> i16/u16) -> and(x16, 0x00FF) to avoid M8/M16 switches
+                    IrValId input = sv->def_inst->ops[0];
                     IrInst *mask_c = ir_inst_create(f, IR_CONST, inst->type, AS_NONE);
 
                     mask_c->u.imm.u64 = 0xFFULL;
@@ -1847,7 +1852,7 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                     f->values[mask_c->result].def_block = b->id;
                     inst->op = IR_AND;
                     inst->op_count = 2u;
-                    inst->ops[0] = sv->def_inst->ops[0];
+                    inst->ops[0] = input;
                     inst->ops[1] = mask_c->result;
                     changed = 1;
                 } else if (!sv->is_param && sv->def_inst && sv->def_inst->op == IR_ZEXT &&
@@ -6899,6 +6904,7 @@ static int sink_pure_to_cold_block(IrFunc *f)
                     ir_block_remove(b, inst);
                     ir_block_insert_before(b0, b0->first, inst);
                     f->values[inst->result].def_block = ub[0];
+                    ir_func_recompute_uses(f);
                     changed = 1;
                 }
             }
