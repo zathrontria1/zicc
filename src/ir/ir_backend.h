@@ -87,6 +87,11 @@ int ir_select_adjacent_byte_pass(IrFunc *f);
 int ir_forward_tested_loads(IrFunc *f);
 void ir_compact_memory_loops(IrFunc *f, const Parser *p);
 uint64_t ir_unsigned_max_at(const IrFunc *f, IrValId value, IrBlockId use_block);
+typedef struct IrGuardIndex IrGuardIndex;
+IrGuardIndex *ir_guard_index_create(const IrFunc *f);
+void ir_guard_index_destroy(IrGuardIndex *index);
+uint64_t ir_unsigned_max_with_guards(const IrFunc *f, const IrGuardIndex *guards, IrValId value,
+                                     IrBlockId use_block);
 void ir_early_exit_optimize(IrFunc *f, const Parser *p);
 void ir_fold_exact_binary32_loops(IrFunc *f, const Parser *p);
 int ir_same_read_expression(const IrFunc *f, IrValId a, IrValId b,

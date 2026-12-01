@@ -37,7 +37,14 @@ typedef struct {
     uint8_t *byte_only; // One when a value can stay in the low byte of A
     uint8_t *pushed_arg; // A call result already on the outgoing argument stack
     uint8_t *packed_sample_lane; // 1 for low, 2 for high, or 0 for ordinary loads
+    IrGuardIndex *guards; // branches listed by the value they test, for fast bound lookups
 } IselCtx;
+
+// Largest unsigned value a ZIR value can hold in this block, using the branches that guard it
+static uint64_t unsigned_max_at(const IselCtx *ic, IrValId value, IrBlockId block)
+{
+    return ir_unsigned_max_with_guards(ic->ir, ic->guards, value, block);
+}
 
 static uint32_t type_word_count(IrType t)
 {
@@ -1045,7 +1052,7 @@ static int known_is_u8(const IselCtx *ic, IrValId vid)
     }
 
     return ic->cur_ir_inst && !(ic->parser && ic->parser->no_known_values) &&
-           ir_unsigned_max_at(ic->ir, vid, ic->cur_ir_inst->block_id) <= 255u;
+           unsigned_max_at(ic, vid, ic->cur_ir_inst->block_id) <= 255u;
 }
 
 static int two_bit_factor(const IselCtx *ic, const IrInst *mul)
@@ -1059,7 +1066,7 @@ static int two_bit_factor(const IselCtx *ic, const IrInst *mul)
 
     for (i = 0; i < 2; ++i) {
         if (!get_const_def(ic, mul->ops[i]) &&
-            ir_unsigned_max_at(ic->ir, mul->ops[i], mul->block_id) <= 3u) {
+            unsigned_max_at(ic, mul->ops[i], mul->block_id) <= 3u) {
             return i;
         }
     }
@@ -2449,7 +2456,7 @@ static int emit_bounded_shift(IselCtx *ic, const IrInst *inst)
     }
 
     {
-        uint64_t upper = ir_unsigned_max_at(ic->ir, index, inst->block_id);
+        uint64_t upper = unsigned_max_at(ic, index, inst->block_id);
 
         if (upper > 15u) {
             return 0;
@@ -5600,7 +5607,7 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
                 // A dominating index check can keep this access inside the declared array
                 if (end > size && consumer && range->valid && ic->parser &&
                     !ic->parser->no_known_values && ir_type_bytes(ic->ir->values[pa->ops[1]].type) <= 2u) {
-                    upper = ir_unsigned_max_at(ic->ir, pa->ops[1], consumer->block_id);
+                    upper = unsigned_max_at(ic, pa->ops[1], consumer->block_id);
                     end = fixed + upper * scale;
                 }
 
@@ -5682,7 +5689,7 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
         // A guard on the base can also prove the indexed access stays in its bank
         if (!offsets_fit && extra_off > 0 && consumer &&
             (!ic->parser || !ic->parser->no_known_values)) {
-            uint64_t upper = ir_unsigned_max_at(ic->ir, cur, consumer->block_id);
+            uint64_t upper = unsigned_max_at(ic, cur, consumer->block_id);
 
             offsets_fit = upper + (uint32_t)extra_off + access_bytes <= 65536u;
         }
@@ -7970,7 +7977,7 @@ static const uint8_t *match_complemented_byte_table(const IselCtx *ic, const IrI
     *width = ast_type_width(ic->parser, symbol->type);
     *index = tile.idx_val;
 
-    if (*width > 32u || ir_unsigned_max_at(ic->ir, *index, inst->block_id) >= *width) {
+    if (*width > 32u || unsigned_max_at(ic, *index, inst->block_id) >= *width) {
         return NULL;
     }
 
@@ -8753,7 +8760,7 @@ static int adjacent_rom_word(const IselCtx *ic, const IrInst *word,
 
     if (a->offset != b->offset || (ic->parser && ic->parser->no_known_values) ||
         ic->ir->values[a->idx_val].type != IR_U16 ||
-        ir_unsigned_max_at(ic->ir, a->idx_val, word->block_id) >= UINT16_MAX) {
+        unsigned_max_at(ic, a->idx_val, word->block_id) >= UINT16_MAX) {
         return 0;
     }
 
@@ -9118,7 +9125,7 @@ static int packed_sample_tile(const IselCtx *ic, const IrInst *load, AddrTile *t
     stride = tile->kind == ADDR_TILE_SYM_IDX ? tile->scale : 0;
 
     if (stride) {
-        uint64_t index = ir_unsigned_max_at(ic->ir, tile->idx_val, load->block_id);
+        uint64_t index = unsigned_max_at(ic, tile->idx_val, load->block_id);
 
         if (index > UINT16_MAX) {
             return 0;
@@ -12014,7 +12021,7 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
 
                 // A scaled index that fits in a word cannot shift a set bit into carry
                 if (scale > 1u && (!ic->parser || !ic->parser->no_known_values)) {
-                    uint64_t maximum = ir_unsigned_max_at(ic->ir, inst->ops[1], inst->block_id);
+                    uint64_t maximum = unsigned_max_at(ic, inst->ops[1], inst->block_id);
 
                     carry_clear = maximum <= UINT16_MAX / scale;
                 }
@@ -13555,6 +13562,7 @@ MirFunc *mir_isel(IrFunc *f, const Parser *p, const IrEmitCallbacks *cb, void *c
 
     memset(&ic, 0, sizeof ic);
     ic.ir = f;
+    ic.guards = ir_guard_index_create(f); // only instruction moves follow, which keep it valid
     ic.parser = p;
     ic.cb = cb;
     ic.cb_ctx = ctx;
@@ -13827,6 +13835,7 @@ MirFunc *mir_isel(IrFunc *f, const Parser *p, const IrEmitCallbacks *cb, void *c
     free(ic.byte_only);
     free(ic.pushed_arg);
     free(ic.packed_sample_lane);
+    ir_guard_index_destroy(ic.guards);
 
     mir_func_rebuild_cfg(ic.mf);
     return ic.mf;

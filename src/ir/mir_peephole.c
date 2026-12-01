@@ -247,16 +247,40 @@ static void compact_unreachable_blocks(MirFunc *mf)
     mir_func_rebuild_cfg(mf);
 }
 
-static void layout_dfs_backedges(const MirFunc *mf, uint32_t u, uint8_t *state,
+// Depth-first walk with a heap stack, since a long if-goto chain makes the path
+// thousands of blocks deep and recursion would overflow the C stack
+static void layout_dfs_backedges(const MirFunc *mf, uint32_t root, uint8_t *state,
                                  uint32_t *non_back_preds)
 {
-    const MirBlock *b = mf->blocks[u];
-    uint32_t i;
+    // A block is only on the stack while its state is 1, so block_count entries always fit
+    struct {
+        uint32_t block;
+        uint32_t next_succ;
+    } *stack = malloc(mf->block_count * sizeof *stack);
+    uint32_t depth = 1;
 
-    state[u] = 1; // on recursion stack
+    if (!stack) {
+        fputs("zicc: out of memory in mir_layout_blocks\n", stderr);
+        exit(EXIT_FAILURE);
+    }
 
-    for (i = 0; i < b->succ_count; ++i) {
-        uint32_t v = b->succs[i];
+    stack[0].block = root;
+    stack[0].next_succ = 0;
+    state[root] = 1; // on the walk stack
+
+    while (depth > 0) {
+        uint32_t u = stack[depth - 1u].block;
+        const MirBlock *b = mf->blocks[u];
+        uint32_t v;
+
+        if (stack[depth - 1u].next_succ == b->succ_count) {
+            state[u] = 2; // finished
+            --depth;
+            continue;
+        }
+
+        v = b->succs[stack[depth - 1u].next_succ];
+        ++stack[depth - 1u].next_succ;
 
         if (v >= mf->block_count) {
             continue;
@@ -273,11 +297,14 @@ static void layout_dfs_backedges(const MirFunc *mf, uint32_t u, uint8_t *state,
         }
 
         if (state[v] == 0) {
-            layout_dfs_backedges(mf, v, state, non_back_preds);
+            state[v] = 1;
+            stack[depth].block = v;
+            stack[depth].next_succ = 0;
+            ++depth;
         }
     }
 
-    state[u] = 2; // finished
+    free(stack);
 }
 
 // Width changes and final branch relaxation run later, so use instruction lengths to estimate distance
@@ -11511,8 +11538,10 @@ static void merge_stack_releases(MirFunc *mf)
             MirInst *clc = first_tcs ? first_tcs->next : NULL;
             MirInst *reread = NULL; // the second release's tsc, which reads what A already holds
 
-            // The frame release often opens the return block, entered only by falling in
-            if (first_tcs && !clc && bi + 1u < mf->block_count && !block_is_branch_target(mf, bi + 1u)) {
+            // The frame release often opens the return block, entered only by falling in. Matching
+            // adc; tcs first keeps the whole-function label scan to real releases
+            if (first_tcs && !clc && first->op == M65_ADC && first_tcs->op == M65_TCS &&
+                bi + 1u < mf->block_count && !block_is_branch_target(mf, bi + 1u)) {
                 at = mf->blocks[bi + 1u];
                 clc = at->first;
             }

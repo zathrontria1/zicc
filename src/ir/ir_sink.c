@@ -831,11 +831,149 @@ static IrBlockId common_dominator(const IrFunc *f, IrBlockId a, IrBlockId b)
     return a;
 }
 
+// Where each instruction sits right now. sink_shared_values moves reads without updating
+// their block_id, so it keeps its own record of each block and the order inside it
+typedef struct {
+    IrBlockId *block;    // instruction id -> block holding it
+    int64_t *order;      // instruction id -> position key, lower is earlier in its block
+    int64_t *front;      // block -> a key below every instruction in that block
+    IrInst **first_read; // block -> scratch for the earliest reader found there
+} InstPlaces;
+
+static void inst_places_free(InstPlaces *places)
+{
+    free(places->block);
+    free(places->order);
+    free(places->front);
+    free(places->first_read);
+    memset(places, 0, sizeof *places);
+}
+
+// Record every instruction's block and position. Fails when memory runs out or ids repeat
+static int inst_places_build(InstPlaces *places, const IrFunc *f)
+{
+    uint32_t limit = f->next_inst_id + 1u;
+    uint32_t nb = f->block_count ? f->block_count : 1u;
+
+    places->block = malloc(limit * sizeof *places->block);
+    places->order = malloc(limit * sizeof *places->order);
+    places->front = calloc(nb, sizeof *places->front);
+    places->first_read = calloc(nb, sizeof *places->first_read);
+
+    if (!places->block || !places->order || !places->front || !places->first_read) {
+        return 0;
+    }
+
+    for (uint32_t id = 0; id < limit; ++id) {
+        places->block[id] = IR_BLOCK_NONE;
+    }
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        int64_t position = 0;
+
+        for (const IrInst *inst = f->blocks[bi]->first; inst; inst = inst->next) {
+            if (inst->id >= limit || places->block[inst->id] != IR_BLOCK_NONE) {
+                return 0;
+            }
+
+            places->block[inst->id] = bi;
+            places->order[inst->id] = position++;
+        }
+    }
+
+    return 1;
+}
+
+// The moved instructions now open block dest, in this order
+static void inst_places_move_to_front(InstPlaces *places, IrBlockId dest, IrInst *const *moved,
+                                      uint32_t count)
+{
+    int64_t base = places->front[dest] - (int64_t)count;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        places->block[moved[i]->id] = dest;
+        places->order[moved[i]->id] = base + (int64_t)i;
+    }
+
+    places->front[dest] = base;
+}
+
+// The deepest block that dominates every block reading the value, or IR_BLOCK_NONE when a read
+// rules the move out. This matches a scan of every block in order: without a word address only
+// the first read in each block is checked, with one every read is
+static IrBlockId shared_value_target(const IrFunc *f, const IrValueReaders *readers,
+                                     InstPlaces *places, const IrInst *inst, IrBlockId bi,
+                                     int word_address)
+{
+    IrInst *const *list = readers->readers + readers->first[inst->result];
+    uint32_t count = readers->count[inst->result];
+    IrBlockId target = IR_BLOCK_NONE;
+    int ok = 1;
+
+    // Find the earliest read in each block
+    if (!word_address) {
+        for (uint32_t k = 0; k < count; ++k) {
+            IrBlockId ub = places->block[list[k]->id];
+            const IrInst *seen = places->first_read[ub];
+
+            if (!seen || places->order[list[k]->id] < places->order[seen->id]) {
+                places->first_read[ub] = list[k];
+            }
+        }
+    }
+
+    for (uint32_t k = 0; k < count && ok; ++k) {
+        const IrInst *use = list[k];
+        IrBlockId ub = places->block[use->id];
+
+        if (!word_address) {
+            if (places->first_read[ub] != use) {
+                continue;
+            }
+
+            places->first_read[ub] = NULL;
+        }
+
+        // A sunk division or field read can still supply its value on an edge
+        if (ub == bi || !f->blocks[ub]->reachable ||
+            (ir_op_is_terminator(use->op) && inst->op != IR_SDIV && !word_address) ||
+            (word_address && use->op != IR_CMP && use->op != IR_BR && use->op != IR_COND_BR)) {
+            ok = 0;
+            break;
+        }
+
+        target = target == IR_BLOCK_NONE ? ub : common_dominator(f, target, ub);
+
+        if (target == IR_BLOCK_NONE) {
+            ok = 0;
+        }
+    }
+
+    // An early stop can leave scratch entries behind
+    if (!word_address) {
+        for (uint32_t k = 0; k < count; ++k) {
+            places->first_read[places->block[list[k]->id]] = NULL;
+        }
+    }
+
+    return ok ? target : IR_BLOCK_NONE;
+}
+
 // Move a value read on several later paths down to the block where those paths first meet,
 // so paths that never read it skip building it. Any single-use reads move with it
 static int sink_shared_values(IrFunc *f, uint8_t *forward, uint8_t *backward, IrBlockId *stack)
 {
     int changed = 0;
+    IrValueReaders readers = {0};
+    InstPlaces places = {0};
+
+    // The readers stay the same while this pass runs, since it only moves instructions
+    if (!inst_places_build(&places, f)) {
+        inst_places_free(&places);
+        return 0;
+    }
+
+    ir_value_readers_build(&readers, f);
 
     for (uint32_t bi = 0; bi < f->block_count; ++bi) {
         IrBlock *block = f->blocks[bi];
@@ -860,34 +998,9 @@ static int sink_shared_values(IrFunc *f, uint8_t *forward, uint8_t *backward, Ir
                 continue;
             }
 
-            for (uint32_t ub = 0; ub < f->block_count && ok; ++ub) {
-                for (const IrInst *use = f->blocks[ub]->first; use; use = use->next) {
-                    if (!ir_inst_uses_value(use, inst->result)) {
-                        continue;
-                    }
+            target = shared_value_target(f, &readers, &places, inst, bi, word_address != NULL);
 
-                    // A sunk division or field read can still supply its value on an edge
-                    if (ub == bi || !f->blocks[ub]->reachable ||
-                        (ir_op_is_terminator(use->op) && inst->op != IR_SDIV && !word_address) ||
-                        (word_address && use->op != IR_CMP && use->op != IR_BR && use->op != IR_COND_BR)) {
-                        ok = 0;
-                        break;
-                    }
-
-                    target = target == IR_BLOCK_NONE ? ub : common_dominator(f, target, ub);
-
-                    if (target == IR_BLOCK_NONE) {
-                        ok = 0;
-                        break;
-                    }
-
-                    if (!word_address) {
-                        break;
-                    }
-                }
-            }
-
-            if (!ok || target == IR_BLOCK_NONE || target == bi || !ir_block_dominates(f, bi, target) ||
+            if (target == IR_BLOCK_NONE || target == bi || !ir_block_dominates(f, bi, target) ||
                 !f->blocks[target]->first) {
                 inst = prev;
                 continue;
@@ -908,6 +1021,8 @@ static int sink_shared_values(IrFunc *f, uint8_t *forward, uint8_t *backward, Ir
             if (ok) {
                 IrBlock *dest = f->blocks[target];
                 IrInst *first = dest->first;
+                IrInst *moved[6];
+                uint32_t moved_count = 0;
 
                 while (prev && (prev == reads[0] || prev == reads[1] ||
                                 prev == addresses[0] || prev == addresses[1])) {
@@ -941,12 +1056,30 @@ static int sink_shared_values(IrFunc *f, uint8_t *forward, uint8_t *backward, Ir
                 inst->block_id = target;
                 f->values[inst->result].def_block = target;
                 changed = 1;
+
+                // Everything moved now sits above the old first instruction, in the order moved
+                for (uint32_t i = 0; reads[0] && i < 2u; ++i) {
+                    if (addresses[i]) {
+                        moved[moved_count++] = addresses[i];
+                    }
+
+                    moved[moved_count++] = reads[i];
+                }
+
+                if (word_address) {
+                    moved[moved_count++] = word_address;
+                }
+
+                moved[moved_count++] = inst;
+                inst_places_move_to_front(&places, target, moved, moved_count);
             }
 
             inst = prev;
         }
     }
 
+    ir_value_readers_free(&readers);
+    inst_places_free(&places);
     return changed;
 }
 

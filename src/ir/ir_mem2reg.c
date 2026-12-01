@@ -130,13 +130,24 @@ static void append_edge_args(RenameCtx *rc, IrBlockId target, IrValList *edge_ar
     }
 }
 
-static void rename_block(RenameCtx *rc, IrBlockId bid)
+// One open block in the rename walk and the stack depths it puts back after its children
+typedef struct {
+    IrBlockId bid;
+    uint32_t next_child;         // index of the next dominator child to visit
+    uint32_t *saved_depths;
+} RenameFrame;
+
+// Rename one block's slot reads and writes, then fill its outgoing branch arguments
+static void rename_enter_block(RenameCtx *rc, IrBlockId bid, RenameFrame *frame)
 {
     IrBlock *b = rc->f->blocks[bid];
     IrInst *inst;
     uint32_t *saved_depths = malloc(rc->promo_count * sizeof *saved_depths);
     uint32_t pi;
-    uint32_t c;
+
+    frame->bid = bid;
+    frame->next_child = 0;
+    frame->saved_depths = saved_depths;
 
     if (!saved_depths) {
         fputs("zicc: out of memory in mem2reg rename\n", stderr);
@@ -197,16 +208,66 @@ static void rename_block(RenameCtx *rc, IrBlockId bid)
             append_edge_args(rc, term->u.cond_br.false_target, &term->u.cond_br.false_args);
         }
     }
+}
 
-    for (c = 0; c < rc->dom_children[bid].count; ++c) {
-        rename_block(rc, rc->dom_children[bid].items[c]);
-    }
+// Pop the values a finished block pushed so its next sibling sees the parent's values
+static void rename_leave_block(RenameCtx *rc, RenameFrame *frame)
+{
+    uint32_t pi;
 
     for (pi = 0; pi < rc->promo_count; ++pi) {
-        rc->stacks[pi].count = saved_depths[pi];
+        rc->stacks[pi].count = frame->saved_depths[pi];
     }
 
-    free(saved_depths);
+    free(frame->saved_depths);
+}
+
+// Rename in dominator-tree preorder with a heap stack, since a long if-goto chain
+// makes the tree thousands of blocks deep and recursion would overflow the C stack
+static void rename_dom_tree(RenameCtx *rc, IrBlockId root)
+{
+    RenameFrame *frames = malloc(sizeof *frames);
+    uint32_t depth = 1;
+    uint32_t cap = 1;
+
+    if (!frames) {
+        fputs("zicc: out of memory in mem2reg rename\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    rename_enter_block(rc, root, &frames[0]);
+
+    while (depth > 0) {
+        RenameFrame *top = &frames[depth - 1];
+        const BlockList *children = &rc->dom_children[top->bid];
+        IrBlockId child;
+
+        if (top->next_child == children->count) {
+            rename_leave_block(rc, top);
+            --depth;
+            continue;
+        }
+
+        child = children->items[top->next_child];
+        ++top->next_child;
+
+        if (depth == cap) {
+            RenameFrame *grown = realloc(frames, cap * 2u * sizeof *frames);
+
+            if (!grown) {
+                fputs("zicc: out of memory in mem2reg rename\n", stderr);
+                exit(EXIT_FAILURE);
+            }
+
+            frames = grown;
+            cap *= 2u;
+        }
+
+        rename_enter_block(rc, child, &frames[depth]);
+        ++depth;
+    }
+
+    free(frames);
 }
 
 static void eliminate_dead_instructions(IrFunc *f)
@@ -809,7 +870,7 @@ void ir_mem2reg(IrFunc *f)
             rc.remap[vi] = vi;
         }
 
-        rename_block(&rc, 0);
+        rename_dom_tree(&rc, 0);
         ir_func_apply_remap(f, rc.remap, rc.remap_count);
         free(rc.remap);
 

@@ -2379,10 +2379,214 @@ static int enters_through_guard(const IrFunc *f, const IrBlock *block)
     return 1;
 }
 
+// Branches listed by the values their tests read, so a guard walk can jump straight
+// to the few branches that can narrow one value instead of climbing every dominator
+struct IrGuardIndex {
+    uint32_t value_count;
+    uint32_t *first;   // value v owns blocks[first[v]] up to blocks[first[v + 1]]
+    IrBlockId *blocks; // blocks entered through such a branch, deepest first
+    int stale;         // an edit may have pointed some test at a different value
+};
+
+// The values the branch into this block tests, read directly or through one cast,
+// a superset of the values edge_range can learn anything about
+static uint32_t guard_step_values(const IrFunc *f, const IrBlock *block, IrValId out[2])
+{
+    const IrInst *branch;
+    const IrInst *test;
+    const IrInst *cast;
+    IrValId tested;
+    uint32_t count = 0;
+
+    if (block->idom == IR_BLOCK_NONE || block->idom == block->id) {
+        return 0;
+    }
+
+    branch = f->blocks[block->idom]->last;
+
+    if (!branch || branch->op != IR_COND_BR ||
+        (branch->u.cond_br.true_target == block->id) == (branch->u.cond_br.false_target == block->id)) {
+        return 0;
+    }
+
+    test = f->values[branch->ops[0]].def_inst;
+
+    if (!test || (test->op != IR_CMP && test->op != IR_BOOL) || test->ops[0] >= f->value_count) {
+        return 0;
+    }
+
+    tested = test->ops[0];
+    out[count++] = tested;
+    cast = f->values[tested].def_inst;
+
+    if (cast && (cast->op == IR_ZEXT || cast->op == IR_SEXT || cast->op == IR_PTR_TO_INT) &&
+        cast->ops[0] < f->value_count && cast->ops[0] != tested) {
+        out[count++] = cast->ops[0];
+    }
+
+    return count;
+}
+
+static void guard_index_need(const void *memory)
+{
+    if (!memory) {
+        fputs("zicc: out of memory in the guard index\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void guard_index_free(IrGuardIndex *index)
+{
+    free(index->first);
+    free(index->blocks);
+    memset(index, 0, sizeof *index);
+}
+
+static void guard_index_build(IrGuardIndex *index, const IrFunc *f)
+{
+    uint32_t nb = f->block_count;
+    uint32_t nv = f->value_count;
+    IrBlockId *by_entry = calloc(nb + 1u, sizeof *by_entry); // block at each dominator tree entry time
+    uint32_t *fill = NULL;
+    uint32_t total = 0;
+
+    guard_index_free(index);
+    index->value_count = nv;
+    index->first = calloc(nv + 1u, sizeof *index->first);
+    guard_index_need(by_entry);
+    guard_index_need(index->first);
+
+    for (uint32_t i = 0; i <= nb; ++i) {
+        by_entry[i] = IR_BLOCK_NONE;
+    }
+
+    for (uint32_t i = 0; i < nb; ++i) {
+        uint32_t entry = f->blocks[i]->dom_tin;
+
+        if (entry != 0u && entry <= nb) {
+            by_entry[entry] = i;
+        }
+    }
+
+    // Count first, then fill, visiting later entry times first so deeper guards come first
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32_t entry = nb; entry > 0u; --entry) {
+            IrValId tested[2];
+            uint32_t count;
+
+            if (by_entry[entry] == IR_BLOCK_NONE) {
+                continue;
+            }
+
+            count = guard_step_values(f, f->blocks[by_entry[entry]], tested);
+
+            for (uint32_t k = 0; k < count; ++k) {
+                if (pass == 0) {
+                    ++index->first[tested[k] + 1u];
+                } else {
+                    index->blocks[fill[tested[k]]++] = by_entry[entry];
+                }
+            }
+        }
+
+        if (pass == 0) {
+            for (uint32_t v = 0; v < nv; ++v) {
+                index->first[v + 1u] += index->first[v];
+            }
+
+            total = index->first[nv];
+            index->blocks = malloc((total ? total : 1u) * sizeof *index->blocks);
+            fill = malloc((nv ? nv : 1u) * sizeof *fill);
+            guard_index_need(index->blocks);
+            guard_index_need(fill);
+            memcpy(fill, index->first, nv * sizeof *fill);
+        }
+    }
+
+    free(fill);
+    free(by_entry);
+}
+
+// Same dominator tree test as ir_block_dominates, matching the idom chain a guard walk climbs
+static int guard_step_dominates(const IrBlock *step, const IrBlock *use)
+{
+    return step->dom_tin != 0u && step->dom_tin <= use->dom_tin && use->dom_tout <= step->dom_tout;
+}
+
+// Keep the parts of a range that fit both it and the branch's bounds
+static LatVal narrow_to_bounds(LatVal range, LatVal bounds)
+{
+    LatVal narrowed = range;
+
+    if (bounds.smin > narrowed.smin) {
+        narrowed.smin = bounds.smin;
+    }
+
+    if (bounds.smax < narrowed.smax) {
+        narrowed.smax = bounds.smax;
+    }
+
+    if (bounds.umin > narrowed.umin) {
+        narrowed.umin = bounds.umin;
+    }
+
+    if (bounds.umax < narrowed.umax) {
+        narrowed.umax = bounds.umax;
+    }
+
+    // A non-negative signed range is also its own unsigned range
+    if (narrowed.smin >= 0) {
+        if ((uint64_t)narrowed.smin > narrowed.umin) {
+            narrowed.umin = (uint64_t)narrowed.smin;
+        }
+
+        if ((uint64_t)narrowed.smax < narrowed.umax) {
+            narrowed.umax = (uint64_t)narrowed.smax;
+        }
+    }
+
+    // An empty range means the use is unreachable, so keep the plain facts
+    if (narrowed.smin <= narrowed.smax && narrowed.umin <= narrowed.umax) {
+        return narrowed;
+    }
+
+    return range;
+}
+
+// A branch that does not test the value only offers the type's own limits. Once
+// those limits change nothing, every such branch can be skipped
+static int range_fits_type(LatVal range, IrType type)
+{
+    LatVal limited = narrow_to_bounds(range, lat_full_type(type));
+
+    return limited.smin == range.smin && limited.smax == range.smax &&
+           limited.umin == range.umin && limited.umax == range.umax;
+}
+
+// Narrow by the branch that leads into this block from its immediate dominator
+static LatVal narrow_by_guard_step(const IrFunc *f, const IrBlock *block, IrValId value,
+                                   const LatVal *vals, LatVal range)
+{
+    const IrInst *branch = f->blocks[block->idom]->last;
+
+    if (branch && branch->op == IR_COND_BR) {
+        int on_true = branch->u.cond_br.true_target == block->id;
+        int on_false = branch->u.cond_br.false_target == block->id;
+        const IrInst *test = f->values[branch->ops[0]].def_inst;
+
+        if (on_true != on_false && test && (test->op == IR_CMP || test->op == IR_BOOL) &&
+            enters_through_guard(f, block)) {
+            range = narrow_to_bounds(range, edge_range(f, test, on_true, value, vals));
+        }
+    }
+
+    return range;
+}
+
 // Narrow a value's lattice range by the dominating branches its use must pass,
 // so i + 1 under an i < 256 guard cannot wrap
-static LatVal refine_guarded_range(const IrFunc *f, IrValId value, IrBlockId use_block,
-                                   const LatVal *vals, LatVal range)
+static LatVal refine_guarded_range(const IrFunc *f, const IrGuardIndex *index, IrValId value,
+                                   IrBlockId use_block, const LatVal *vals, LatVal range)
 {
     const IrBlock *block = f->blocks[use_block];
     IrType type = f->values[value].type;
@@ -2391,55 +2595,38 @@ static LatVal refine_guarded_range(const IrFunc *f, IrValId value, IrBlockId use
         return range;
     }
 
-    while (f->dom_valid && block->idom != IR_BLOCK_NONE && block->idom != block->id) {
-        const IrBlock *parent = f->blocks[block->idom];
-        const IrInst *branch = parent->last;
+    // Visit only the branches that test this value, deepest first like the walk below
+    if (index && !index->stale && f->dom_valid && value < index->value_count &&
+        range_fits_type(range, type)) {
+        const IrBlock *use = block;
+        uint32_t k;
 
-        if (branch && branch->op == IR_COND_BR) {
-            int on_true = branch->u.cond_br.true_target == block->id;
-            int on_false = branch->u.cond_br.false_target == block->id;
-            const IrInst *test = f->values[branch->ops[0]].def_inst;
+        block = NULL;
 
-            if (on_true != on_false && test && (test->op == IR_CMP || test->op == IR_BOOL) &&
-                enters_through_guard(f, block)) {
-                LatVal bounds = edge_range(f, test, on_true, value, vals);
-                LatVal narrowed = range;
+        for (k = index->first[value]; k < index->first[value + 1u]; ++k) {
+            const IrBlock *step = f->blocks[index->blocks[k]];
 
-                if (bounds.smin > narrowed.smin) {
-                    narrowed.smin = bounds.smin;
-                }
+            if (!guard_step_dominates(step, use)) {
+                continue;
+            }
 
-                if (bounds.smax < narrowed.smax) {
-                    narrowed.smax = bounds.smax;
-                }
+            range = narrow_by_guard_step(f, step, value, vals, range);
 
-                if (bounds.umin > narrowed.umin) {
-                    narrowed.umin = bounds.umin;
-                }
-
-                if (bounds.umax < narrowed.umax) {
-                    narrowed.umax = bounds.umax;
-                }
-
-                // A non-negative signed range is also its own unsigned range
-                if (narrowed.smin >= 0) {
-                    if ((uint64_t)narrowed.smin > narrowed.umin) {
-                        narrowed.umin = (uint64_t)narrowed.smin;
-                    }
-
-                    if ((uint64_t)narrowed.smax < narrowed.umax) {
-                        narrowed.umax = (uint64_t)narrowed.smax;
-                    }
-                }
-
-                // An empty range means the use is unreachable, so keep the plain facts
-                if (narrowed.smin <= narrowed.smax && narrowed.umin <= narrowed.umax) {
-                    range = narrowed;
-                }
+            // Unrelated branches above this one could matter again, so climb them all
+            if (!range_fits_type(range, type)) {
+                block = f->blocks[step->idom];
+                break;
             }
         }
 
-        block = parent;
+        if (!block) {
+            return range;
+        }
+    }
+
+    while (f->dom_valid && block->idom != IR_BLOCK_NONE && block->idom != block->id) {
+        range = narrow_by_guard_step(f, block, value, vals, range);
+        block = f->blocks[block->idom];
     }
 
     return range;
@@ -2447,11 +2634,12 @@ static LatVal refine_guarded_range(const IrFunc *f, IrValId value, IrBlockId use
 
 static LatVal guarded_range(const IrFunc *f, IrValId value, IrBlockId use_block, const LatVal *vals)
 {
-    return refine_guarded_range(f, value, use_block, vals, vals[value]);
+    return refine_guarded_range(f, NULL, value, use_block, vals, vals[value]);
 }
 
 // An earlier branch like x < 0 can prove x is non-negative where it is used
-static int nonneg_where_used(const IrFunc *f, IrValId value, IrBlockId use_block, const LatVal *vals)
+static int nonneg_where_used(const IrFunc *f, IrGuardIndex *index, IrValId value, IrBlockId use_block,
+                             const LatVal *vals)
 {
     LatVal range;
 
@@ -2459,11 +2647,54 @@ static int nonneg_where_used(const IrFunc *f, IrValId value, IrBlockId use_block
         return 1;
     }
 
-    range = guarded_range(f, value, use_block, vals);
+    // An edit since the last build may have pointed a test at a different value
+    if (index->stale && f->dom_valid) {
+        guard_index_build(index, f);
+    }
+
+    range = refine_guarded_range(f, index, value, use_block, vals, vals[value]);
     return range.kind == LAT_KNOWN && is_known_nonneg(f->values[value].type, &range);
 }
 
-static uint64_t guarded_unsigned_max(const IrFunc *f, IrValId value, IrBlockId use_block)
+// Lower the upper bound by the branch that leads into this block from its immediate dominator
+static uint64_t guard_step_unsigned_max(const IrFunc *f, const IrBlock *block, IrValId value,
+                                        uint64_t upper)
+{
+    const IrValue *v = &f->values[value];
+    const IrInst *branch = f->blocks[block->idom]->last;
+
+    if (branch && branch->op == IR_COND_BR) {
+        int on_true = branch->u.cond_br.true_target == block->id;
+        int on_false = branch->u.cond_br.false_target == block->id;
+
+        if (on_true != on_false && enters_through_guard(f, block)) {
+            const IrInst *test = f->values[branch->ops[0]].def_inst;
+            IrValId tested_value = value;
+
+            // Pointer comparisons lower through an integer with the same bits
+            if (test && test->op == IR_CMP && v->type == IR_PTR16) {
+                const IrValue *lhs = &f->values[test->ops[0]];
+                const IrInst *cast = lhs->def_inst;
+
+                if (ir_type_bits(lhs->type) == 16u && cast &&
+                    cast->op == IR_PTR_TO_INT && cast->ops[0] == value) {
+                    tested_value = test->ops[0];
+                }
+            }
+
+            LatVal bounds = edge_range(f, test, on_true, tested_value, NULL);
+
+            if (bounds.umax < upper) {
+                upper = bounds.umax;
+            }
+        }
+    }
+
+    return upper;
+}
+
+static uint64_t guarded_unsigned_max(const IrFunc *f, const IrGuardIndex *index, IrValId value,
+                                     IrBlockId use_block)
 {
     const IrValue *v = &f->values[value];
     uint64_t upper = type_u_mask(v->type);
@@ -2473,51 +2704,59 @@ static uint64_t guarded_unsigned_max(const IrFunc *f, IrValId value, IrBlockId u
         upper = v->known.umax;
     }
 
-    while (f->dom_valid && block->idom != IR_BLOCK_NONE && block->idom != block->id) {
-        const IrBlock *parent = f->blocks[block->idom];
-        const IrInst *branch = parent->last;
+    // A branch that does not test the value can only cap it at its type's mask, which changes
+    // nothing once the bound is already inside it, so visit only the branches that test it
+    if (index && !index->stale && f->dom_valid && value < index->value_count &&
+        upper <= type_u_mask(v->type)) {
+        for (uint32_t k = index->first[value]; k < index->first[value + 1u]; ++k) {
+            const IrBlock *step = f->blocks[index->blocks[k]];
 
-        if (branch && branch->op == IR_COND_BR) {
-            int on_true = branch->u.cond_br.true_target == block->id;
-            int on_false = branch->u.cond_br.false_target == block->id;
-
-            if (on_true != on_false && enters_through_guard(f, block)) {
-                const IrInst *test = f->values[branch->ops[0]].def_inst;
-                IrValId tested_value = value;
-
-                // Pointer comparisons lower through an integer with the same bits
-                if (test && test->op == IR_CMP && v->type == IR_PTR16) {
-                    const IrValue *lhs = &f->values[test->ops[0]];
-                    const IrInst *cast = lhs->def_inst;
-
-                    if (ir_type_bits(lhs->type) == 16u && cast &&
-                        cast->op == IR_PTR_TO_INT && cast->ops[0] == value) {
-                        tested_value = test->ops[0];
-                    }
-                }
-
-                LatVal bounds = edge_range(f, test, on_true, tested_value, NULL);
-
-                if (bounds.umax < upper) {
-                    upper = bounds.umax;
-                }
+            if (guard_step_dominates(step, block)) {
+                upper = guard_step_unsigned_max(f, step, value, upper);
             }
         }
 
-        block = parent;
+        return upper;
+    }
+
+    while (f->dom_valid && block->idom != IR_BLOCK_NONE && block->idom != block->id) {
+        upper = guard_step_unsigned_max(f, block, value, upper);
+        block = f->blocks[block->idom];
     }
 
     return upper;
 }
 
-uint64_t ir_unsigned_max_at(const IrFunc *f, IrValId value, IrBlockId use_block)
+IrGuardIndex *ir_guard_index_create(const IrFunc *f)
 {
-    uint64_t upper = guarded_unsigned_max(f, value, use_block);
+    IrGuardIndex *index = calloc(1, sizeof *index);
+
+    guard_index_need(index);
+    guard_index_build(index, f);
+    return index;
+}
+
+void ir_guard_index_destroy(IrGuardIndex *index)
+{
+    if (!index) {
+        return;
+    }
+
+    guard_index_free(index);
+    free(index);
+}
+
+// Same as ir_unsigned_max_at, but jumps to the branches that test the value. The index must
+// come from the current dominator tree, with no operand or branch edits since it was built
+uint64_t ir_unsigned_max_with_guards(const IrFunc *f, const IrGuardIndex *guards, IrValId value,
+                                     IrBlockId use_block)
+{
+    uint64_t upper = guarded_unsigned_max(f, guards, value, use_block);
     const IrInst *cast = f->values[value].def_inst;
 
     // The unsigned value before a zero extension obeys the same upper bound
     while (cast && cast->op == IR_ZEXT) {
-        uint64_t inner = guarded_unsigned_max(f, cast->ops[0], use_block);
+        uint64_t inner = guarded_unsigned_max(f, guards, cast->ops[0], use_block);
 
         if (inner < upper) {
             upper = inner;
@@ -2527,6 +2766,11 @@ uint64_t ir_unsigned_max_at(const IrFunc *f, IrValId value, IrBlockId use_block)
     }
 
     return upper;
+}
+
+uint64_t ir_unsigned_max_at(const IrFunc *f, IrValId value, IrBlockId use_block)
+{
+    return ir_unsigned_max_with_guards(f, NULL, value, use_block);
 }
 
 static void mark_val_use_blocks_dirty(IrValId v, uint32_t nv,
@@ -2562,7 +2806,7 @@ static void record_edge_args(const IrFunc *f, IrBlockId src_id, IrBlockId dst_id
 
         // A separate preheader still carries bounds from the branch that entered it
         if (!compare) {
-            bounds = refine_guarded_range(f, av, src_id, vals, bounds);
+            bounds = refine_guarded_range(f, NULL, av, src_id, vals, bounds);
         }
 
         if (incoming.kind == LAT_UNDEF || incoming.umin > bounds.umax || incoming.umax < bounds.umin) {
@@ -3225,8 +3469,12 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
     }
 
     // Pass 1: fold branches, selects, redundant masks, and identity casts (before creating new vals)
+    IrGuardIndex guards; // every edit below that rewrites operands marks this stale so it gets rebuilt
+
+    memset(&guards, 0, sizeof guards);
     ir_func_compute_doms(f);
     ir_func_recompute_uses(f);
+    guard_index_build(&guards, f);
 
     for (bi = 0; bi < nb; ++bi) {
         IrBlock *b = f->blocks[bi];
@@ -3275,6 +3523,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                                 }
 
                                 ir_block_replace_uses(f->blocks[db], cond_v, cval_id);
+                                guards.stale = 1;
                                 folded_any = 1;
                             }
                         }
@@ -3412,6 +3661,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                         ir_block_insert_before(b, inst, ci);
                         f->values[ci->result].def_block = bi;
                         ir_func_replace_all_uses(f, inst->result, ci->result);
+                        guards.stale = 1;
                         ir_block_remove(b, inst);
                         folded_any = 1;
                         inst = next;
@@ -3454,6 +3704,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
 
                 if ((vals[inst->ops[0]].zero_mask | keep) == 0xFFFFFFFFu) {
                     ir_func_replace_all_uses(f, inst->result, inst->ops[0]);
+                    guards.stale = 1;
                     folded_any = 1;
                     inst = next;
                     continue;
@@ -3468,6 +3719,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
 
                 if ((vals[inst->ops[0]].one_mask & set_bits) == set_bits) {
                     ir_func_replace_all_uses(f, inst->result, inst->ops[0]);
+                    guards.stale = 1;
                     folded_any = 1;
                     inst = next;
                     continue;
@@ -3480,6 +3732,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                 IrValId chosen = (vals[inst->ops[0]].cval & 1ULL) ? inst->ops[1] : inst->ops[2];
 
                 ir_func_replace_all_uses(f, inst->result, chosen);
+                guards.stale = 1;
                 folded_any = 1;
                 inst = next;
                 continue;
@@ -3502,8 +3755,8 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                 folded_any = 1;
             } else if (inst->op == IR_CMP && inst->ops[0] < nv && inst->ops[1] < nv &&
                        ir_type_is_int(f->values[inst->ops[0]].type) &&
-                       nonneg_where_used(f, inst->ops[0], inst->block_id, vals) &&
-                       nonneg_where_used(f, inst->ops[1], inst->block_id, vals)) {
+                       nonneg_where_used(f, &guards, inst->ops[0], inst->block_id, vals) &&
+                       nonneg_where_used(f, &guards, inst->ops[1], inst->block_id, vals)) {
                 if (inst->u.cmp.pred == IR_CMP_SLT) {
                     inst->u.cmp.pred = IR_CMP_ULT;
                     folded_any = 1;
@@ -3523,6 +3776,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
             if ((inst->op == IR_ZEXT || inst->op == IR_SEXT) &&
                 f->values[inst->ops[0]].type == inst->type) {
                 ir_func_replace_all_uses(f, inst->result, inst->ops[0]);
+                guards.stale = 1;
                 folded_any = 1;
                 inst = next;
                 continue;
@@ -3542,6 +3796,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                     inst->op = IR_XOR;
                     inst->ops[0] = inst->ops[1];
                     inst->ops[1] = lhs;
+                    guards.stale = 1;
                     folded_any = 1;
                 }
             }
@@ -3559,12 +3814,14 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                     // A signedness change of the same width stays a plain copy
                     if (f->values[narrow->ops[0]].type == inst->type) {
                         ir_func_replace_all_uses(f, inst->result, narrow->ops[0]);
+                        guards.stale = 1;
                         folded_any = 1;
                         inst = next;
                         continue;
                     }
 
                     inst->ops[0] = narrow->ops[0];
+                    guards.stale = 1;
                     folded_any = 1;
                 }
             }
@@ -3588,6 +3845,7 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                     f->values[constant->result].def_block = bi;
                     inst->ops[0] = wide;
                     inst->ops[1] = constant->result;
+                    guards.stale = 1;
                     folded_any = 1;
                 }
             }
@@ -3595,6 +3853,8 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
             inst = next;
         }
     }
+
+    guard_index_free(&guards);
 
     // Pass 2: materialize remaining pure constant-folded instructions as IR_CONST
     {

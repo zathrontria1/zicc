@@ -1021,6 +1021,95 @@ static IrValId cancel_repeated_xor(const IrFunc *f, const IrInst *inst)
     return IR_VAL_NONE;
 }
 
+// Rewrite every reference one instruction makes to old_val, matching ir_block_replace_uses,
+// and return how many references ir_func_recompute_uses counted there
+static uint32_t replace_inst_refs(IrInst *inst, IrValId old_val, IrValId new_val)
+{
+    uint32_t replaced = 0;
+    uint32_t k;
+
+    for (k = 0; k < inst->op_count; ++k) {
+        if (inst->ops[k] == old_val) {
+            inst->ops[k] = new_val;
+            ++replaced;
+        }
+    }
+
+    if (inst->op == IR_CALL) {
+        if (inst->u.call.callee_val == old_val) {
+            inst->u.call.callee_val = new_val;
+            ++replaced;
+        }
+
+        if (inst->u.call.sret_ptr == old_val) {
+            inst->u.call.sret_ptr = new_val;
+            ++replaced;
+        }
+
+        for (k = 0; k < inst->u.call.args.count; ++k) {
+            if (inst->u.call.args.items[k] == old_val) {
+                inst->u.call.args.items[k] = new_val;
+                ++replaced;
+            }
+        }
+    } else if (inst->op == IR_BR) {
+        for (k = 0; k < inst->u.br.args.count; ++k) {
+            if (inst->u.br.args.items[k] == old_val) {
+                inst->u.br.args.items[k] = new_val;
+                ++replaced;
+            }
+        }
+    } else if (inst->op == IR_COND_BR) {
+        for (k = 0; k < inst->u.cond_br.true_args.count; ++k) {
+            if (inst->u.cond_br.true_args.items[k] == old_val) {
+                inst->u.cond_br.true_args.items[k] = new_val;
+                ++replaced;
+            }
+        }
+
+        for (k = 0; k < inst->u.cond_br.false_args.count; ++k) {
+            if (inst->u.cond_br.false_args.items[k] == old_val) {
+                inst->u.cond_br.false_args.items[k] = new_val;
+                ++replaced;
+            }
+        }
+    }
+
+    return replaced;
+}
+
+// Same result as ir_func_replace_all_uses for the instruction being simplified. Its use
+// count is still exact here, since uses were counted when the pass began and reverse
+// post-order reaches a definition before anything that could read it. Readers usually
+// follow the definition, so look there first and stop once every reference is rewritten
+static void replace_current_uses(IrFunc *f, IrInst *def, IrValId new_val)
+{
+    IrValId old_val = def->result;
+    uint32_t left = f->values[old_val].use_count;
+    IrBlockId home = def->block_id;
+    uint32_t bi;
+
+    if (old_val == new_val) {
+        return;
+    }
+
+    for (IrInst *inst = def->next; inst && left; inst = inst->next) {
+        uint32_t replaced = replace_inst_refs(inst, old_val, new_val);
+
+        left -= replaced < left ? replaced : left;
+    }
+
+    for (bi = 0; bi < f->block_count && left; ++bi) {
+        IrInst *end = bi == home ? def->next : NULL; // the rest of the home block is done
+
+        for (IrInst *inst = f->blocks[bi]->first; inst != end && left; inst = inst->next) {
+            uint32_t replaced = replace_inst_refs(inst, old_val, new_val);
+
+            left -= replaced < left ? replaced : left;
+        }
+    }
+}
+
 static int simplify_algebraic(IrFunc *f, int reduce_strength)
 {
     int changed = 0;
@@ -2152,7 +2241,7 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                     const IrValue *bv = &f->values[inst->ops[0]];
 
                     if (inst->u.ptr_add.imm_offset == 0 && bv->type == inst->type) {
-                        ir_func_replace_all_uses(f, inst->result, inst->ops[0]);
+                        replace_current_uses(f, inst, inst->ops[0]);
                         changed = 1;
                     } else if (inst->type == IR_PTR16 && bv->def_inst &&
                                bv->def_inst->op == IR_PTR_ADD && bv->def_inst->op_count == 2u &&
@@ -4601,15 +4690,38 @@ static int narrow_high_half_update(IrFunc *f, const Parser *p, IrBlock *block, I
     return 1;
 }
 
-static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
+// One open block in the dominator walk and the tables it puts back after its children
+typedef struct {
+    IrBlockId child;             // child being visited, IR_BLOCK_NONE once all are done
+    uint32_t saved_count;
+    uint32_t saved_rom;
+    LoadEntry *saved_mem;
+    uint32_t saved_mem_count;
+} GvnDomFrame;
+
+// Copy the loads this block was entered with before it first clears or drops any of them,
+// since until then it only appends and leaving just has to put the old count back
+static void keep_entry_loads(GvnCtx *gc, GvnDomFrame *frame)
+{
+    if (frame->saved_mem || frame->saved_mem_count == 0) {
+        return;
+    }
+
+    frame->saved_mem = malloc(frame->saved_mem_count * sizeof *frame->saved_mem);
+
+    if (!frame->saved_mem) {
+        fputs("zicc: out of memory in gvn_walk_dom\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    memcpy(frame->saved_mem, gc->mem_loads, frame->saved_mem_count * sizeof *frame->saved_mem);
+}
+
+// Value-number one block and remember what to undo before its siblings run
+static void gvn_enter_block(GvnCtx *gc, IrBlockId bid, GvnDomFrame *frame)
 {
     IrBlock *b = gc->f->blocks[bid];
-    uint32_t saved_count = gc->count;
-    uint32_t saved_rom = gc->rom_count;
-    LoadEntry *saved_mem = NULL;
-    uint32_t saved_mem_count = gc->mem_count;
     IrInst *inst = b->first;
-    uint32_t child;
     int do_cse = !(gc->p && gc->p->no_value_reuse);
     int do_divmod = !(gc->p && gc->p->no_divmod_reuse);
     struct {
@@ -4620,20 +4732,14 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
     uint32_t blk_store_count = 0;
     const IrInst *slot_read = NULL;
 
-    // Save caller's mutable load table so sibling blocks see parent's exact exit state
-    if (saved_mem_count > 0) {
-        saved_mem = malloc(saved_mem_count * sizeof *saved_mem);
-
-        if (!saved_mem) {
-            fputs("zicc: out of memory in gvn_walk_dom\n", stderr);
-            exit(EXIT_FAILURE);
-        }
-
-        memcpy(saved_mem, gc->mem_loads, saved_mem_count * sizeof *saved_mem);
-    }
+    frame->saved_count = gc->count;
+    frame->saved_rom = gc->rom_count;
+    frame->saved_mem = NULL;
+    frame->saved_mem_count = gc->mem_count; // sibling blocks must see the parent's exact exit loads
 
     // A join can inherit its parent's loads when the other path cannot change them
     if (bid == 0 || (gc->mem_count && b->pred_count != 1u && !unchanged_on_other_path(gc->f, b))) {
+        keep_entry_loads(gc, frame);
         gc->mem_count = 0;
     }
 
@@ -4750,6 +4856,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
             slot_read = NULL;
 
             if (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) {
+                keep_entry_loads(gc, frame);
                 gc->mem_count = 0;
                 blk_store_count = 0;
             } else {
@@ -4785,6 +4892,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
                     blk_store_count = 0;
                 }
 
+                keep_entry_loads(gc, frame);
                 load_invalidate_alias(gc, gc->mem_loads, &gc->mem_count, inst->ops[0], bytes);
 
                 if (do_cse) {
@@ -4796,6 +4904,7 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
                    inst->op == IR_BITFIELD_SET || inst->op == IR_BITFIELD_GET ||
                    inst->op == IR_INLINE_ASM || inst->op == IR_SLOT_STORE) {
             slot_read = NULL;
+            keep_entry_loads(gc, frame);
             gc->mem_count = 0;
             blk_store_count = 0;
 
@@ -4880,19 +4989,69 @@ static void gvn_walk_dom(GvnCtx *gc, IrBlockId bid)
         gc->changed = 1;
     }
 
-    for (child = gc->dom_first_child[bid]; child != IR_BLOCK_NONE;
-         child = gc->dom_next_sibling[child]) {
-        gvn_walk_dom(gc, child);
+    frame->child = gc->dom_first_child[bid];
+}
+
+// Drop a finished block's values so the next sibling starts from the parent's state
+static void gvn_leave_block(GvnCtx *gc, GvnDomFrame *frame)
+{
+    gvn_pop_to(gc, frame->saved_count);
+    gc->rom_count = frame->saved_rom;
+    gc->mem_count = frame->saved_mem_count;
+
+    if (frame->saved_mem) {
+        memcpy(gc->mem_loads, frame->saved_mem, frame->saved_mem_count * sizeof *frame->saved_mem);
+        free(frame->saved_mem);
+    }
+}
+
+// Visit the dominator tree in preorder with a heap stack, since a long if-goto chain
+// makes the tree thousands of blocks deep and recursion would overflow the C stack
+static void gvn_walk_dom(GvnCtx *gc, IrBlockId root)
+{
+    GvnDomFrame *frames = malloc(sizeof *frames);
+    uint32_t depth = 1;
+    uint32_t cap = 1;
+
+    if (!frames) {
+        fputs("zicc: out of memory in gvn_walk_dom\n", stderr);
+        exit(EXIT_FAILURE);
     }
 
-    gvn_pop_to(gc, saved_count);
-    gc->rom_count = saved_rom;
-    gc->mem_count = saved_mem_count;
+    gvn_enter_block(gc, root, &frames[0]);
 
-    if (saved_mem) {
-        memcpy(gc->mem_loads, saved_mem, saved_mem_count * sizeof *saved_mem);
-        free(saved_mem);
+    while (depth > 0) {
+        IrBlockId child = frames[depth - 1].child;
+
+        // All children are done, so undo this block and move its parent to the next sibling
+        if (child == IR_BLOCK_NONE) {
+            gvn_leave_block(gc, &frames[depth - 1]);
+            --depth;
+
+            if (depth > 0) {
+                frames[depth - 1].child = gc->dom_next_sibling[frames[depth - 1].child];
+            }
+
+            continue;
+        }
+
+        if (depth == cap) {
+            GvnDomFrame *grown = realloc(frames, cap * 2u * sizeof *frames);
+
+            if (!grown) {
+                fputs("zicc: out of memory in gvn_walk_dom\n", stderr);
+                exit(EXIT_FAILURE);
+            }
+
+            frames = grown;
+            cap *= 2u;
+        }
+
+        gvn_enter_block(gc, child, &frames[depth]);
+        ++depth;
     }
+
+    free(frames);
 }
 
 static int is_carry_cond_byte(const IrFunc *f, IrValId cond)
@@ -5433,6 +5592,50 @@ static int test_word_equality_first(IrFunc *f, IrBlock *head)
     f->cfg_valid = 0;
     f->dom_valid = 0;
     return 1;
+}
+
+// Remember the blocks a word test rewrite touched, since their edge lists are now out of date
+static void mark_word_test_blocks(const IrFunc *f, const IrBlock *head, uint8_t *stale)
+{
+    const IrInst *branch = head->last;
+    const IrBlock *other = f->blocks[branch->u.cond_br.false_target];
+
+    stale[head->id] = 1;
+    stale[other->id] = 1;
+    stale[branch->u.cond_br.true_target] = 1;       // now entered from head
+    stale[other->last->u.cond_br.false_target] = 1; // now entered from the second test
+}
+
+// Rewrite the later word tests in the same pass, so a chain of x > y / x < y pairs needs
+// one optimizer round instead of one round per pair. Edges are only rebuilt afterwards, so
+// skip a test whose second block an earlier rewrite touched and leave it for the next round
+static void test_later_word_equalities(IrFunc *f, uint32_t first_head, uint32_t nb)
+{
+    uint8_t *stale = calloc(nb, sizeof *stale);
+    uint32_t i;
+
+    if (!stale) {
+        fputs("zicc: out of memory in ir_gvn_optimize\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    mark_word_test_blocks(f, f->blocks[first_head], stale);
+
+    for (i = first_head + 1u; i < nb; ++i) {
+        IrBlock *head = f->blocks[i];
+        const IrInst *branch = head->last;
+
+        if (!head->reachable || !branch || branch->op != IR_COND_BR ||
+            branch->u.cond_br.false_target >= nb || stale[branch->u.cond_br.false_target]) {
+            continue;
+        }
+
+        if (test_word_equality_first(f, head)) {
+            mark_word_test_blocks(f, head, stale);
+        }
+    }
+
+    free(stale);
 }
 
 static int range_bit(const IrFunc *f, IrValId id, RangeBit *out)
@@ -6506,6 +6709,23 @@ static int merge_extreme_sentinels(IrFunc *f)
     return changed;
 }
 
+// The lowest-numbered block other than skip that reads v, as a block-order scan would find it
+static IrBlockId first_reader_block(const IrValueReaders *vr, IrValId v, IrBlockId skip)
+{
+    IrBlockId best = IR_BLOCK_NONE;
+    uint32_t k;
+
+    for (k = 0; k < vr->count[v]; ++k) {
+        IrBlockId block_id = vr->readers[vr->first[v] + k]->block_id;
+
+        if (block_id != IR_BLOCK_NONE && block_id != skip && (best == IR_BLOCK_NONE || block_id < best)) {
+            best = block_id;
+        }
+    }
+
+    return best;
+}
+
 // Bias near pointers that have multiple negative constant offsets (e.g. c[-32], c[-1], c[0], c[1], c[32])
 // into q = c + min_off so every access becomes a positive indexed addressing mode a:$off,y
 static int bias_negative_near_ptrs(IrFunc *f)
@@ -6513,6 +6733,9 @@ static int bias_negative_near_ptrs(IrFunc *f)
     uint32_t orig_nv = f->value_count;
     uint32_t vid;
     int changed = 0;
+    IrValueReaders readers = {0};
+
+    ir_value_readers_build(&readers, f);
 
     for (vid = 1u; vid < orig_nv; ++vid) {
         IrValue *pv = &f->values[vid];
@@ -6534,79 +6757,77 @@ static int bias_negative_near_ptrs(IrFunc *f)
             continue;
         }
 
-        // Check every use of vid across the function
-        for (bi = 0; bi < f->block_count && all_ok; ++bi) {
-            const IrInst *u;
+        // Check every use of vid across the function. Any use that rules biasing out
+        // decides the answer alone, so the order the readers are seen in does not matter
+        for (uint32_t k = 0; k < readers.count[vid] && all_ok; ++k) {
+            const IrInst *u = readers.readers[readers.first[vid] + k];
+            uint32_t oi;
+            int uses_here = 0;
 
-            for (u = f->blocks[bi]->first; u; u = u->next) {
-                uint32_t oi;
-                int uses_here = 0;
-
-                for (oi = 0; oi < u->op_count; ++oi) {
-                    if (u->ops[oi] == vid) {
-                        uses_here = 1;
-                    }
+            for (oi = 0; oi < u->op_count; ++oi) {
+                if (u->ops[oi] == vid) {
+                    uses_here = 1;
                 }
+            }
 
-                if (u->op == IR_CALL) {
-                    for (oi = 0; oi < u->u.call.args.count; ++oi) {
-                        if (u->u.call.args.items[oi] == vid) {
-                            all_ok = 0;
-                        }
-                    }
-
-                    if (u->u.call.callee_val == vid ||
-                        (u->u.call.has_sret && u->u.call.sret_ptr == vid)) {
+            if (u->op == IR_CALL) {
+                for (oi = 0; oi < u->u.call.args.count; ++oi) {
+                    if (u->u.call.args.items[oi] == vid) {
                         all_ok = 0;
                     }
-                } else if (u->op == IR_BR) {
-                    for (oi = 0; oi < u->u.br.args.count; ++oi) {
-                        if (u->u.br.args.items[oi] == vid) {
-                            all_ok = 0;
-                        }
-                    }
-                } else if (u->op == IR_COND_BR) {
-                    for (oi = 0; oi < u->u.cond_br.true_args.count; ++oi) {
-                        if (u->u.cond_br.true_args.items[oi] == vid) {
-                            all_ok = 0;
-                        }
-                    }
-
-                    for (oi = 0; oi < u->u.cond_br.false_args.count; ++oi) {
-                        if (u->u.cond_br.false_args.items[oi] == vid) {
-                            all_ok = 0;
-                        }
-                    }
                 }
 
-                if (!uses_here) {
-                    continue;
-                }
-
-                if (u->op == IR_LOAD && u->ops[0] == vid) {
-                    // offset 0
-                } else if (u->op == IR_STORE && u->ops[0] == vid && u->ops[1] != vid) {
-                    // offset 0
-                } else if (u->op == IR_PTR_ADD && u->op_count == 1u && u->ops[0] == vid &&
-                           u->type == IR_PTR16 &&
-                           u->u.ptr_add.imm_offset >= -256 && u->u.ptr_add.imm_offset <= 255) {
-                    int32_t off = u->u.ptr_add.imm_offset;
-
-                    if (off < min_off) {
-                        min_off = off;
-                    }
-
-                    if (off > max_off) {
-                        max_off = off;
-                    }
-
-                    if (off < 0) {
-                        ++neg_count;
-                    }
-                } else {
+                if (u->u.call.callee_val == vid ||
+                    (u->u.call.has_sret && u->u.call.sret_ptr == vid)) {
                     all_ok = 0;
-                    break;
                 }
+            } else if (u->op == IR_BR) {
+                for (oi = 0; oi < u->u.br.args.count; ++oi) {
+                    if (u->u.br.args.items[oi] == vid) {
+                        all_ok = 0;
+                    }
+                }
+            } else if (u->op == IR_COND_BR) {
+                for (oi = 0; oi < u->u.cond_br.true_args.count; ++oi) {
+                    if (u->u.cond_br.true_args.items[oi] == vid) {
+                        all_ok = 0;
+                    }
+                }
+
+                for (oi = 0; oi < u->u.cond_br.false_args.count; ++oi) {
+                    if (u->u.cond_br.false_args.items[oi] == vid) {
+                        all_ok = 0;
+                    }
+                }
+            }
+
+            if (!uses_here) {
+                continue;
+            }
+
+            if (u->op == IR_LOAD && u->ops[0] == vid) {
+                // offset 0
+            } else if (u->op == IR_STORE && u->ops[0] == vid && u->ops[1] != vid) {
+                // offset 0
+            } else if (u->op == IR_PTR_ADD && u->op_count == 1u && u->ops[0] == vid &&
+                       u->type == IR_PTR16 &&
+                       u->u.ptr_add.imm_offset >= -256 && u->u.ptr_add.imm_offset <= 255) {
+                int32_t off = u->u.ptr_add.imm_offset;
+
+                if (off < min_off) {
+                    min_off = off;
+                }
+
+                if (off > max_off) {
+                    max_off = off;
+                }
+
+                if (off < 0) {
+                    ++neg_count;
+                }
+            } else {
+                all_ok = 0;
+                break;
             }
         }
 
@@ -6682,10 +6903,13 @@ static int bias_negative_near_ptrs(IrFunc *f)
                 }
             }
 
+            // The new pointers and rewritten readers change who reads what
+            ir_value_readers_build(&readers, f);
             changed = 1;
         }
     }
 
+    ir_value_readers_free(&readers);
     return changed;
 }
 
@@ -6722,14 +6946,74 @@ static int sink_latch_step(IrFunc *f, IrBlock *head, IrInst *step)
     return 0;
 }
 
+// Count how often u reads a pointer that may only be cloned into plain consumers, and
+// clear ok when a branch reads it
+static uint32_t pointer_reads(const IrInst *u, IrValId value, int *ok)
+{
+    uint32_t oi;
+    uint32_t hits = 0;
+
+    for (oi = 0; oi < u->op_count; ++oi) {
+        if (u->ops[oi] == value) {
+            ++hits;
+        }
+    }
+
+    if (u->op == IR_CALL) {
+        for (oi = 0; oi < u->u.call.args.count; ++oi) {
+            if (u->u.call.args.items[oi] == value) {
+                ++hits;
+            }
+        }
+
+        if (u->u.call.callee_val == value) {
+            ++hits;
+        }
+
+        if (u->u.call.has_sret && u->u.call.sret_ptr == value) {
+            ++hits;
+        }
+    }
+
+    if (u->op == IR_BR || u->op == IR_COND_BR || u->op == IR_SWITCH) {
+        if (hits > 0u) {
+            *ok = 0;
+        }
+
+        if (u->op == IR_BR) {
+            for (oi = 0; oi < u->u.br.args.count; ++oi) {
+                if (u->u.br.args.items[oi] == value) {
+                    *ok = 0;
+                }
+            }
+        } else if (u->op == IR_COND_BR) {
+            for (oi = 0; oi < u->u.cond_br.true_args.count; ++oi) {
+                if (u->u.cond_br.true_args.items[oi] == value) {
+                    *ok = 0;
+                }
+            }
+
+            for (oi = 0; oi < u->u.cond_br.false_args.count; ++oi) {
+                if (u->u.cond_br.false_args.items[oi] == value) {
+                    *ok = 0;
+                }
+            }
+        }
+    }
+
+    return hits;
+}
+
 // Sink single-use pure ops from hot blocks into strictly dominated cold single-pred blocks
 static int sink_pure_to_cold_block(IrFunc *f)
 {
     uint32_t bi;
     int changed = 0;
+    IrValueReaders readers = {0};
 
     ir_func_compute_doms(f);
     ir_func_recompute_uses(f);
+    ir_value_readers_build(&readers, f);
 
     for (bi = 0; bi < f->block_count; ++bi) {
         IrBlock *b = f->blocks[bi];
@@ -6746,24 +7030,8 @@ static int sink_pure_to_cold_block(IrFunc *f)
                   f->values[inst->ops[0]].def_inst->op == IR_LOAD) ||
                  inst->op == IR_MUL || inst->op == IR_SHL || inst->op == IR_LSHR ||
                  inst->op == IR_AND || inst->op == IR_OR || inst->op == IR_XOR)) {
-                IrBlockId use_bid = IR_BLOCK_NONE;
-                uint32_t u_bi;
-
                 // Find the unique consumer block
-                for (u_bi = 0; u_bi < f->block_count && use_bid == IR_BLOCK_NONE; ++u_bi) {
-                    const IrInst *u;
-
-                    if (u_bi == bi) {
-                        continue;
-                    }
-
-                    for (u = f->blocks[u_bi]->first; u; u = u->next) {
-                        if (ir_inst_uses_value(u, inst->result)) {
-                            use_bid = u_bi;
-                            break;
-                        }
-                    }
-                }
+                IrBlockId use_bid = first_reader_block(&readers, inst->result, bi);
 
                 // Place operands of loop edges in their entry block, outside the repeated body
                 while (use_bid != IR_BLOCK_NONE && use_bid != bi && use_bid != 0u &&
@@ -6785,75 +7053,42 @@ static int sink_pure_to_cold_block(IrFunc *f)
                        inst->op == IR_PTR_ADD && inst->type == IR_PTR16 && inst->op_count == 2u &&
                        inst->u.ptr_add.scale == 1u && inst->u.ptr_add.imm_offset == 0) {
                 IrBlockId ub[2] = {IR_BLOCK_NONE, IR_BLOCK_NONE};
+                const IrInst *pair[2] = {NULL, NULL};
+                uint32_t reader_count = readers.count[inst->result];
                 uint32_t found = 0;
                 int ok = 1;
-                uint32_t u_bi;
+                uint32_t k;
+
+                // A third reader means a third use, which can never be cloned into two blocks
+                if (reader_count > 2u) {
+                    ok = 0;
+                }
+
+                for (k = 0; k < reader_count && ok; ++k) {
+                    pair[k] = readers.readers[readers.first[inst->result] + k];
+                }
+
+                // Visit readers in block order, as a scan of the whole function would
+                if (pair[0] && pair[1] && pair[1]->block_id < pair[0]->block_id) {
+                    const IrInst *swap = pair[0];
+
+                    pair[0] = pair[1];
+                    pair[1] = swap;
+                }
 
                 // Clone cheap base+offset pointer into two cold single-pred consumer blocks
-                for (u_bi = 0; u_bi < f->block_count && ok; ++u_bi) {
-                    const IrInst *u;
+                for (k = 0; k < 2u && pair[k] && ok; ++k) {
+                    IrBlockId u_bi = pair[k]->block_id;
+                    uint32_t hits = pointer_reads(pair[k], inst->result, &ok);
 
-                    for (u = f->blocks[u_bi]->first; u && ok; u = u->next) {
-                        uint32_t oi;
-                        uint32_t hits = 0;
-
-                        for (oi = 0; oi < u->op_count; ++oi) {
-                            if (u->ops[oi] == inst->result) {
-                                ++hits;
-                            }
+                    while (hits > 0u && ok) {
+                        if (u_bi == bi || found >= 2u) {
+                            ok = 0;
+                            break;
                         }
 
-                        if (u->op == IR_CALL) {
-                            for (oi = 0; oi < u->u.call.args.count; ++oi) {
-                                if (u->u.call.args.items[oi] == inst->result) {
-                                    ++hits;
-                                }
-                            }
-
-                            if (u->u.call.callee_val == inst->result) {
-                                ++hits;
-                            }
-
-                            if (u->u.call.has_sret && u->u.call.sret_ptr == inst->result) {
-                                ++hits;
-                            }
-                        }
-
-                        if (u->op == IR_BR || u->op == IR_COND_BR || u->op == IR_SWITCH) {
-                            if (hits > 0u) {
-                                ok = 0;
-                            }
-
-                            if (u->op == IR_BR) {
-                                for (oi = 0; oi < u->u.br.args.count; ++oi) {
-                                    if (u->u.br.args.items[oi] == inst->result) {
-                                        ok = 0;
-                                    }
-                                }
-                            } else if (u->op == IR_COND_BR) {
-                                for (oi = 0; oi < u->u.cond_br.true_args.count; ++oi) {
-                                    if (u->u.cond_br.true_args.items[oi] == inst->result) {
-                                        ok = 0;
-                                    }
-                                }
-
-                                for (oi = 0; oi < u->u.cond_br.false_args.count; ++oi) {
-                                    if (u->u.cond_br.false_args.items[oi] == inst->result) {
-                                        ok = 0;
-                                    }
-                                }
-                            }
-                        }
-
-                        while (hits > 0u && ok) {
-                            if (u_bi == bi || found >= 2u) {
-                                ok = 0;
-                                break;
-                            }
-
-                            ub[found++] = u_bi;
-                            --hits;
-                        }
+                        ub[found++] = u_bi;
+                        --hits;
                     }
                 }
 
@@ -6905,6 +7140,7 @@ static int sink_pure_to_cold_block(IrFunc *f)
                     ir_block_insert_before(b0, b0->first, inst);
                     f->values[inst->result].def_block = ub[0];
                     ir_func_recompute_uses(f);
+                    ir_value_readers_build(&readers, f);
                     changed = 1;
                 }
             }
@@ -6913,6 +7149,7 @@ static int sink_pure_to_cold_block(IrFunc *f)
         }
     }
 
+    ir_value_readers_free(&readers);
     return changed;
 }
 
@@ -8960,9 +9197,21 @@ int ir_gvn_optimize(IrFunc *f, const Parser *p)
         }
 
         for (i = 0; i < nb; ++i) {
-            if (f->blocks[i]->reachable &&
-                (combine_byte_checks(f, p, f->blocks[i]) || select_range_check(f, f->blocks[i]) ||
-                 test_word_equality_first(f, f->blocks[i]))) {
+            IrBlock *block = f->blocks[i];
+            int rewrote;
+
+            if (!block->reachable) {
+                continue;
+            }
+
+            rewrote = combine_byte_checks(f, p, block) || select_range_check(f, block);
+
+            if (!rewrote && test_word_equality_first(f, block)) {
+                test_later_word_equalities(f, i, nb);
+                rewrote = 1;
+            }
+
+            if (rewrote) {
                 ir_cfg_simplify(f);
                 ir_func_compute_doms(f);
                 nb = f->block_count;

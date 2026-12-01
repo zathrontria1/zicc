@@ -19,6 +19,29 @@ static void bit_clear(uint32_t *bits, uint32_t idx)
     bits[idx >> 5] &= ~(1u << (idx & 31u));
 }
 
+// The lowest vreg at or above from whose bit is set, or nv when none is left. Empty words
+// are skipped whole, so walking a sparse set costs far less than testing every vreg
+static uint32_t next_set_vreg(const uint32_t *bits, uint32_t nv, uint32_t from)
+{
+    while (from < nv) {
+        uint32_t word = bits[from >> 5] >> (from & 31u);
+
+        if (word == 0u) {
+            from = (from | 31u) + 1u; // start of the next word
+            continue;
+        }
+
+        while (!(word & 1u)) {
+            word >>= 1;
+            ++from;
+        }
+
+        return from < nv ? from : nv;
+    }
+
+    return nv;
+}
+
 int mir_inst_writes_vreg(const MirInst *inst, uint32_t *out_vr)
 {
     if (inst->op == M65_STA || inst->op == M65_STX || inst->op == M65_STY || inst->op == M65_STZ) {
@@ -1203,7 +1226,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                     phys_forbidden[wvr] |= live_p;
                     dp_forbidden[wvr] |= live_dp;
 
-                    for (u = 1; u < nv; ++u) {
+                    for (u = next_set_vreg(live, nv, 1u); u < nv; u = next_set_vreg(live, nv, u + 1u)) {
                         if (u != wvr && bit_test(live, u)) {
                             if (is_v2v_copy && u == rvr) {
                                 continue;
@@ -1220,7 +1243,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                 if (clob_dp != 0u || pdefs != 0u) {
                     uint32_t u;
 
-                    for (u = 1; u < nv; ++u) {
+                    for (u = next_set_vreg(live, nv, 1u); u < nv; u = next_set_vreg(live, nv, u + 1u)) {
                         if (bit_test(live, u)) {
                             dp_forbidden[u] |= clob_dp;
 
@@ -1242,7 +1265,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                 if (has_r) {
                     uint32_t u;
 
-                    for (u = 1; u < nv; ++u) {
+                    for (u = next_set_vreg(live, nv, 1u); u < nv; u = next_set_vreg(live, nv, u + 1u)) {
                         if (u != rvr && bit_test(live, u)) {
                             bit_set(interfere + (size_t)rvr * words, u);
                             bit_set(interfere + (size_t)u * words, rvr);
@@ -1691,7 +1714,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                                 uint32_t u;
                                 int ok = 1;
 
-                                for (u = 1; u < nv; ++u) {
+                                for (u = next_set_vreg(interfere + (size_t)vr * words, nv, 1u); u < nv;
+                                     u = next_set_vreg(interfere + (size_t)vr * words, nv, u + 1u)) {
                                     if (parent[u] == u && mf->vregs[u].tier == TIER_DP &&
                                         mf->vregs[u].loc == w1 &&
                                         bit_test(interfere + (size_t)vr * words, u)) {
@@ -1712,7 +1736,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                                 uint32_t u;
                                 int ok = 1;
 
-                                for (u = 1; u < nv; ++u) {
+                                for (u = next_set_vreg(interfere + (size_t)vr * words, nv, 1u); u < nv;
+                                     u = next_set_vreg(interfere + (size_t)vr * words, nv, u + 1u)) {
                                     if (parent[u] == u && mf->vregs[u].tier == TIER_DP &&
                                         mf->vregs[u].loc == w0 &&
                                         bit_test(interfere + (size_t)vr * words, u)) {
@@ -1796,7 +1821,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                             }
                         }
 
-                        for (u = 1; u < nv; ++u) {
+                        for (u = next_set_vreg(interfere + (size_t)vr * words, nv, 1u); u < nv;
+                             u = next_set_vreg(interfere + (size_t)vr * words, nv, u + 1u)) {
                             if (parent[u] == u && bit_test(interfere + (size_t)vr * words, u) &&
                                 mf->vregs[u].tier == TIER_PHYS && mf->vregs[u].loc == reg) {
                                 break;
@@ -1900,7 +1926,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                                 continue;
                             }
 
-                            for (u = 1; u < nv; ++u) {
+                            for (u = next_set_vreg(interfere + (size_t)vr * words, nv, 1u); u < nv;
+                                 u = next_set_vreg(interfere + (size_t)vr * words, nv, u + 1u)) {
                                 if (parent[u] == u && bit_test(interfere + (size_t)vr * words, u) &&
                                     mf->vregs[u].tier == TIER_DP && mf->vregs[u].loc == w) {
                                     conflict = 1;
@@ -1969,7 +1996,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                         uint32_t u;
                         int conflict = 0;
 
-                        for (u = 1; u < nv; ++u) {
+                        for (u = next_set_vreg(interfere + (size_t)vr * words, nv, 1u); u < nv;
+                             u = next_set_vreg(interfere + (size_t)vr * words, nv, u + 1u)) {
                             if (parent[u] == u && bit_test(interfere + (size_t)vr * words, u) &&
                                 mf->vregs[u].tier == TIER_STACK && mf->vregs[u].loc == slot_id) {
                                 conflict = 1;

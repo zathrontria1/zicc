@@ -556,6 +556,18 @@ IrInst *ir_build_unreachable(IrFunc *f, IrBlock *b);
 // Value list helpers
 void ir_vallist_push(IrFunc *f, IrValList *list, IrValId val);
 
+// Every instruction that reads each value, so finding a value's consumers does not
+// rescan the whole function. Each list follows block order and names an instruction once
+typedef struct {
+    uint32_t *first;   // value -> start of its readers in readers[]
+    uint32_t *count;   // value -> number of distinct reading instructions
+    IrInst **readers;
+    uint32_t value_count;
+} IrValueReaders;
+
+void ir_value_readers_build(IrValueReaders *vr, const IrFunc *f);
+void ir_value_readers_free(IrValueReaders *vr);
+
 // SSA rewriting, CFG, dominators, and use counts
 int ir_inst_uses_value(const IrInst *inst, IrValId value);
 void ir_block_replace_uses(IrBlock *b, IrValId old_val, IrValId new_val);

@@ -1048,6 +1048,115 @@ int ir_inst_uses_value(const IrInst *inst, IrValId vid)
     return 0;
 }
 
+// Record one value read, listing each reading instruction once per value
+static void note_value_read(IrValueReaders *vr, IrInst *inst, IrValId v, int fill)
+{
+    uint32_t n;
+
+    if (v >= vr->value_count) {
+        return;
+    }
+
+    // The counting pass only sizes each list, so repeats there just leave spare room
+    if (!fill) {
+        ++vr->count[v];
+        return;
+    }
+
+    n = vr->count[v];
+
+    if (n && vr->readers[vr->first[v] + n - 1u] == inst) {
+        return;
+    }
+
+    vr->readers[vr->first[v] + n] = inst;
+    vr->count[v] = n + 1u;
+}
+
+// Visit the same operands ir_inst_uses_value looks at
+static void note_inst_reads(IrValueReaders *vr, IrInst *inst, int fill)
+{
+    uint32_t k;
+
+    for (k = 0; k < inst->op_count; ++k) {
+        note_value_read(vr, inst, inst->ops[k], fill);
+    }
+
+    if (inst->op == IR_CALL) {
+        for (k = 0; k < inst->u.call.args.count; ++k) {
+            note_value_read(vr, inst, inst->u.call.args.items[k], fill);
+        }
+
+        note_value_read(vr, inst, inst->u.call.callee_val, fill);
+
+        if (inst->u.call.has_sret) {
+            note_value_read(vr, inst, inst->u.call.sret_ptr, fill);
+        }
+    } else if (inst->op == IR_BR) {
+        for (k = 0; k < inst->u.br.args.count; ++k) {
+            note_value_read(vr, inst, inst->u.br.args.items[k], fill);
+        }
+    } else if (inst->op == IR_COND_BR) {
+        for (k = 0; k < inst->u.cond_br.true_args.count; ++k) {
+            note_value_read(vr, inst, inst->u.cond_br.true_args.items[k], fill);
+        }
+
+        for (k = 0; k < inst->u.cond_br.false_args.count; ++k) {
+            note_value_read(vr, inst, inst->u.cond_br.false_args.items[k], fill);
+        }
+    }
+}
+
+void ir_value_readers_free(IrValueReaders *vr)
+{
+    free(vr->first);
+    free(vr->count);
+    free(vr->readers);
+    memset(vr, 0, sizeof *vr);
+}
+
+void ir_value_readers_build(IrValueReaders *vr, const IrFunc *f)
+{
+    uint32_t total = 0;
+    uint32_t v;
+    uint32_t bi;
+
+    ir_value_readers_free(vr);
+    vr->value_count = f->value_count;
+    vr->first = malloc((vr->value_count + 1u) * sizeof *vr->first);
+    vr->count = calloc(vr->value_count + 1u, sizeof *vr->count);
+
+    if (!vr->first || !vr->count) {
+        fputs("zicc: out of memory in ir_value_readers_build\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    for (bi = 0; bi < f->block_count; ++bi) {
+        for (IrInst *inst = f->blocks[bi]->first; inst; inst = inst->next) {
+            note_inst_reads(vr, inst, 0);
+        }
+    }
+
+    for (v = 0; v < vr->value_count; ++v) {
+        vr->first[v] = total;
+        total += vr->count[v];
+        vr->count[v] = 0;
+    }
+
+    vr->readers = malloc((total ? total : 1u) * sizeof *vr->readers);
+
+    if (!vr->readers) {
+        fputs("zicc: out of memory in ir_value_readers_build\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    for (bi = 0; bi < f->block_count; ++bi) {
+        for (IrInst *inst = f->blocks[bi]->first; inst; inst = inst->next) {
+            note_inst_reads(vr, inst, 1);
+        }
+    }
+}
+
 void ir_block_replace_uses(IrBlock *b, IrValId old_val, IrValId new_val)
 {
     IrInst *inst;
