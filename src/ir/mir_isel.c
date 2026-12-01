@@ -2429,7 +2429,7 @@ static int emit_bounded_shift(IselCtx *ic, const IrInst *inst)
     IrValId result = inst->result;
     const char *table;
 
-    if (!literal) {
+    if (!literal || (ic->parser && ic->parser->lut_synthesis_mode < OPT_LUT_SMALL)) {
         return 0;
     }
 
@@ -2600,13 +2600,18 @@ static void emit_crc8(IselCtx *ic, const IrInst *inst)
     uint32_t high_bit = 1u << (width * 8u - 1u);
     uint32_t mask = high_bit | (high_bit - 1u);
     uint32_t polynomial = (uint32_t)get_const_def(ic, inst->ops[1])->u.imm.u64;
+    int reflected = inst->u.crc.reflected != 0;
     const char *table;
 
     for (uint32_t i = 0; i < 256u; ++i) {
-        uint32_t value = i << ((width - 1u) * 8u);
+        uint32_t value = reflected ? i : (i << ((width - 1u) * 8u));
 
         for (uint32_t bit = 0; bit < 8u; ++bit) {
-            value = ((value << 1) ^ ((value & high_bit) ? polynomial : 0u)) & mask;
+            if (reflected) {
+                value = (value >> 1) ^ ((value & 1u) ? polynomial : 0u);
+            } else {
+                value = ((value << 1) ^ ((value & high_bit) ? polynomial : 0u)) & mask;
+            }
         }
 
         for (uint32_t byte = 0; byte < width; ++byte) {
@@ -2614,8 +2619,8 @@ static void emit_crc8(IselCtx *ic, const IrInst *inst)
         }
     }
 
-    table = add_rodata_table(ic, "crc_feedback", bytes, 256u * width);
-    emit_crc_index_input(ic, inst, words - 1u);
+    table = add_rodata_table(ic, reflected ? "crc_reflected" : "crc_feedback", bytes, 256u * width);
+    emit_crc_index_input(ic, inst, reflected ? 0u : (words - 1u));
     mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0xff));
     mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
 
@@ -2624,6 +2629,28 @@ static void emit_crc8(IselCtx *ic, const IrInst *inst)
     }
 
     mir_emit(ic->mf, ic->cur, M65_TAX, AM_IMP, MW_A16, mop_none());
+
+    if (reflected) {
+        if (words == 2u) {
+            emit_load_word_a(ic, inst->ops[0], 1);
+            mir_emit(ic->mf, ic->cur, M65_XBA, AM_IMP, MW_ANY, mop_none());
+            mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0xff));
+            mir_emit(ic->mf, ic->cur, M65_EOR, AM_LONG_X, MW_A16, mop_sym(table, 2, 0, 1));
+            emit_store_a_word(ic, inst->result, 1);
+
+            emit_middle_word(ic, inst->ops[0]);
+            mir_emit(ic->mf, ic->cur, M65_EOR, AM_LONG_X, MW_A16, mop_sym(table, 0, 0, 1));
+            emit_store_a_word(ic, inst->result, 0);
+        } else {
+            emit_load_word_a(ic, inst->ops[0], 0);
+            mir_emit(ic->mf, ic->cur, M65_XBA, AM_IMP, MW_ANY, mop_none());
+            mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0xff));
+            mir_emit(ic->mf, ic->cur, M65_EOR, AM_LONG_X, MW_A16, mop_sym(table, 0, 0, 1));
+            emit_store_a_word(ic, inst->result, 0);
+        }
+
+        return;
+    }
 
     if (words == 2u) {
         emit_middle_word(ic, inst->ops[0]);
@@ -7924,7 +7951,10 @@ static void emit_crc_index_input(IselCtx *ic, const IrInst *inst, uint32_t high_
     }
 
     emit_load_word_a(ic, inst->ops[0], high_word);
-    mir_emit(ic->mf, ic->cur, M65_XBA, AM_IMP, MW_ANY, mop_none());
+
+    if (!inst->u.crc.reflected) {
+        mir_emit(ic->mf, ic->cur, M65_XBA, AM_IMP, MW_ANY, mop_none());
+    }
 
     if (direct) {
         emit_tile_mem_op(ic, M65_EOR, MW_A8, &tile, 0, 0);
@@ -7940,7 +7970,8 @@ static const uint8_t *match_complemented_byte_table(const IselCtx *ic, const IrI
     const Symbol *symbol;
     AddrTile tile;
 
-    if (!ic->parser || ic->parser->no_indexed_operands || inst->type != IR_U8 ||
+    if (!ic->parser || ic->parser->no_indexed_operands ||
+        ic->parser->lut_synthesis_mode < OPT_LUT_SMALL || inst->type != IR_U8 ||
         !ic->byte_only[inst->result] || !is_foldable_byte_load(ic, inst->ops[0], inst, &tile) ||
         tile.kind != ADDR_TILE_SYM_IDX || !tile.is_far || tile.scale != 1u || tile.index_bias) {
         return NULL;
@@ -7992,7 +8023,7 @@ static int emit_complemented_byte_table(IselCtx *ic, const IrInst *inst)
     uint8_t bytes[32];
     const char *table;
 
-    if (!initializer) {
+    if (!initializer || (ic->parser && ic->parser->lut_synthesis_mode < OPT_LUT_SMALL)) {
         return 0;
     }
 

@@ -1413,7 +1413,11 @@ def build_image(args, output, log):
                         flags.append('--large-rom-objects')
                         flags.extend(sram.compiler_flags())
                         if args.binary64: flags.append('--binary64')
+                        if args.opt_level is not None: flags.append(f'-O{args.opt_level}')
                         if args.no_inline: flags.append('--no-inline')
+                        if args.loop_unroll is not None: flags.append(f'--loop-unroll={args.loop_unroll}')
+                        if args.lut_synthesis is not None: flags.append(f'--lut-synthesis={args.lut_synthesis}')
+                        if args.compiler_flag: flags.extend(args.compiler_flag)
                         if long_return: flags.append('--long-return')
                         if stage == 3:
                             flags += ['--long-calls', ','.join(sorted(runtime_symbols))]
@@ -1795,8 +1799,20 @@ def main(argv=None):
                    help='keep unlinked assembly and all object files for build diagnosis')
     p.add_argument('--compile-cache', type=Path, metavar='DIR',
                    help='reuse saved assembly when the source and its dependencies match (without --lto)')
+    p.add_argument('-O', dest='opt_level', choices=['0', '1', '2', '3', '4'],
+                   help='optimization preset for application C files (0-4, default 3; 4 enables --lto)')
     p.add_argument('--lto', action='store_true', help='allow the compiler to inline functions across C files after preprocessing each file')
     p.add_argument('--no-inline', action='store_true', help='inline an application function only when explicitly required')
+    p.add_argument('--loop-unroll', choices=['off', 'full', 'all'],
+                   help='loop unrolling mode for application C files')
+    p.add_argument('--no-loop-unroll', dest='loop_unroll', action='store_const', const='off',
+                   help='disable all loop unrolling for application C files')
+    p.add_argument('--lut-synthesis', choices=['off', 'small', 'all'],
+                   help='ROM lookup-table synthesis mode for application C files')
+    p.add_argument('--no-lut-synthesis', dest='lut_synthesis', action='store_const', const='off',
+                   help='disable compiler-synthesized ROM lookup tables for application C files')
+    p.add_argument('--compiler-flag', action='append', default=[],
+                   help='extra flag forwarded directly to zicc for application C files')
     p.add_argument('--fixed-interrupt-addressing', action='store_true', help='use DBR $7E and D $0000 for interrupt comparisons')
     p.add_argument('--assembly', type=Path, action='append', default=[], help='link a ca65 assembly file (ZICC_LONG_CALLS selects how C calls its entries)')
     p.add_argument('--input', type=Path, help='bundle fixed input for fgets and enable floating-point console formatting')
@@ -1807,6 +1823,8 @@ def main(argv=None):
                    help='required ExHiROM image size, 6144 or 8192 KiB')
     p.add_argument('--max-rom', type=int, help='maximum HiROM bytes, up to 4 MiB')
     args = p.parse_args(argv)
+    if args.opt_level == '4':
+        args.lto = True
     if not 256 <= args.stack_size <= 7936:
         p.error('--stack-size must be between 256 and 7936 bytes')
     if any(source.suffix != '.c' for source in args.sources): p.error('application inputs must be C translation units')

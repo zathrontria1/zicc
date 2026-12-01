@@ -29,8 +29,11 @@ flowchart TD
 | Function compilation | [ir_driver.c](../../src/ir/ir_driver.c) | Function assembly and runtime helper references |
 | Finalization | [program_emit.inc](../../src/codegen/program_emit.inc), [relax.c](../../src/relax.c) | Near-address relocations, imports, string data, and branches that fit their encodings |
 
-The driver in [main.c](../../src/main.c) owns command-line parsing and source
-loading. [ast.h](../../src/headers/ast.h) defines the AST and symbol types
+The driver in [main.c](../../src/main.c) owns command-line parsing,
+optimization preset/override selection (`-O0`..`-O4`, `--loop-unroll`,
+`--lut-synthesis`, and discrete `--no-*` toggles; see
+[optimization selection](optimization-selection.md)), and source loading.
+[ast.h](../../src/headers/ast.h) defines the AST and symbol types
 shared by the frontend and lowering. The compiler builds the IR passes under
 [src/ir](../../src/ir) as separate C translation units.
 

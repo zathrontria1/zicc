@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1552,6 +1553,100 @@ static void reset_compiler_state(void)
     ir_driver_reset_caches();
 }
 
+// Optimization switch table mapping CLI names to Parser disable fields and -O thresholds
+typedef struct {
+    const char *name; // positive feature name (e.g. "inline" -> --inline / --no-inline)
+    size_t no_field_offset; // byte offset of Parser.no_* field
+    int min_opt_level; // lowest -O level that enables this feature by default
+} OptToggleSpec;
+
+static const OptToggleSpec opt_toggle_specs[] = {
+    {"branch-relaxation", offsetof(Parser, no_branch_relaxation), 0},
+    {"strength-reduction", offsetof(Parser, no_strength_reduction), 1},
+    {"indexed-dpage", offsetof(Parser, no_indexed_dpage), 1},
+    {"direct-dpage", offsetof(Parser, no_direct_dpage), 1},
+    {"indexed-operands", offsetof(Parser, no_indexed_operands), 1},
+    {"known-values", offsetof(Parser, no_known_values), 1},
+    {"value-reuse", offsetof(Parser, no_value_reuse), 1},
+    {"dp-homes", offsetof(Parser, no_dp_homes), 1},
+    {"stack-frames", offsetof(Parser, no_stack_frames), 1},
+    {"line-passes", offsetof(Parser, no_line_passes), 1},
+    {"copy-selection", offsetof(Parser, no_copy_selection), 1},
+    {"loop-index-retention", offsetof(Parser, no_loop_index_retention), 2},
+    {"byte-shuffles", offsetof(Parser, no_byte_shuffles), 2},
+    {"store-fusion", offsetof(Parser, no_store_fusion), 2},
+    {"divmod-reuse", offsetof(Parser, no_divmod_reuse), 2},
+    {"register-loops", offsetof(Parser, no_register_loops), 2},
+    {"dp-summaries", offsetof(Parser, no_dp_summaries), 2},
+    {"index-elimination", offsetof(Parser, no_index_elimination), 2},
+    {"body-optimizations", offsetof(Parser, no_body_optimizations), 2},
+    {"inline", offsetof(Parser, no_inline), 2},
+    {"bank-specialization", offsetof(Parser, no_bank_specialization), 3},
+};
+
+static int match_opt_toggle(const char *arg, int *overrides)
+{
+    size_t count = sizeof opt_toggle_specs / sizeof opt_toggle_specs[0];
+    int disable = 0;
+    const char *feature = NULL;
+
+    if (!strncmp(arg, "--no-", 5)) {
+        disable = 1;
+        feature = arg + 5;
+    } else if (!strncmp(arg, "--", 2)) {
+        disable = 0;
+        feature = arg + 2;
+    } else {
+        return 0;
+    }
+
+    for (size_t k = 0; k < count; ++k) {
+        if (!strcmp(feature, opt_toggle_specs[k].name)) {
+            overrides[k] = disable ? 0 : 1;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void apply_opt_settings(Parser *p, int opt_level, const int *overrides,
+                               int loop_unroll_override, int lut_override)
+{
+    size_t count = sizeof opt_toggle_specs / sizeof opt_toggle_specs[0];
+
+    p->opt_level = opt_level;
+
+    for (size_t k = 0; k < count; ++k) {
+        int enabled = overrides[k] >= 0 ? overrides[k] : (opt_level >= opt_toggle_specs[k].min_opt_level);
+        int *no_field = (int *)((char *)p + opt_toggle_specs[k].no_field_offset);
+
+        *no_field = enabled ? 0 : 1;
+    }
+
+    if (loop_unroll_override >= 0) {
+        p->loop_unroll_mode = loop_unroll_override;
+    } else if (opt_level <= 1) {
+        p->loop_unroll_mode = OPT_LOOP_UNROLL_OFF;
+    } else if (opt_level == 2) {
+        p->loop_unroll_mode = OPT_LOOP_UNROLL_FULL;
+    } else {
+        p->loop_unroll_mode = OPT_LOOP_UNROLL_ALL;
+    }
+
+    p->no_loop_unroll = (p->loop_unroll_mode == OPT_LOOP_UNROLL_OFF);
+
+    if (lut_override >= 0) {
+        p->lut_synthesis_mode = lut_override;
+    } else if (opt_level <= 1) {
+        p->lut_synthesis_mode = OPT_LUT_OFF;
+    } else if (opt_level == 2) {
+        p->lut_synthesis_mode = OPT_LUT_SMALL;
+    } else {
+        p->lut_synthesis_mode = OPT_LUT_ALL;
+    }
+}
+
 static int compile_one(int argc, char **argv)
 {
     Parser *p = allocate(sizeof *p);
@@ -1569,13 +1664,22 @@ static int compile_one(int argc, char **argv)
     char packaged_include[2048];
     const char *include_directory = NULL, *dependency_path = NULL;
     FILE *dependencies = NULL;
+    int opt_level = 3; // default matches full single-file optimizations
+    int opt_overrides[sizeof opt_toggle_specs / sizeof opt_toggle_specs[0]];
+    int loop_unroll_override = -1;
+    int lut_override = -1;
+
+    for (size_t k = 0; k < sizeof opt_overrides / sizeof opt_overrides[0]; ++k) {
+        opt_overrides[k] = -1;
+    }
 
     if (argc < 4 || strcmp(argv[2], "-o")) {
         fputs("usage: zicc input.c -o output.s [-I include-directory] [--dependencies file] "
-              "[--binary64] [--large-rom-objects] [--c89-keywords] [--no-strength-reduction] "
-              "[--no-indexed-dpage] [--no-direct-dpage] [--no-indexed-operands] "
-              "[--no-loop-index-retention] [--no-known-values] [--no-byte-shuffles] "
-              "[--no-store-fusion] [--no-private-regions] [--no-value-reuse] "
+              "[-O0|-O1|-O2|-O3|-O4] [--loop-unroll=off|full|all] [--lut-synthesis=off|small|all] "
+              "[--no-lut-synthesis] [--binary64] [--large-rom-objects] [--c89-keywords] "
+              "[--no-strength-reduction] [--no-indexed-dpage] [--no-direct-dpage] "
+              "[--no-indexed-operands] [--no-loop-index-retention] [--no-known-values] "
+              "[--no-byte-shuffles] [--no-store-fusion] [--no-private-regions] [--no-value-reuse] "
               "[--no-branch-relaxation] [--no-divmod-reuse] [--no-register-loops] "
               "[--no-dp-counters] [--no-dp-homes] [--no-stack-frames] [--no-line-passes] "
               "[--no-register-cursors] [--no-dp-summaries] [--no-index-elimination] "
@@ -1621,46 +1725,23 @@ static int compile_one(int argc, char **argv)
             p->runtime_objects = argv[++i];
         else if (!strcmp(argv[i], "--near-wram-objects") && i + 1 < (unsigned)argc)
             p->near_wram_objects = argv[++i];
-        else if (!strcmp(argv[i], "--no-strength-reduction"))
-            p->no_strength_reduction = 1;
-        else if (!strcmp(argv[i], "--no-indexed-dpage"))
-            p->no_indexed_dpage = 1;
-        else if (!strcmp(argv[i], "--no-direct-dpage"))
-            p->no_direct_dpage = 1;
-        else if (!strcmp(argv[i], "--no-indexed-operands"))
-            p->no_indexed_operands = 1;
-        else if (!strcmp(argv[i], "--no-loop-index-retention"))
-            p->no_loop_index_retention = 1;
-        else if (!strcmp(argv[i], "--no-branch-relaxation"))
-            p->no_branch_relaxation = 1;
-        else if (!strcmp(argv[i], "--no-divmod-reuse"))
-            p->no_divmod_reuse = 1;
-        else if (!strcmp(argv[i], "--no-register-loops"))
-            p->no_register_loops = 1;
-        else if (!strcmp(argv[i], "--no-dp-homes"))
-            p->no_dp_homes = 1;
-        else if (!strcmp(argv[i], "--no-stack-frames"))
-            p->no_stack_frames = 1;
-        else if (!strcmp(argv[i], "--no-line-passes"))
-            p->no_line_passes = 1;
-        else if (!strcmp(argv[i], "--no-dp-summaries"))
-            p->no_dp_summaries = 1;
-        else if (!strcmp(argv[i], "--no-index-elimination"))
-            p->no_index_elimination = 1;
-        else if (!strcmp(argv[i], "--no-loop-unroll"))
-            p->no_loop_unroll = 1;
-        else if (!strcmp(argv[i], "--no-body-optimizations"))
-            p->no_body_optimizations = 1;
-        else if (!strcmp(argv[i], "--no-known-values"))
-            p->no_known_values = 1;
-        else if (!strcmp(argv[i], "--no-byte-shuffles"))
-            p->no_byte_shuffles = 1;
-        else if (!strcmp(argv[i], "--no-store-fusion"))
-            p->no_store_fusion = 1;
-        else if (!strcmp(argv[i], "--no-value-reuse"))
-            p->no_value_reuse = 1;
-        else if (!strcmp(argv[i], "--no-inline"))
-            p->no_inline = 1;
+        else if (argv[i][0] == '-' && argv[i][1] == 'O' && argv[i][2] >= '0' && argv[i][2] <= '4' &&
+                 argv[i][3] == '\0')
+            opt_level = argv[i][2] - '0';
+        else if (!strcmp(argv[i], "--no-loop-unroll") || !strcmp(argv[i], "--loop-unroll=off"))
+            loop_unroll_override = OPT_LOOP_UNROLL_OFF;
+        else if (!strcmp(argv[i], "--loop-unroll=full"))
+            loop_unroll_override = OPT_LOOP_UNROLL_FULL;
+        else if (!strcmp(argv[i], "--loop-unroll") || !strcmp(argv[i], "--loop-unroll=all"))
+            loop_unroll_override = OPT_LOOP_UNROLL_ALL;
+        else if (!strcmp(argv[i], "--no-lut-synthesis") || !strcmp(argv[i], "--lut-synthesis=off"))
+            lut_override = OPT_LUT_OFF;
+        else if (!strcmp(argv[i], "--lut-synthesis=small"))
+            lut_override = OPT_LUT_SMALL;
+        else if (!strcmp(argv[i], "--lut-synthesis") || !strcmp(argv[i], "--lut-synthesis=all"))
+            lut_override = OPT_LUT_ALL;
+        else if (match_opt_toggle(argv[i], opt_overrides))
+            continue;
         // Switches of retired legacy passes are still accepted so old scripts keep working
         else if (!strcmp(argv[i], "--no-dp-counters") || !strcmp(argv[i], "--no-register-cursors") ||
                  !strcmp(argv[i], "--no-region-homes") || !strcmp(argv[i], "--no-private-regions"))
@@ -1676,11 +1757,7 @@ static int compile_one(int argc, char **argv)
 
             lto_sources[lto_count++] = argv[++i];
             p->source_lto = 1;
-        } else if (!strcmp(argv[i], "--no-copy-selection"))
-            p->no_copy_selection = 1;
-        else if (!strcmp(argv[i], "--no-bank-specialization"))
-            p->no_bank_specialization = 1;
-        else if (!strcmp(argv[i], "--ir")) {
+        } else if (!strcmp(argv[i], "--ir")) {
             // Retain the spelling for build scripts written during the migration
         }
         else if (!strcmp(argv[i], "--ir-verify"))
@@ -1697,6 +1774,12 @@ static int compile_one(int argc, char **argv)
             fprintf(stderr, "unknown or incomplete option: %s\n", argv[i]);
             return EXIT_FAILURE;
         }
+    }
+
+    apply_opt_settings(p, opt_level, opt_overrides, loop_unroll_override, lut_override);
+
+    if (opt_level >= 4 && lto_count > 1) {
+        p->source_lto = 1;
     }
 
     p->binary64 = binary64_enabled;

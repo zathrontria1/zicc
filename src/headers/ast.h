@@ -332,6 +332,18 @@ enum {
     IR_DUMP_ALL = 3
 };
 
+enum {
+    OPT_LOOP_UNROLL_OFF = 0,
+    OPT_LOOP_UNROLL_FULL = 1,
+    OPT_LOOP_UNROLL_ALL = 2
+};
+
+enum {
+    OPT_LUT_OFF = 0,
+    OPT_LUT_SMALL = 1,
+    OPT_LUT_ALL = 2
+};
+
 typedef struct {
     EmbeddedRange *embeds;
     const char *path;
@@ -354,6 +366,9 @@ typedef struct {
     unsigned function_count, scope, loop_depth, parse_depth;
     Statement *current_switch;
     char unit[64];
+    int opt_level; // 0..4 optimization preset (default 3)
+    int loop_unroll_mode; // OPT_LOOP_UNROLL_*
+    int lut_synthesis_mode; // OPT_LUT_*
     int no_strength_reduction;
     int no_indexed_dpage;
     int no_direct_dpage;

@@ -10,11 +10,13 @@ and calling rules are in the [assembly reference](technical/operations.md).
 
 ## Cross-file optimization
 
-The builder normally compiles each C file on its own. Pass all your C files to
-`tools/build-rom.py` with `--lto` to let the compiler replace a call in one
-file with the function body from another. Each file still has its own macros
-and private names. The usual rules for automatic, hinted, forced and disabled
-inlining still apply. See [source LTO](technical/source-lto.md).
+The builder normally compiles each C file on its own (at `-O3` by default).
+Pass all your C files to `tools/build-rom.py` with `-O4` (or `--lto`) to let
+the compiler replace a call in one file with the function body from another.
+Each file still has its own macros and private names. The usual rules for
+automatic, hinted, forced and disabled inlining still apply. See
+[source LTO](technical/source-lto.md) and
+[optimization selection](technical/optimization-selection.md).
 
 ## Machine and storage
 

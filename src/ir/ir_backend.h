@@ -78,7 +78,7 @@ int ir_recover_scalar_slots(IrFunc *f);
 void ir_legalize(IrFunc *f, const Parser *p);
 void ir_known_optimize(IrFunc *f, const Parser *p);
 int ir_compress_wide_counters(IrFunc *f);
-int ir_collapse_counted_recurrences(IrFunc *f);
+int ir_collapse_counted_recurrences(IrFunc *f, const Parser *p);
 int ir_fold_crc_shift_chains(IrFunc *f);
 int ir_fold_periodic_stores(IrFunc *f);
 int ir_fold_rom_table_selects(IrFunc *f, const Parser *p);

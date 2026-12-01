@@ -13808,7 +13808,7 @@ static int collapse_byte_bit_count(IrFunc *f, IrBlock *body, IrBlock *pre, const
     return 1;
 }
 
-int ir_collapse_counted_recurrences(IrFunc *f)
+int ir_collapse_counted_recurrences(IrFunc *f, const Parser *p)
 {
     int uses_computed = 0;
 
@@ -13849,7 +13849,8 @@ int ir_collapse_counted_recurrences(IrFunc *f)
             continue;
         }
 
-        if (body->param_count == 2u && collapse_byte_bit_count(f, body, pre, test)) {
+        if (body->param_count == 2u && (!p || p->lut_synthesis_mode >= OPT_LUT_ALL) &&
+            collapse_byte_bit_count(f, body, pre, test)) {
             ir_cfg_simplify(f);
             return 1;
         }
@@ -14562,8 +14563,13 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
         return;
     }
 
+    int allow_full_unroll = !p || (!p->no_loop_unroll && !p->no_body_optimizations &&
+                                   p->loop_unroll_mode >= OPT_LOOP_UNROLL_FULL);
+    int allow_all_unroll = !p || (!p->no_loop_unroll && !p->no_body_optimizations &&
+                                  p->loop_unroll_mode >= OPT_LOOP_UNROLL_ALL);
+
     // Keep small fixed trips visible before cursor conversion loses the integer count
-    if (!p || (!p->no_loop_unroll && !p->no_body_optimizations)) {
+    if (allow_full_unroll) {
         while (unroll_small_constant_loop(f, 64u)) {
             changed = 1;
         }
@@ -14576,7 +14582,7 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
         return;
     }
 
-    if (!p || (!p->no_loop_unroll && !p->no_body_optimizations)) {
+    if (allow_all_unroll) {
         int expanded;
 
         do {
@@ -14610,7 +14616,7 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
     }
 
     for (i = 0; i < lcount; ++i) {
-        if ((!p || (!p->no_loop_unroll && !p->no_body_optimizations)) && unroll_strided_word_fill(f, p, &loops[i])) {
+        if (allow_all_unroll && unroll_strided_word_fill(f, p, &loops[i])) {
             changed = 1;
             continue;
         }
@@ -14625,12 +14631,12 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
             continue;
         }
 
-        if ((!p || (!p->no_body_optimizations && !p->no_loop_unroll)) && unroll_local_array_fill(f, &loops[i])) {
+        if (allow_full_unroll && unroll_local_array_fill(f, &loops[i])) {
             changed = 1;
             continue;
         }
 
-        if (p && !p->no_loop_unroll && !p->no_body_optimizations && widen_constant_array_fill(f, p, &loops[i])) {
+        if (p && allow_all_unroll && widen_constant_array_fill(f, p, &loops[i])) {
             if (do_licm) {
                 run_licm(f, &loops[i]);
             }
@@ -14667,7 +14673,7 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
             changed = 1;
         }
 
-        if ((!p || (!p->no_loop_unroll && !p->no_body_optimizations)) && unroll_counted_update(f, &loops[i])) {
+        if (allow_all_unroll && unroll_counted_update(f, &loops[i])) {
             changed = 1;
         }
 
@@ -14749,7 +14755,7 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
     }
 
     // Unroll tiny read-only pointer-scan loops by 2x
-    if (!p || (!p->no_loop_unroll && !p->no_body_optimizations)) {
+    if (allow_all_unroll) {
         collect_loops_with_preheaders(f, &loops, &lcount);
 
         for (i = 0; i < lcount; ++i) {

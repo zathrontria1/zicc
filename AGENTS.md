@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-- `src/` contains zicc, including preprocessing, parsing, and 65816 code generation in `src/codegen/`. See `docs/technical/architecture.md` for the pass pipeline and shared state map.
+- `src/` contains zicc: preprocessing and parsing in `src/`, translation-unit emission helpers in `src/codegen/`, and the ZIR/MIR optimization and 65816 code-generation pipeline in `src/ir/`. See `docs/technical/architecture.md` for the pass pipeline and `docs/technical/optimization-selection.md` for `-O0`..`-O4` and pass flags.
 - `runtime/` contains target startup and library code, `include/` exposes target C headers, and `linker/` holds ld65 memory layouts.
 - `samples/` contains example ROM sources and benchmarks. `assets/` holds console resources, `tests/` holds verification scripts and fixtures, and `tools/` contains build and analysis utilities. Find target and ABI details in `docs/operations.md`.
 
@@ -12,6 +12,7 @@ Run native Windows GNU Make from the repository root with MSVC (C17), cc65, and 
 
 - `make` builds the compiler, ROM utility, runtime library and target headers in `bin/`. Use `make samples` for the optional sample ROMs in `build/`.
 - `make check-prerequisites BINARY64=1` builds the fixtures for focused verification. `make smoke` builds only the dedicated link-smoke ROM and its dependencies.
+- `zicc` and `tools/build-rom.py` default to `-O3` and accept `-O0`..`-O4`, `--loop-unroll=off|full|all`, `--lut-synthesis=off|small|all`, and discrete `--no-*` / positive overrides (verified by `--suite opt-flags`).
 
 ## Coding Style
 

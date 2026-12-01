@@ -9,7 +9,9 @@ If you're changing the compiler, start with the
 fit together, then use the [development commands](#development-commands)
 to build it and the [verification guide](#verification) to check your change.
 To see why zicc chose an instruction, start with the C and assembly examples in
-the [optimization guide](optimizations.md). Its [implementation reference](technical/optimization-catalog.md)
+the [optimization guide](optimizations.md). For `-O0`..`-O4` presets and
+individual pass flags, see [optimization selection](technical/optimization-selection.md).
+Its [implementation reference](technical/optimization-catalog.md)
 points to the source code, tests and detailed reports for each change.
 
 ## Implementation milestones

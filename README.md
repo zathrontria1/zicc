@@ -77,6 +77,38 @@ assembly and a map showing where it placed the code and data. It also saves
 debugger labels and the details of each placement attempt. See
 [ROM building and allocation](docs/rom-allocation.md) for details.
 
+## Optimization levels
+
+Pass `-O0`, `-O1`, `-O2`, `-O3`, or `-O4` to `zicc` or `tools/build-rom.py` to
+choose how hard the compiler works to make your ROM faster (`-O3` is the
+default):
+
+- **`-O0`**: Turns off optional optimizations. Fastest to compile and easiest
+  to step through in a debugger, but the ROM will be much larger and slower.
+- **`-O1`**: Turns on basic, safe cleanups (direct-page homes, simple
+  peepholes, constant/value reuse, and indexed addressing) without growing
+  code size. Good for compact code and quick builds.
+- **`-O2`**: Turns on full loop, body, and inlining optimizations plus tiny
+  ROM lookup tables and small full-unrolled loops. Strong speed without big
+  ROM growth.
+- **`-O3`** *(default)*: Maximum single-file speed. Adds partial loop
+  unrolling, bank specialization, and larger synthesized ROM lookup tables
+  (such as 256-entry CRC and popcount tables).
+- **`-O4`**: Everything in `-O3`, plus cross-file source LTO (`--lto`) when
+  building multiple C files through `tools/build-rom.py`, letting the compiler
+  inline functions across `.c` files.
+
+```text
+python tools/build-rom.py src/main.c src/game.c -o build/game.raw -O2
+python tools/build-rom.py src/main.c src/game.c -o build/game.raw -O3 --no-lut-synthesis
+```
+
+You can still turn individual features on or off on top of any `-O` level
+(such as `--loop-unroll=off|full|all`, `--lut-synthesis=off|small|all`,
+`--no-inline`, or any discrete `--no-*` switch). For the exact per-level
+breakdown and every flag, see
+[Optimization selection and flags](docs/technical/optimization-selection.md).
+
 ## Target essentials
 
 - Integer sizes on the SNES can differ from those on your PC. `char` is

@@ -1072,8 +1072,13 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
     }
 
     // Phase 3 ZIR optimization pipeline: known -> cfg -> gvn/load-cse -> loops -> cleanup
-    fold_const_arg_calls(ir, p, 1);
-    ir_known_optimize(ir, p);
+    if (p->opt_level > 0) {
+        fold_const_arg_calls(ir, p, 1);
+    }
+
+    if (p->opt_level > 0 || !p->no_known_values) {
+        ir_known_optimize(ir, p);
+    }
 
     if (p->ir_verify && !ir_func_verify(ir, stderr)) {
         fprintf(stderr, "zicc --ir: ZIR verification failed after known %s\n",
@@ -1086,8 +1091,12 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
     {
         uint32_t blocks_before_cfg = ir->block_count;
         uint32_t before_gvn;
-        int gvn_changed;
+        int gvn_changed = 0;
         int ran_loops = 0;
+        int run_zir_opt = p->opt_level > 0 || !p->no_known_values || !p->no_value_reuse ||
+                          !p->no_body_optimizations || !p->no_strength_reduction ||
+                          p->loop_unroll_mode != OPT_LOOP_UNROLL_OFF ||
+                          p->lut_synthesis_mode != OPT_LUT_OFF;
 
         ir_cfg_simplify(ir);
 
@@ -1100,7 +1109,10 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         }
 
         before_gvn = count_zir_insts(ir);
-        gvn_changed = ir_gvn_optimize(ir, p);
+
+        if (p->opt_level > 0 || !p->no_value_reuse) {
+            gvn_changed = ir_gvn_optimize(ir, p);
+        }
 
         if (p->ir_verify && !ir_func_verify(ir, stderr)) {
             fprintf(stderr, "zicc --ir: ZIR verification failed after gvn %s\n",
@@ -1114,7 +1126,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
             loop_self_tail_calls(ir);
         }
 
-        if (ir_may_have_loops(ir)) {
+        if (run_zir_opt && ir_may_have_loops(ir)) {
             ran_loops = 1;
             ir_loops_optimize(ir, p);
         }
@@ -1128,7 +1140,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         }
 
         // Removing a branch can expose stores and loads in the same straight-line block
-        {
+        if (run_zir_opt) {
             uint32_t previous_insts;
             int unrolled;
             int skip_initial_straightline = !ran_loops && blocks_before_cfg == 1u &&
@@ -1141,29 +1153,35 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
                 previous_insts = count_zir_insts(ir);
 
                 if (!skip_initial_straightline) {
-                    ir_known_optimize(ir, p);
+                    if (p->opt_level > 0 || !p->no_known_values) {
+                        ir_known_optimize(ir, p);
+                    }
 
                     // Values both sides of a branch build are built once above it
                     if (!p->no_body_optimizations && ir->block_count > 1u) {
                         ir_hoist_shared_values(ir);
                     }
 
-                    ir_gvn_optimize(ir, p);
+                    if (p->opt_level > 0 || !p->no_value_reuse) {
+                        ir_gvn_optimize(ir, p);
+                    }
+
                     ir_cfg_simplify(ir);
                 }
 
                 skip_initial_straightline = 0;
                 has_loops = ir_may_have_loops(ir);
 
-                if (has_loops) {
+                if (has_loops && !p->no_body_optimizations) {
                     ir_fold_exact_binary32_loops(ir, p);
                 }
 
-                unrolled = has_loops && !p->no_loop_unroll && !p->no_body_optimizations &&
+                unrolled = has_loops && p->loop_unroll_mode >= OPT_LOOP_UNROLL_FULL &&
+                           !p->no_loop_unroll && !p->no_body_optimizations &&
                            ir_unroll_short_loops(ir);
 
                 if (has_loops && !p->no_strength_reduction && !p->no_body_optimizations &&
-                    ir_collapse_counted_recurrences(ir)) {
+                    ir_collapse_counted_recurrences(ir, p)) {
                     unrolled = 1;
                 }
 
@@ -1172,13 +1190,14 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
                     unrolled = 1;
                 }
 
-                if (fold_const_arg_calls(ir, p, 0)) {
+                if (p->opt_level > 0 && fold_const_arg_calls(ir, p, 0)) {
                     unrolled = 1;
                 }
 
                 // Preserve memory recurrences until the loop passes can collapse them
                 if (!unrolled && count_zir_insts(ir) >= previous_insts &&
-                    !p->no_loop_unroll && !p->no_body_optimizations && !p->no_value_reuse &&
+                    p->loop_unroll_mode >= OPT_LOOP_UNROLL_FULL && !p->no_loop_unroll &&
+                    !p->no_body_optimizations && !p->no_value_reuse &&
                     ir_forward_tested_loads(ir)) {
                     unrolled = 1;
                 }
@@ -1186,14 +1205,16 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         }
     }
 
-    if (!p->no_strength_reduction && !p->no_body_optimizations) {
+    if (p->lut_synthesis_mode >= OPT_LUT_ALL && !p->no_strength_reduction && !p->no_body_optimizations) {
         while (ir_fold_crc_shift_chains(ir)) {
         }
     }
 
-    if (!p->no_strength_reduction && !p->no_body_optimizations && !p->no_indexed_operands) {
+    if (p->lut_synthesis_mode >= OPT_LUT_SMALL && !p->no_strength_reduction &&
+        !p->no_body_optimizations && !p->no_indexed_operands) {
         while (ir_fold_periodic_stores(ir)) {
         }
+
         while (ir_fold_rom_table_selects(ir, p)) {
         }
     }
@@ -1203,7 +1224,9 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         ir_gvn_optimize(ir, p);
     }
 
-    ir_early_exit_optimize(ir, p);
+    if (p->opt_level > 0 || !p->no_body_optimizations) {
+        ir_early_exit_optimize(ir, p);
+    }
 
     {
         int has_loops = ir_may_have_loops(ir);
@@ -1368,7 +1391,9 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
     }
 
     // Move single-use reads next to their only use so selection can fold them
-    ir_sink_single_use_loads(ir);
+    if (p->opt_level > 0 || !p->no_body_optimizations) {
+        ir_sink_single_use_loads(ir);
+    }
 
     // Paths that already proved a returned flag return 1, so the flag need not outlive the test
     if (!p->no_body_optimizations) {
@@ -1392,7 +1417,10 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
     }
 
     resolve_callback_targets(ir, cb);
-    ir_apply_private_abi(ir, p);
+
+    if (p->opt_level > 0) {
+        ir_apply_private_abi(ir, p);
+    }
 
     if (p->ir_verify && !ir_func_verify(ir, stderr)) {
         fprintf(stderr, "zicc --ir: ZIR verification failed after final cleanup %s\n",
@@ -1427,7 +1455,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
 
     frame_address_visible |= ir->exposes_inlined_frame;
 
-    if (!frame_address_visible) {
+    if (!frame_address_visible && p->opt_level > 0) {
         mir_fold_near_tail_calls(mf, p);
     }
 

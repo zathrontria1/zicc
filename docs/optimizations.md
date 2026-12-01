@@ -18,12 +18,40 @@ In the conditions below, **private** means a local value whose storage cannot be
 accessed through another pointer or function. A value is **live** while later
 code may still read it.
 
-Quick navigation: [values](#values-and-control-flow),
+Quick navigation: [selecting optimizations](#selecting-optimizations),
+[values](#values-and-control-flow),
 [arithmetic](#arithmetic-and-comparisons), [memory](#memory-accesses-and-copies),
 [loops](#loops-and-induction), [frames](#registers-frames-and-private-storage),
 [calls](#calls-banks-and-whole-program-selection),
 [final assembly](#final-assembly-and-code-layout),
 [caller and instruction checks](#shortcuts-found-from-callers-and-final-instructions).
+
+## Selecting optimizations
+
+By default, zicc compiles at **`-O3`** (full single-file optimization). You
+can pick a preset with `-O0` through `-O4` on either `zicc` or
+`tools/build-rom.py`:
+
+- **`-O0`**: Skips optional optimization passes so assembly is easy to read
+  and debug (mandatory lowering and branch relaxation stay on).
+- **`-O1`**: Enables cheap, size-friendly optimizations (direct-page homes,
+  peepholes, known values, GVN, strength reduction, indexed addressing) with
+  no loop unrolling or ROM table synthesis.
+- **`-O2`**: Adds full body/loop optimizations, inlining, small constant-trip
+  full unrolling (`--loop-unroll=full`), and small ROM tables
+  (`--lut-synthesis=small`).
+- **`-O3`** *(default)*: Adds partial loop unrolling (`--loop-unroll=all`),
+  bank specialization, and larger synthesized ROM lookup tables
+  (`--lut-synthesis=all`, including 256-entry CRC and popcount tables).
+- **`-O4`**: Same as `-O3`, and also enables cross-file source LTO (`--lto`)
+  when compiling multiple C files together.
+
+Any discrete flag (such as `--no-loop-unroll`, `--loop-unroll=full`,
+`--no-lut-synthesis`, `--lut-synthesis=small`, `--no-inline`, or any
+`--no-<feature>` / `--<feature>` toggle) overrides the chosen `-O` preset
+regardless of command-line order. See
+[Optimization selection and flags](technical/optimization-selection.md) for
+the full preset table and every switch.
 
 ## Values and control flow
 

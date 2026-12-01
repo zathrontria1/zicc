@@ -116,7 +116,7 @@ typedef enum {
     IR_NEG,
     IR_NOT,
     IR_POPCOUNT8,
-    IR_CRC8, // Eight left shifts with polynomial feedback
+    IR_CRC8, // Eight shifts (MSB-first or reflected LSB-first) with polynomial feedback
     IR_TABLE_LOOKUP, // Read an immutable byte or word using a masked input or a byte offset
 
     // Floating-point arithmetic
@@ -267,6 +267,10 @@ struct IrInst {
         struct {
             uint64_t u64;
         } imm;
+
+        struct {
+            uint8_t reflected; // 0 = MSB-first left shift, 1 = reflected LSB-first right shift
+        } crc;
 
         struct {
             const uint8_t *bytes;

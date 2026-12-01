@@ -56,6 +56,7 @@ SUITES = [
     ('decimal', []),
     ('codegen-optimizations', []),
     ('correlated-branches', []),
+    ('opt-flags', []),
     ('ir', []),
 ]
 
