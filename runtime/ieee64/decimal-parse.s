@@ -8,10 +8,10 @@
 .a16
 .i16
 .importzp __arith_lhs
-.import _decimal__match, _errno
+.import __decimal__match, errno
 .import __ieee64_decimal_estimate, __ieee64_decimal_refine_signed, __ieee64_hexparse
 .import __fp_overflow, __fp_tiny, __fp_exceptions, __fp_round_mode
-.export __ieee64_parse_decimal, _strtod, _strtold
+.export __ieee64_parse_decimal, strtod, strtold
 ORIG=1
 ENDPTR=5
 SAVED=7
@@ -112,7 +112,7 @@ K=__dp_scratch+28
     pha
     lda a:SAVED,y
     pha
-    jsr .loword(_decimal__match)
+    jsr .loword(__decimal__match)
     sta z:K
     tsc
     clc
@@ -123,8 +123,8 @@ K=__dp_scratch+28
 .endmacro
 .segment "CODE"
 __ieee64_parse_decimal:
-_strtold:
-_strtod:
+strtold:
+strtod:
     sta z:K
     phy
     tsc
@@ -478,17 +478,17 @@ _strtod:
     bne @signed_result
 @range_error:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     bra @signed_result
 @overflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     jsr .loword(@result_sign)
     jsr .loword(__fp_overflow)
     bra @return
 @underflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     jsr .loword(@result_sign)
     jsr .loword(__fp_tiny)
     bra @return

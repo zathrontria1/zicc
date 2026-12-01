@@ -301,7 +301,7 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
         if (!strcmp(s, ":")) {
             char name[128];
 
-            snprintf(name, sizeof name, "cg_%s_relax_anon_%zu", unit, ++anon);
+            snprintf(name, sizeof name, "__cg_%s_relax_anon_%zu", unit, ++anon);
             line->label = copy_text(name, strlen(name));
             line->anonymous = 1;
         } else if ((p = strchr(s, '=')) != NULL) {
@@ -515,7 +515,7 @@ static void fold_named(Layout *layout)
             if (line->placement != a->placement || !line->in_code)
                 break;
             if (line->kind == LABEL) {
-                if (line->refs || strncmp(line->label, "cg_", 3))
+                if (line->refs || strncmp(line->label, "__cg_", 5))
                     break;
 
                 continue;
@@ -792,7 +792,7 @@ static size_t bit_test_successor(Layout *layout, size_t start)
             return i;
 
         if (l->kind == LABEL) {
-            if (l->refs || (strncmp(l->label, "cg_", 3) && strncmp(l->label, "__inlined_", 10)))
+            if (l->refs || (strncmp(l->label, "__cg_", 5) && strncmp(l->label, "__inlined_", 10)))
                 return SIZE_MAX;
         } else {
             const char *p = l->text;

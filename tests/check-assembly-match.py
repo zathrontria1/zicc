@@ -42,7 +42,7 @@ add('int-max-live-interrupts',b'A'*32767+b'\0',b'a'*32767+b'\0')
 
 def vector(name,values):return 'const unsigned '+name+'['+str(len(values))+']={'+','.join(str(v) for v in values)+'};\n'
 SOURCE=r'''
-int decimal__match(const char * __far,const char * __far);
+int __decimal__match(const char * __far,const char * __far);
 extern const char match_rom_s[128],match_rom_w[128];
 void loop_interrupt_enable(void);void loop_interrupt_disable(void);
 unsigned case_id,irq_status;
@@ -60,7 +60,7 @@ const char * __far word(unsigned k){if(k==1)return match_rom_w;if(k==2)return (c
 '''+vector('sk',[x['sk'] for x in CASES])+vector('wk',[x['wk'] for x in CASES])+vector('expected',[x['result'] for x in CASES])+f'''
 int main(void){{for(case_id=0;case_id<{len(CASES)};++case_id){{
  if(case_id=={IRQ_CASE})loop_interrupt_enable();
- if(decimal__match(source(sk[case_id]),word(wk[case_id]))!=expected[case_id])return 1;
+ if(__decimal__match(source(sk[case_id]),word(wk[case_id]))!=expected[case_id])return 1;
  if(case_id=={IRQ_CASE})loop_interrupt_disable();
  }}if(!irqs||!nmis)return 2;return 0;}}
 '''
@@ -72,8 +72,8 @@ def build():
     source.write_text('#define ZICC_ALL_C_REFERENCE 1\n' + (ROOT / 'runtime/ieee32/decimal.c').read_text())
     c.run([ROOT/'build/zicc.exe',source,'-o',source.with_suffix('.s'),'-I',ROOT/'include','--runtime-objects','dec_digits,dec_n,dec_scale,dec_output'])
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',source.with_suffix('.o'),source.with_suffix('.s')])
-    assert '_decimal__match:' in source.with_suffix('.s').read_text()
-    fixture=OUT/'rom.s';fixture.write_text('.export _match_rom_s,_match_rom_w\n.segment "RODATA"\n_match_rom_s: .res 128,0\n_match_rom_w: .res 128,0\n')
+    assert '__decimal__match:' in source.with_suffix('.s').read_text()
+    fixture=OUT/'rom.s';fixture.write_text('.export match_rom_s,match_rom_w\n.segment "RODATA"\nmatch_rom_s: .res 128,0\nmatch_rom_w: .res 128,0\n')
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',fixture.with_suffix('.o'),fixture])
     enable=OUT/'enable.o';c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',enable,ROOT/'tests/far_loop_interrupts.s'])
     report={}
@@ -93,7 +93,7 @@ def lua_bytes(b):
 
 def worker(mode,region):
     directory=OUT/mode;home=directory/region;home.mkdir(exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
     vectors='{'+','.join('{s='+lua_bytes(x['s'])+',w='+lua_bytes(x['w'])+',result='+str(x['result'])+',reads='+str((3 if mode=='reference' else 2)*x['iterations']+int(x['matched']))+'}' for x in CASES)+'}'
     script=f'''local vectors={vectors}
 local calls,returns,depth,nested,entries,interrupt_returns,live=0,0,0,0,0,0,0
@@ -124,7 +124,7 @@ emu.addMemoryCallback(function()
    returns=returns+1;record=nil
   end,emu.callbackType.exec,target,target)
  end
-end,emu.callbackType.exec,{sy['decimal__match']},{sy['decimal__match']})
+end,emu.callbackType.exec,{sy['__decimal__match']},{sy['__decimal__match']})
 '''
     # The IR may read a masked byte as a word, so its second byte belongs to the same read
     if os.environ.get('ZICC_IR') == '1' and mode == 'reference':
@@ -159,7 +159,7 @@ end,emu.callbackType.exec,{sy[name]&65535},{sy[name]&65535})
  assert(entries==interrupt_returns and depth==0 and nested>0 and live>0,'interrupt coverage')
  emu.log('TIMINGS '..table.concat(timings,','))
  emu.log('PASS {mode} {region} cases='..calls..' interrupts='..entries..' live='..live..' nested='..nested);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     core=Core(home)
     try:

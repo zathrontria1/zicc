@@ -5,9 +5,9 @@
 
 .import __fp_round_mode, __fp_exceptions, __fp_raise
 .export __fp_round_increment, __fp_overflow, __fp_tiny
-.export _fegetround, _fesetround, _fetestexcept, _feclearexcept, _feraiseexcept
-.export _fegetexceptflag, _fesetexceptflag, _fegetenv, _feholdexcept
-.export _fesetenv, _feupdateenv
+.export fegetround, fesetround, fetestexcept, feclearexcept, feraiseexcept
+.export fegetexceptflag, fesetexceptflag, fegetenv, feholdexcept
+.export fesetenv, feupdateenv
 .importzp __arith_lhs
 
 .segment "CODE"
@@ -91,10 +91,10 @@ __fp_tiny:
     stx z:__arith_lhs+6
     rts
 
-_fegetround:
+fegetround:
     lda f:__fp_round_mode
     rts
-_fesetround:
+fesetround:
     cpx #4
     bcs invalid_mode
     txa
@@ -103,26 +103,26 @@ _fesetround:
 invalid_mode:
     lda #1
     rts
-_fetestexcept:
+fetestexcept:
     txa
     and f:__fp_exceptions
     rts
-_feclearexcept:
+feclearexcept:
     txa
     eor #$ffff
     and f:__fp_exceptions
     sta f:__fp_exceptions
     jmp .loword(success)
-_feraiseexcept:
+feraiseexcept:
     txa
     and #31
     jsr .loword(__fp_raise)
     jmp .loword(success)
-_fegetexceptflag:
+fegetexceptflag:
     and f:__fp_exceptions
     sta a:0,x
     jmp .loword(success)
-_fesetexceptflag:
+fesetexceptflag:
     and #31
     pha
     and a:0,x
@@ -134,24 +134,24 @@ _fesetexceptflag:
     txa
     jsr .loword(__fp_raise)
     jmp .loword(success)
-_fegetenv:
+fegetenv:
     lda f:__fp_round_mode
     xba
     ora f:__fp_exceptions
     sta a:0,x
     jmp .loword(success)
-_feholdexcept:
-    jsr .loword(_fegetenv)
+feholdexcept:
+    jsr .loword(fegetenv)
     sta f:__fp_exceptions
     rts
-_feupdateenv:
+feupdateenv:
     lda f:__fp_exceptions
     pha
-    jsr .loword(_fesetenv)
+    jsr .loword(fesetenv)
     pla
     jsr .loword(__fp_raise)
     jmp .loword(success)
-_fesetenv:
+fesetenv:
     lda #0
     cpx #0
     beq restore_env

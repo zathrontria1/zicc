@@ -61,10 +61,10 @@ def main():
             raw = c.OUT/f'mode-{int(binary64)}-{stage}.raw'
             c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--stage', str(stage),
                    '-o', raw], timeout=120, binary64=binary64)
-            labels = {name.removeprefix('_'): int(address, 16) for address, name in re.findall(
+            labels = {name.removeprefix('__id_'): int(address, 16) for address, name in re.findall(
                 r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-            assert ('_ieee64_format' in labels) == binary64
-            assert ('decimal__dec_format_raw_spec' in labels) != binary64
+            assert ('__ieee64_format' in labels) == binary64
+            assert ('__decimal__dec_format_raw_spec' in labels) != binary64
             rom = raw.with_suffix('.sfc')
             c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
             c.emulate(rom, labels, 0)

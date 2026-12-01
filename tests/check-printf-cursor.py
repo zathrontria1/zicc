@@ -29,17 +29,16 @@ HELPER=r'''
 .setcpu "65816"
 .a16
 .i16
-.import _printf
-.export _arm,cursor_read_probe,cursor_float_probe,__vector_nmi,__nmi_entry,nmi_entry,cursor_nmi,nmi_count
+.import printf
+.export arm,cursor_read_probe,cursor_float_probe,__vector_nmi,__nmi_entry,cursor_nmi,nmi_count
 __nmi_entry = __vector_nmi
-nmi_entry = __vector_nmi
 .segment "BSS"
 phase: .res 2
 nmi_count: .res 2
 .segment "RODATA"
 inner: .byte "!",0
 .segment "CODE"
-_arm:
+arm:
     stx a:.loword(phase)
     rts
 cursor_read_probe:
@@ -110,7 +109,7 @@ cursor_nmi:
 .a16
     pea .bankbyte(inner)
     pea .loword(inner)
-    jsr .loword(_printf)
+    jsr .loword(printf)
     plx
     plx
     inc a:.loword(nmi_count)
@@ -148,12 +147,12 @@ def build():
     c.run=link
     c.compile_case('cursor',SOURCE,console=True,extra_objects=[helper.with_suffix('.o'),*[ROOT/'build'/(n+'.o') for n in ('arithmetic','integers','ieee_engine','tables','io','decimal')]])
     assembly=(OUT/'cursor.s').read_text()
-    wrapper=assembly.split('_emit_char:\n',1)[1].split('__size_emit_char',1)[0]
-    assert '_printf' in wrapper and 'plx' not in wrapper,wrapper
+    wrapper=assembly.split('emit_char:\n',1)[1].split('__size_emit_char',1)[0]
+    assert 'printf' in wrapper and 'plx' not in wrapper,wrapper
 
 def worker(region):
     stem=OUT/'cursor';home=OUT/region;home.mkdir(exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     script='''local output=''
 local entries,returns,nmis,nmi_returns,floats=0,0,0,0,0
 local pending,registered={},{}
@@ -171,8 +170,8 @@ local function text(p)local s='';for i=0,127 do local b=emu.read((p+i)&0xffffff,
 end,emu.callbackType.exec,{sy['main']},{sy['main']})
 emu.addMemoryCallback(function()
  output=output..string.char(emu.getState()['cpu.x']&255)
-end,emu.callbackType.exec,{sy['console_putc']},{sy['console_putc']})
-emu.addMemoryCallback(function()floats=floats+1 end,emu.callbackType.exec,{sy['_ieee64_format']},{sy['_ieee64_format']})
+end,emu.callbackType.exec,{sy['__console_putc']},{sy['__console_putc']})
+emu.addMemoryCallback(function()floats=floats+1 end,emu.callbackType.exec,{sy['__ieee64_format']},{sy['__ieee64_format']})
 emu.addMemoryCallback(function()
  local s=emu.getState();entries=entries+1
  local fmt=text(word(s['cpu.sp']+3)|(word(s['cpu.sp']+5)<<16));assert(expected[fmt]~=nil,'format '..fmt)
@@ -205,9 +204,9 @@ emu.addMemoryCallback(function()
  assert(output=='!<1.5|-2%>F=!2ZA1.5|-2%ZAZQ?OKA','text '..output)
  assert(entries==10 and returns==10 and floats==5,'work counts');assert(nmis==2 and nmi_returns==2 and word({sy['nmi_count']})==2,'NMI counts')
  same({sy['console_format_pointer']},{{[0]=0x23,0x45,0x67,0x89}})
- for i=1,#output do local cell=(i-1)//2*2+((i-1)%2)*2048;assert(emu.read(({sy['console_map']&0x1ffff}+cell)&0x1ffff,emu.memType.snesWorkRam,false)==(string.byte(output,i)*2)&255,'tilemap')end
+ for i=1,#output do local cell=(i-1)//2*2+((i-1)%2)*2048;assert(emu.read(({sy['__console_map']&0x1ffff}+cell)&0x1ffff,emu.memType.snesWorkRam,false)==(string.byte(output,i)*2)&255,'tilemap')end
  emu.log('PASS {region} printf='..entries..' floats='..floats..' nested-NMI='..nmis);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     core=Core(home)
     try:

@@ -6,9 +6,9 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _decimal__match
+.export __decimal__match
 .segment "CODE"
-_decimal__match:
+__decimal__match:
     phy
     lda 5,s
     sta z:__dp_scratch
@@ -48,4 +48,4 @@ _decimal__match:
     tya
     ply
     rts
-__size_decimal__match = * - _decimal__match
+__size_decimal__match = * - __decimal__match

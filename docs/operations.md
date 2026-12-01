@@ -543,7 +543,7 @@ far pointer to reach data stored in ROM or in the other RAM bank.
 - `%f` and `%g` require the floating console build (`CALC=1`). The basic console
   does not link the floating library.
 - Success returns the number of emitted characters. Unsupported conversions or
-  excessive width/precision print `?`, set `console_error=1` and return -1.
+  excessive width/precision print `?`, set `__console_error=1` and return -1.
 - Dynamic `*` widths/precision, `+`, space and `#` flags, octal conversions,
   `%e`, `%a`, `%p`, `%n` and wide characters are unsupported.
 
@@ -748,6 +748,23 @@ Check this list before porting existing C code:
   characters; `%e`, `%a`, `%p`, and `%n` format specifiers in `printf`/`sprintf`;
   and original-C source stepping in debuggers (debug labels map to emitted
   assembly).
+
+## Symbol names
+
+- C functions and variables reach ca65 and ld65 under their source names, with no ABI prefix.
+  `main` is `main`, `strlen` is `strlen`, and ca65 assembly written for a C program exports
+  and imports the same plain names (`.export blit`, `.import frame_count`).
+- Everything the compiler or runtime owns starts with `__`: arithmetic helpers (`__mul16`),
+  startup and vectors (`__reset_entry`, `__vector_nmi`), generated labels (`__cg_*`,
+  `__str_*`, `__return_*`), and file-scope `static` names (`__<unit>__<name>`). Do not
+  define your own `__` names.
+- ca65 has no way to quote a symbol, so a C name that ca65 reads as an opcode or register
+  (`a`, `x`, `y`, `s`, `z`, `f` and the mnemonics such as `inc`, `lda` and `jsr`, in any case)
+  is emitted as `__id_<name>`. Assembly that talks to such a C name must use the escaped
+  spelling. The debugger symbol files show the source name.
+- Standard library functions are plain names too. A program can supply its own `memcpy` or
+  `strlen` object and the linker uses the first definition it finds, so the program's version wins
+  over the library copy. Calls the compiler knows how to expand inline are not redirected.
 
 ## Debugging and current limits
 

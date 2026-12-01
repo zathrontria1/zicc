@@ -3,14 +3,14 @@
 .a16
 .i16
 .ifdef ZICC_BINARY64
-.export _fabs
+.export fabs
 .importzp __arith_lhs
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
 .endif
 
 .segment "CODE"
-_fabs:
+fabs:
     lda 3+LIBC_RETURN_EXTRA,s
     sta z:__arith_lhs
     lda 5+LIBC_RETURN_EXTRA,s

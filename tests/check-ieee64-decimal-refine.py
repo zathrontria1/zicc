@@ -51,7 +51,7 @@ def main():
     _, plain, _ = c.compile_case('plain', 'int main(void){return 0;}')
     _, archive, labels = c.compile_case('archive', 'int main(void){return 0;}', extra_objects=[ROOT/'build/libc.a'])
     assert plain.read_bytes() == archive.read_bytes()
-    assert '_ieee64_decimal_refine' not in labels and 'ieee64_dec_digits' not in labels
+    assert '__ieee64_decimal_refine' not in labels and '__ieee64_dec_digits' not in labels
     source = c.OUT/'main.c'
     source.write_text('int refine_probe(void);int main(void){return refine_probe();}\n')
     for stage in (1, 3, 4):
@@ -59,8 +59,8 @@ def main():
         estimate = 'jsr .loword(__ieee64_decimal_estimate)' if stage == 1 else 'jsl __ieee64_decimal_estimate'
         ret = 'rtl' if stage == 4 else 'rts'
         lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                 '.import __ieee64_decimal_refine, __ieee64_decimal_estimate', '.export _refine_probe, _refine_after',
-                 '.segment "CODE"', '_refine_probe:', 'phy']
+                 '.import __ieee64_decimal_refine, __ieee64_decimal_estimate', '.export refine_probe, refine_after',
+                 '.segment "CODE"', 'refine_probe:', 'phy']
         for i, (digits, exp, seed, expected) in enumerate(CASES):
             initial = int(digits) if seed is None else seed
             for off in (0, 2, 4, 6):
@@ -73,15 +73,15 @@ def main():
                       f'lda #.bankbyte(text_{i}_end)', 'sta z:__arith_lhs+14',
                       f'lda #${exp&65535:04x}', 'sta z:__arith_lhs+16',
                       f'lda #${(exp>>16)&65535:04x}', 'sta z:__arith_lhs+18',
-                      'ldy #$5aa5', call, 'jsr .loword(_refine_after)']
-        lines += ['lda #0', 'ply', ret, '_refine_after:', 'rts', '.segment "RODATA"']
+                      'ldy #$5aa5', call, 'jsr .loword(refine_after)']
+        lines += ['lda #0', 'ply', ret, 'refine_after:', 'rts', '.segment "RODATA"']
         for i, (digits, _, _, _) in enumerate(CASES):
             lines += [f'text_{i}: .byte "{digits}"', f'text_{i}_end:']
         driver = c.OUT/f'driver-{stage}.s'
         driver.write_text('\n'.join(lines)+'\n')
         raw = c.OUT/f'refine-{stage}.raw'
         c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--assembly', driver, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
         checks = f'''
@@ -92,7 +92,7 @@ emu.addMemoryCallback(function()
  local got=word(0)|(word(2)<<16)|(word(4)<<32)|(word(6)<<48)
  require_value(s['cpu.y']==0x5aa5 and expected[calls]==got,'refine '..calls..' got '..got..' expected '..tostring(expected[calls]))
 end,emu.callbackType.exec,{sy['refine_after']},{sy['refine_after']})
-emu.addMemoryCallback(function()require_value(calls=={len(CASES)},'refine call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()require_value(calls=={len(CASES)},'refine call count')end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
         # The two halfway-underflow cases dominate this ROM's cycle budget
         c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=60)

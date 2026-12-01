@@ -114,8 +114,8 @@ def main():
     for stage in (1,3,4):
         raw=c.OUT/f'ieee64-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',driver,kernel,'--stage',str(stage),'-o',raw],timeout=120)
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-        for name in ('_dadd','_dsub','_dmul','_ddiv','_dcmp','_fnptr64_compute','_fnptr64_var_calc'):assert name in sy,name
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        for name in ('__dadd','__dsub','__dmul','__ddiv','__dcmp','__fnptr64_compute','__fnptr64_var_calc'):assert name in sy,name
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         checks=['local once=false','emu.addMemoryCallback(function()',' if once then return end',' once=true']
         for name,value in EXPECTED.items():
@@ -125,7 +125,7 @@ def main():
         for name,value in (('narrow_float',1.5),('mixed_narrow',2.75),('mixed_float_call',-0.75),('literal_array',3.5)):
             for i,byte in enumerate(struct.pack('<f',value)):
                 checks.append(f" require_value(emu.read({(sy[name]&0x1ffff)+i},emu.memType.snesWorkRam,false)=={byte},'{name} byte {i}')")
-        checks.append(f"end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})")
+        checks.append(f"end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})")
         c.emulate(rom,sy,0,extra_checks='\n'.join(checks))
     print('PASS: binary64 arithmetic, comparisons, calls and callbacks in LoROM and banked stages 3/4')
 

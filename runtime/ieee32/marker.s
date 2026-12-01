@@ -2,6 +2,6 @@
 .a16
 .i16
 .segment "CODE"
-.export ieee32_marker
-ieee32_marker:
+.export __ieee32_marker
+__ieee32_marker:
     rts

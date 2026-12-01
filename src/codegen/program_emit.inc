@@ -176,7 +176,7 @@ static void interrupt_lvalues(Expr *e, int access)
         }
 
         if (s && !s->owner && !s->function && !s->dpage && !s->type.banked)
-            code("; interrupt lvalue _%s\n", s->asm_name);
+            code("; interrupt lvalue %s\n", s->asm_name);
     }
 
     interrupt_lvalues(e->left,
@@ -360,7 +360,7 @@ static void resolve_near_memcpy(Parser *p)
             same_type(result, value_type(s->params[0])) && source.base == TY_VOID &&
             source.pointers == 1 && !far_pointer(source) && object_constant(pointed_type(source)) &&
             count.base == TY_INT && !count.pointers && count.is_unsigned)
-            strcpy(s->asm_name, "_zicc_memcpy_near");
+            strcpy(s->asm_name, "__zicc_memcpy_near");
     }
 }
 
@@ -389,14 +389,14 @@ static void emit_sram_object(Symbol *s)
         if (alignment(s->type) == 2)
             code(".align 2\n");
         if (!part)
-            code("_%s:\n", s->asm_name);
+            code("%s:\n", s->asm_name);
 
         code("    .res %u\n", bytes);
         remaining -= bytes;
     }
 
     if (!s->internal) {
-        code(".export _%s\n", s->asm_name);
+        code(".export %s\n", s->asm_name);
         code("__zicc_sram_window_%s = %u\n.export __zicc_sram_window_%s: absolute\n", s->asm_name,
              bank, s->asm_name);
         code("__zicc_sram_bound_%s = %u\n.export __zicc_sram_bound_%s: far\n", s->asm_name,
@@ -459,11 +459,15 @@ static void emit_program(FILE *out, Parser *p)
         if (s->owner || !s->defined)
             continue;
 
-        code("; debug symbol _%s %s\n", s->asm_name,
-             s->internal && !strncmp(s->asm_name, "__lto_", 6) ? s->asm_name + 2 : s->asm_name);
+        // Escaped and file-local names show the name the user wrote
+        code("; debug symbol %s %s\n", s->asm_name,
+             !strncmp(s->asm_name, ZICC_ESCAPE_PREFIX, strlen(ZICC_ESCAPE_PREFIX))
+                 ? s->asm_name + strlen(ZICC_ESCAPE_PREFIX)
+             : s->internal && !strncmp(s->asm_name, "__", 2) ? s->asm_name + 2
+                                                              : s->asm_name);
     }
 
-    code(".setcpu \"65816\"\n.a16\n.i16\n.import main_exit\n");
+    code(".setcpu \"65816\"\n.a16\n.i16\n.import __main_exit\n");
 
     for (i = 0; i < p->symbol_count; ++i) {
         Symbol *s = &p->symbols[i];
@@ -490,7 +494,7 @@ static void emit_program(FILE *out, Parser *p)
                  s->dpage ? ": zeropage" : "");
 
         if (!s->runtime_ram && !s->loram && !s->dpage && !s->type.banked)
-            code("; allocation object _%s %s\n", s->asm_name, s->internal ? "local" : "global");
+            code("; allocation object %s %s\n", s->asm_name, s->internal ? "local" : "global");
 
         if (s->runtime_ram) {
             unsigned a = alignment(s->type);
@@ -499,7 +503,7 @@ static void emit_program(FILE *out, Parser *p)
         }
 
         if (!s->internal)
-            code(".%s _%s\n", s->dpage ? "exportzp" : "export", s->asm_name);
+            code(".%s %s\n", s->dpage ? "exportzp" : "export", s->asm_name);
 
         code("__zicc_object_size_%s = %u\n", s->asm_name, size);
 
@@ -522,7 +526,7 @@ static void emit_program(FILE *out, Parser *p)
             unsigned j, part = 0, boundary = s->wram ? 0x4000 : size;
             Relocation *r = s->relocations;
 
-            code("_%s:\n", s->asm_name);
+            code("%s:\n", s->asm_name);
 
             for (j = 0; j < size;) {
                 /* Keep relocations intact so a manual LoROM link can place
@@ -543,14 +547,14 @@ static void emit_program(FILE *out, Parser *p)
                                  r->symbol->function
                                      ? (wide_scalar(value_type(r->symbol->type)) ? "__fnptr64_%s"
                                                                                  : "__fnptr_%s")
-                                     : "_%s",
+                                     : "%s",
                                  r->symbol->asm_name);
                         r->symbol->used = 1;
 
                         if (r->symbol->function)
                             r->symbol->adapter_used = 1;
                     } else {
-                        snprintf(target, sizeof target, "str_%s_%u", p->unit, r->string->id);
+                        snprintf(target, sizeof target, "__str_%s_%u", p->unit, r->string->id);
                         r->string->used = 1;
                     }
 
@@ -609,7 +613,7 @@ static void emit_program(FILE *out, Parser *p)
             }
         } else if (s->wram && size > 65535) {
             unsigned remaining = size;
-            code("_%s:\n", s->asm_name);
+            code("%s:\n", s->asm_name);
 
             while (remaining > 65535) {
                 code("    .res 65535\n");
@@ -618,10 +622,10 @@ static void emit_program(FILE *out, Parser *p)
 
             code("    .res %u\n", remaining);
         } else
-            code("_%s: .res %u\n", s->asm_name, size);
+            code("%s: .res %u\n", s->asm_name, size);
 
         if (s->runtime_ram)
-            code(".assert _%s >= $7F0000 .and _%s + %u <= $800000, lderror, \"runtime object "
+            code(".assert %s >= $7F0000 .and %s + %u <= $800000, lderror, \"runtime object "
                  "exceeds bank $7F\"\n",
                  s->asm_name, s->asm_name, size);
     }
@@ -630,6 +634,17 @@ static void emit_program(FILE *out, Parser *p)
         code(".export __runtime_runtime_bss_size := %u\n", runtime_size);
 
     bank_prepare();
+
+    // Peephole passes treat these names as program data, never as compiler scratch
+    mir_clear_user_symbols();
+
+    for (i = 0; i < p->symbol_count; ++i) {
+        // Compiler builtins are owned by the compiler even though source code can name them
+        if (!p->symbols[i].owner && strncmp(p->symbols[i].asm_name, "__builtin_", 10) &&
+            strncmp(p->symbols[i].asm_name, "__zicc_", 7)) {
+            mir_register_user_symbol(p->symbols[i].asm_name);
+        }
+    }
 
     ir_prepare_private_arguments(p);
     ir_plan_private_abi(p);
@@ -667,7 +682,7 @@ static void emit_program(FILE *out, Parser *p)
             (!s->defined ||
              (s->function && s->inline_hint && !s->internal && !s->inline_external)) &&
             !lto_provided_function(p, s))
-            code(".import%s _%s\n", s->dpage ? "zp" : "", s->asm_name);
+            code(".import%s %s\n", s->dpage ? "zp" : "", s->asm_name);
     }
 
     /* A zero-byte segment records an unqualified object reference in the
@@ -699,11 +714,11 @@ static void emit_program(FILE *out, Parser *p)
 
         if (s->wram_near) {
             if (!s->defined)
-                code(".assert _%s >= $7E0000 .and _%s + __zicc_wram_%s_%s <= $7F0000, lderror, "
+                code(".assert %s >= $7E0000 .and %s + __zicc_wram_%s_%s <= $7F0000, lderror, "
                      "\"invalid near WRAM placement\"\n",
                      s->asm_name, s->asm_name, kind, s->asm_name);
             else
-                code(".assert _%s >= $7E0000 .and _%s + %u <= $7F0000, lderror, \"invalid near "
+                code(".assert %s >= $7E0000 .and %s + %u <= $7F0000, lderror, \"invalid near "
                      "WRAM placement\"\n",
                      s->asm_name, s->asm_name, width(s->type));
         }
@@ -753,7 +768,7 @@ static void emit_program(FILE *out, Parser *p)
             dp_bounds = 1;
         }
 
-        code(".assert _%s >= __DP_START__ .and _%s + %u <= __DP_START__ + __DP_SIZE__, lderror, "
+        code(".assert %s >= __DP_START__ .and %s + %u <= __DP_START__ + __DP_SIZE__, lderror, "
              "\"__dpage pointer exceeds allocated direct page\"\n",
              s->asm_name, s->asm_name, width(s->type));
     }
@@ -774,7 +789,7 @@ static void emit_program(FILE *out, Parser *p)
         if (!s->defined)
             code(".import __zicc_object_size_%s\n", s->asm_name);
 
-        code(".assert _%s >= __NEAR_START__ .and _%s + __zicc_object_size_%s <= $7E2000, lderror, "
+        code(".assert %s >= __NEAR_START__ .and %s + __zicc_object_size_%s <= $7E2000, lderror, "
              "\"__loram object %s exceeds available LoRAM\"\n",
              s->asm_name, s->asm_name, s->asm_name, s->name);
     }
@@ -819,12 +834,12 @@ static void emit_program(FILE *out, Parser *p)
             }
 
             if (owner != string) {
-                code("str_%s_%u = str_%s_%u+$%04X\n", p->unit, string->id, p->unit, owner->id,
+                code("__str_%s_%u = __str_%s_%u+$%04X\n", p->unit, string->id, p->unit, owner->id,
                      (unsigned)(owner->size - string->size));
                 continue;
             }
 
-            code("str_%s_%u:\n", p->unit, string->id);
+            code("__str_%s_%u:\n", p->unit, string->id);
 
             for (j = 0; j < string->size; ++j) {
                 if (!(j % 16))

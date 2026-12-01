@@ -155,7 +155,7 @@ def compile_asm(source_path, asm_path, flags):
 
 
 def extract_function(asm, name):
-    marker = f'_{name}:'
+    marker = f'{name}:'
     start = asm.find(marker)
 
     if start < 0:

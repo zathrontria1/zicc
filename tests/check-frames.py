@@ -158,16 +158,16 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
     if args.worker=='bank7e_loops':
         assert 0x7e6000<=labels['high']<=0x7effff,labels['high']
         if args.expect_small_frames and not strict_ir:
-            def body(name):return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+            def body(name):return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
             for name in ('bank7e_row','bank7e_nested','bank7e_byte','bank7e_wide'):
                 assert '; entry-only cursor leaf: no frame' in body(name),name
                 assert 'sta a:' in body(name) and 'sta z:$' not in body(name),name
             for name in ('far_matrix','switch_loops'):
                 assert '; entry-only cursor leaf' not in body(name),name
             assert '; eliminated induction home' not in body('switch_loops')
-            assert 'lda f:_rom+' in body('named_far_scaled')
+            assert 'lda f:rom+' in body('named_far_scaled')
     if args.worker=='entry_cursors' and args.expect_small_frames and not strict_ir:
-        def body(name):return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+        def body(name):return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
         for name in ('row_fill','column_fill','nonzero_start','negative_start_leaf','negative_coefficient',
                      'doubled_row','small_stride','literal_value','stack_offset','unsigned_value',
                      'unsigned_start_leaf','constant_address','base_address','byte_copy','wide_copy','register_value','byte_register','wide_literal','visible_index','visible_unsigned','visible_negative','nested_byte','nested_wide','nested_negative'):
@@ -192,15 +192,15 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             assert '; direct pointer scale: no stack staging' in body(name),name
             region=body(name).split('; direct pointer scale: no stack staging',1)[1]
             assert '    pha\n' not in region and '    pla\n' not in region,name
-        assert body('global_reload').count('lda a:.loword(_global_value)')==3
+        assert body('global_reload').count('lda a:.loword(global_value)')==3
     if args.worker == 'register_arguments' and args.expect_small_frames and strict_ir:
-        text = assembly.split('_forward_nested_words:', 1)[1].split('__size_forward_nested_words', 1)[0]
-        assert len(re.findall(r'jsr \.loword\(_bump\)\s+pha\n', text)) == 4, text
-        assert re.search(r'tax\s+pla\s+jsr \.loword\(_combine_nested_words\)', text), text
+        text = assembly.split('forward_nested_words:', 1)[1].split('__size_forward_nested_words', 1)[0]
+        assert len(re.findall(r'jsr \.loword\(bump\)\s+pha\n', text)) == 4, text
+        assert re.search(r'tax\s+pla\s+jsr \.loword\(combine_nested_words\)', text), text
 
     if args.worker == 'register_arguments' and args.expect_small_frames and not strict_ir:
         def body(name):
-            return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+            return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
         masks={'unused_both':(0,0),'unused_x':(2,2),'unused_a':(1,1),
                'unused_with_stack':(0,0),'unused_wide_return':(2,2),
                'overwrite_both':(3,0),'overwrite_x':(3,2),'overwrite_a':(3,1),
@@ -227,7 +227,7 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             assert 'sta a:$0001,y' not in body(name).split(';',1)[0],name
     if args.worker == 'stack_arguments' and args.expect_small_frames:
         def body(name):
-            return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+            return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
         for name in ('stack_only','stack_only_word','stack_only_void','stack_only_float'):
             text=body(name)
             assert text.startswith('\n    phy\n    tsc\n    tay\n'),text
@@ -244,7 +244,7 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             entry = recursive.removeprefix('\n    sta z:__arith_rhs')
             assert entry.startswith('\n    phy\n    tsc\n    tay\n'), recursive
             assert '    adc 3,s\n    sta 3,s\n' in recursive, recursive
-            assert '    jsr .loword(_recursive_stack)\n' + '    ply\n' * 3 in recursive, recursive
+            assert '    jsr .loword(recursive_stack)\n' + '    ply\n' * 3 in recursive, recursive
             assert re.search(r'    inc a\n    bne \S+\n    inx\n', recursive), recursive
             mixed = body('mixed_eight')
             # The signed byte is tested in word mode, so no width switch surrounds it
@@ -260,13 +260,13 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             else:
                 assert text.split(';',1)[0]=='\n    phy\n    pha\n    '+push+'\n    tsc\n    tay\n',name
     if args.worker == 'function_calls' and args.expect_small_frames:
-        text = assembly.split('_factorial:', 1)[1].split('__size_factorial', 1)[0]
+        text = assembly.split('factorial:', 1)[1].split('__size_factorial', 1)[0]
         assert re.search(r'    phy\n    ph[ax]\n    tsc\n    tay\n', text), text
         assert text.count('lda a:$0001,y') == 1, text
         assert '    plx\n    ply\n    rts' in text, text
     if args.worker == 'reloads' and args.expect_reloads:
         def body(name):
-            return assembly.split('_' + name + ':', 1)[1].split('__size_' + name, 1)[0]
+            return assembly.split('\n'+name+':', 1)[1].split('__size_' + name, 1)[0]
         assert 'lda a:$0001,y' not in body('immediate'), body('immediate')
         assert 'lda a:$0003,y' not in body('assign'), body('assign')
         for name in ('join','loop'):
@@ -278,17 +278,17 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             assert 'lda a:$0003,y' in text or constant_paths, text
         # The result remains in A; its private store may be dead. A retained
         # reload must use that same home before the return
-        tail_return = body('call_result').strip() == 'jmp .loword(_identity)'
-        assert tail_return or re.search(r'(?:jsr|jmp) \.loword\(_identity\)\s+(?:sta a:\$0003,y\s+(?:lda a:\$0003,y\s+)?)?(?:;[^\n]*\s+)*return_call_result',
+        tail_return = body('call_result').strip() == 'jmp .loword(identity)'
+        assert tail_return or re.search(r'(?:jsr|jmp) \.loword\(identity\)\s+(?:sta a:\$0003,y\s+(?:lda a:\$0003,y\s+)?)?(?:;[^\n]*\s+)*return_call_result',
                          body('call_result')),body('call_result')
         # The copy in after_call may disappear, but clobber() still invalidates
         # A. Require an actual reload/restore afterward, from the copy, input home, or stack save
-        assert re.search(r'jsr \.loword\(_clobber\).*?(?:lda a:\$(?:0001|0003),y|plx(?:\s*;[^\n]*)?\s+txa)',
+        assert re.search(r'jsr \.loword\(clobber\).*?(?:lda a:\$(?:0001|0003),y|plx(?:\s*;[^\n]*)?\s+txa)',
                          body('after_call'),re.S),body('after_call')
         assert 'and #$00FF' in body('byte_value'), body('byte_value')
     if args.worker == 'forwarding' and args.expect_forwarding:
         def body(name):
-            return assembly.split('_' + name + ':', 1)[1].split('__size_' + name, 1)[0]
+            return assembly.split('\n'+name+':', 1)[1].split('__size_' + name, 1)[0]
         def one_word_frame(text):
             return ('    phy\n    pha\n    tsc\n    tay\n' in text and
                     '    plx\n    ply\n    rts' in text)
@@ -297,7 +297,7 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             text = body(name)
             compact = one_word_frame(text)
             slot = '0001' if compact else '0003'
-            pattern = r'jsr \.loword\(_identity\)\s+(?:clc\s+)?' + instruction + r' a:\$' + slot + ',y'
+            pattern = r'jsr \.loword\(identity\)\s+(?:clc\s+)?' + instruction + r' a:\$' + slot + ',y'
             assert re.search(pattern, text), text
 
             if args.expect_small_frames and not compact:
@@ -316,10 +316,10 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
         # An observable result must reach the global or the escaped local
         observed = body('observed')
         assert 'sta a:$0005,y' in observed or re.search(
-            r'jsr \.loword\(_identity\)\s+sta a:\.loword\(_global\)', observed), observed
+            r'jsr \.loword\(identity\)\s+sta a:\.loword\(global\)', observed), observed
         escaped = body('address_taken')
         assert 'sta a:$0005,y' in escaped or re.search(
-            r'adc #\$0002\s+sta a:\.loword\(_escaped\)\s+jsr \.loword\(_identity\)\s+'
+            r'adc #\$0002\s+sta a:\.loword\(escaped\)\s+jsr \.loword\(identity\)\s+'
             r'(?:sta a:\$[0-9A-F]+,y\s+)*sta a:\$0002,y',
             escaped), escaped
         difference = body('difference')
@@ -332,7 +332,7 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
         covered = 0
 
         for name, _ in guard_columns:
-            body = assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+            body = assembly.split('\n' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
             before_frame = '; entry guard before frame allocation' in body
             frameless = (
                 re.search(r'^    b(?:cc|cs|eq|mi|ne|pl) ', body, re.M) and
@@ -345,7 +345,7 @@ def check_frame_assembly(args, assembly, labels, guard_columns):
             assert covered == len(guard_columns), covered
     if args.worker == 'abi' and args.expect_guards:
         for fn in ('initialized', 'two'):
-            body = assembly.split('_' + fn + ':', 1)[1].split('__size_' + fn, 1)[0]
+            body = assembly.split('\n'+fn+':', 1)[1].split('__size_' + fn, 1)[0]
             assert '; entry guard' not in body, fn
 
 
@@ -391,9 +391,9 @@ def worker(args):
         run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2',
              '/Fo'+str(out/'reference.obj'),'/Fe'+str(host),out/(args.worker+'.c')])
         run([host])
-    end = labels['main_exit']
+    end = labels['__main_exit']
     assembly = (out / (args.worker + '.s')).read_text()
-    functions = re.findall(r'^\.export _(\w+)$', assembly, re.M)
+    functions = re.findall(r'^\.export (\w+)$', assembly, re.M)
     script = '''local start=0
 local expected_sp=0
 local frames={}

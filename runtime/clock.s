@@ -1,7 +1,7 @@
 .setcpu "65816"
 .a16
 .i16
-.export _clock
+.export clock
 .import __nmi_entry
 .import __nmi_library_bank
 .assert __nmi_library_bank <> 0, lderror, "clock requires the library NMI bank scope"
@@ -18,7 +18,7 @@ clock_frames: .res 4
 :
 
 .segment "CODE"
-_clock:
+clock:
     phb
     pea $7F7F
     plb

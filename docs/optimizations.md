@@ -2080,7 +2080,7 @@ exit(0);
 ```
 
 ```asm
-jmp .loword(_exit)        ; the runtime resets the stack on this path
+jmp .loword(exit)        ; the runtime resets the stack on this path
 ```
 
 For the known external `void exit(int)`, zicc can replace a call with a

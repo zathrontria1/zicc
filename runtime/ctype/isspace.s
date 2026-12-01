@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isspace
-_isspace:
+.export isspace
+isspace:
     txa
     cmp #9
     bcc :+

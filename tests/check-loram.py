@@ -43,13 +43,13 @@ int main(void){unsigned char local[16];unsigned char *p;void *heap;
 
 
 def labels(path):
-    return {n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',path.read_text(),re.M)}
+    return {n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',path.read_text(),re.M)}
 
 
 def check_stack_layout(sy, size):
-    assert sy['_STACK_SIZE__']==size and sy['_STACK_BOTTOM__']==0x100
-    assert sy['_STACK_TOP__']==0xff+size
-    assert sy['_NEAR_START__']==0x7e0100+size and sy['_NEAR_SIZE__']==0xff00-size
+    assert sy['__STACK_SIZE__']==size and sy['__STACK_BOTTOM__']==0x100
+    assert sy['__STACK_TOP__']==0xff+size
+    assert sy['__NEAR_START__']==0x7e0100+size and sy['__NEAR_SIZE__']==0xff00-size
 
 
 def compile_unit(name, text):
@@ -170,7 +170,7 @@ end,emu.callbackType.exec,0,0xffffff)
                      '-o',raw,'--stack-size',str(size)],timeout=120)
         sy=labels(raw.with_suffix('.labels'))
         check_stack_layout(sy,size)
-        assert sy['pinned']==sy['_NEAR_START__']
+        assert sy['pinned']==sy['__NEAR_START__']
         rom=raw.with_suffix('.sfc')
         support.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         report[f'stack-{size}']=support.emulate(rom,sy,0,seed=True)
@@ -250,7 +250,7 @@ int main(void){return hot_init!=0x1234||hot_bss!=0;}
     # BSS fills near WRAM. Startup must skip the copy and leave bank $7F alone
     full='char near_buffer[0xfb00];int main(void){near_buffer[0]=11;near_buffer[0xfaff]=22;return near_buffer[0]!=11||near_buffer[0xfaff]!=22;}'
     _,rom,sy=support.compile_case('full-near',full)
-    assert sy['near_buffer']==0x7e0500 and sy['_DATA_SIZE__']==0 and sy['_DATA_RUN__']==0x7f0000
+    assert sy['near_buffer']==0x7e0500 and sy['__DATA_SIZE__']==0 and sy['__DATA_RUN__']==0x7f0000
     report['full-near']=support.emulate(rom,sy,0)
     reject('near-overflow','char near_buffer[0xfb01];',diagnostic='overflow')
     report['manual_layouts']=len(list((ROOT/'linker').glob('*.cfg')))

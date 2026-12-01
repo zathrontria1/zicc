@@ -22,7 +22,7 @@ def build():
     source=ref/'decimal.c';source.write_text('#define ZICC_ALL_C_REFERENCE 1\n'+(ROOT/'runtime/ieee32/decimal.c').read_text())
     c.run([ROOT/'build/zicc.exe',source,'-o',source.with_suffix('.s'),'-I',ROOT/'include','--runtime-objects','dec_digits,dec_n,dec_scale,dec_output'])
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',source.with_suffix('.o'),source.with_suffix('.s')])
-    hook=OUT/'hooks.s';hook.write_text('.setcpu "65816"\n.a16\n.i16\n.export _fixture_before,_fixture_after,_fixture_rom,_fixture_dec_format_call\n.import _dec_format\n.importzp __dp_scratch\n.segment "CODE"\n_fixture_before: rts\n_fixture_after: rts\n_fixture_dec_format_call:\n lda 5,s\n pha\n lda 5,s\n pha\n ldx #$A55A\n lda #$5AA5\n jsr .loword(_dec_format)\n sta z:__dp_scratch\n stx z:__dp_scratch+2\n plx\n plx\n lda z:__dp_scratch\n ldx z:__dp_scratch+2\n rts\n.export _fixture_dec_format_raw_call,_fixture_decimal_call\n.import _decimal__dec_format_raw_spec,___ieee_decimal\n_fixture_dec_format_raw_call:\n pea $0006\n pea $0067\n lda 9,s\n pha\n lda 9,s\n pha\n lda #$5AA5\n jsr .loword(_decimal__dec_format_raw_spec)\n plx\n plx\n plx\n plx\n rts\n_fixture_decimal_call:\n pha\n lda 7,s\n pha\n lda 7,s\n pha\n lda 5,s\n ldx #$A55A\n jsr .loword(___ieee_decimal)\n plx\n plx\n plx\n rts\n\n.segment "RODATA"\n_fixture_rom: .res 2048,0\n')
+    hook=OUT/'hooks.s';hook.write_text('.setcpu "65816"\n.a16\n.i16\n.export fixture_before,fixture_after,fixture_rom,fixture_dec_format_call\n.import __dec_format\n.importzp __dp_scratch\n.segment "CODE"\nfixture_before: rts\nfixture_after: rts\nfixture_dec_format_call:\n lda 5,s\n pha\n lda 5,s\n pha\n ldx #$A55A\n lda #$5AA5\n jsr .loword(__dec_format)\n sta z:__dp_scratch\n stx z:__dp_scratch+2\n plx\n plx\n lda z:__dp_scratch\n ldx z:__dp_scratch+2\n rts\n.export fixture_dec_format_raw_call,fixture_decimal_call\n.import __decimal__dec_format_raw_spec,__ieee_decimal\nfixture_dec_format_raw_call:\n pea $0006\n pea $0067\n lda 9,s\n pha\n lda 9,s\n pha\n lda #$5AA5\n jsr .loword(__decimal__dec_format_raw_spec)\n plx\n plx\n plx\n plx\n rts\nfixture_decimal_call:\n pha\n lda 7,s\n pha\n lda 7,s\n pha\n lda 5,s\n ldx #$A55A\n jsr .loword(__ieee_decimal)\n plx\n plx\n plx\n rts\n\n.segment "RODATA"\nfixture_rom: .res 2048,0\n')
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',hook.with_suffix('.o'),hook])
     if any(name in FUNCTIONS for name in ('hexparse','ieee-parse')):
         c.run(['cmd','/c',ROOT/'tools/msvc.cmd','/nologo','/LD','/O2',ROOT/'tests/decimal_native_fixture.c',
@@ -60,7 +60,7 @@ def collect():
         else:
             mode = item['mode']
             if mode not in sy_cache:
-                sy_cache[mode]={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(OUT/mode/'driver.labels').read_text(),re.M)}
+                sy_cache[mode]={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(OUT/mode/'driver.labels').read_text(),re.M)}
             sy = sy_cache[mode]
             ck = (mode, item['name'])
             if ck not in cases_cache:
@@ -140,7 +140,7 @@ def worker(mode,region,name):
     if name in ('ieee-decimal','ieee-decimal-compare','hexparse','ieee-parse'):return numeric.run_worker(ROOT,OUT,mode,region,name,BATCH,BATCH_SIZES.get(name))
     if name!='hexval':return worker_cases(mode,region,name)
     directory=OUT/mode;home=worker_home(mode,region,name,BATCH);home.mkdir(parents=True,exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
     assert name=='hexval'
     first=0 if BATCH is None else BATCH*BATCH_SIZES[name]
     last=65535 if BATCH is None else min(first+BATCH_SIZES[name],65536)-1
@@ -173,7 +173,7 @@ emu.addMemoryCallback(function()
    returns=returns+1;record=nil
   end,emu.callbackType.exec,target,target)
  end
-end,emu.callbackType.exec,{sy['decimal__hexval']},{sy['decimal__hexval']})
+end,emu.callbackType.exec,{sy['__decimal__hexval']},{sy['__decimal__hexval']})
 emu.addMemoryCallback(function()
  assert(word({sy['result_word']})==expected(index),'stored result')
  if index=={last} then put({sy['running']},0)end
@@ -183,7 +183,7 @@ emu.addMemoryCallback(function()
  assert(index=={last} and calls=={last-first+1} and returns==calls and not record,'coverage')
  for k,v in pairs(totals)do emu.log('TOTAL '..k..' '..v[1]..' '..v[2]..' '..v[3])end
  emu.log('PASS {mode} {region} hexval cases='..calls);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     (home/'check.lua').write_text(script);core=Core(home)
     try:
@@ -209,8 +209,8 @@ def case_vectors(name,sy):
                 for precision in (0,1,6,8,32):
                     if value&0x7f800000==0x7f800000:text=('-' if value>>31 else '')+('nan' if value&0x7fffff else 'inf')
                     else:text=format(struct.unpack('<f',struct.pack('<I',value))[0],'.'+str(precision)+spec)
-                    p=sy['decimal__dec_output']&0x1ffff
-                    cases.append(dict(tag=hex(value)+'/'+spec+'/'+str(precision),op=9,word=ord(spec),bits=value,flag=precision,p=p,source=0x7f4000,data=b'',output=text.encode()+b'\0',result=sy['decimal__dec_output'],stack=[value&65535,value>>16,precision],reg_a=ord(spec),guard_before=False))
+                    p=sy['__decimal__dec_output']&0x1ffff
+                    cases.append(dict(tag=hex(value)+'/'+spec+'/'+str(precision),op=9,word=ord(spec),bits=value,flag=precision,p=p,source=0x7f4000,data=b'',output=text.encode()+b'\0',result=sy['__decimal__dec_output'],stack=[value&65535,value>>16,precision],reg_a=ord(spec),guard_before=False))
         return cases
     if name in ('dec-format','dec-format-raw'):
         bits=[0,0x80000000,1,0x80000001,0x7fffff,0x800000,0x7f7fffff,0xff7fffff,0x3f800000,0x4b800000,0x7f800000,0xff800000,0x7fc00000,0xffc00000]
@@ -219,9 +219,9 @@ def case_vectors(name,sy):
         for value in bits:
             if value&0x7f800000==0x7f800000:text=('-' if value>>31 else '')+('nan' if value&0x7fffff else 'inf')
             else:text=format(struct.unpack('<f',struct.pack('<I',value))[0],'.6g')
-            p=(sy['decimal__dec_output']&0x1ffff) if name=='dec-format' else 0x4000
+            p=(sy['__decimal__dec_output']&0x1ffff) if name=='dec-format' else 0x4000
             cases.append(dict(tag=hex(value),op=3 if name=='dec-format' else 4,word=0,bits=value,flag=0,p=p,source=0x7f4000,data=b'',output=text.encode()+b'\0',
-                result=sy['decimal__dec_output'] if name=='dec-format' else len(text),stack=[value&65535,value>>16]+([103,6] if name=='dec-format-raw' else []),
+                result=sy['__decimal__dec_output'] if name=='dec-format' else len(text),stack=[value&65535,value>>16]+([103,6] if name=='dec-format-raw' else []),
                 reg_a=0x5aa5,reg_x=0xa55a if name=='dec-format' else p,guard_before=name!='dec-format'))
         return cases
     if name=='exponent':
@@ -247,8 +247,8 @@ def case_vectors(name,sy):
 
 def worker_cases(mode,region,name):
     directory=OUT/mode;home=worker_home(mode,region,name,BATCH);home.mkdir(parents=True,exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
-    cases=case_vectors(name,sy);function={'dec-copy':'decimal__dec_copy','exponent':'decimal__exponent','dec-format':'dec_format','dec-format-raw':'decimal__dec_format_raw_spec','dec-format-spec':'dec_format_spec'}[name]
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    cases=case_vectors(name,sy);function={'dec-copy':'__decimal__dec_copy','exponent':'__decimal__exponent','dec-format':'__dec_format','dec-format-raw':'__decimal__dec_format_raw_spec','dec-format-spec':'__dec_format_spec'}[name]
     vectors=[]
     for v in cases:
         vectors.append('{op='+str(v['op'])+',word='+str(v['word'])+',bits='+str(v['bits'])+',flag='+str(v['flag'])+
@@ -303,7 +303,7 @@ emu.addMemoryCallback(function()
  local s=emu.getState();assert(s['cpu.a']==0 and s['cpu.sp']==1279,'driver result/stack')
  assert(calls==#vectors and returns==calls and not record,'coverage')
  emu.log('TIMINGS '..table.concat(timings,','));emu.log('PASS {mode} {region} {name} cases='..calls);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     (home/'check.lua').write_text(script);core=Core(home)
     try:

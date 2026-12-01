@@ -41,8 +41,8 @@ def main():
     for stage in (1,2,3,4):
         raw=c.OUT/f'legacy-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',driver,kernel,'--stage',str(stage),'-o',raw],timeout=120)
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-        assert '_fext32_64' in sy and '_ftrunc64_32' in sy
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        assert '__fext32_64' in sy and '__ftrunc64_32' in sy
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         c.emulate(rom,sy,0)
     print('PASS: K&R float/double argument promotion and indirect calls, stages 1/2/3/4')

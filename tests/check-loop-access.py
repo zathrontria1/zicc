@@ -66,7 +66,7 @@ def main():
     support.run([sys.executable, ROOT / 'tools/build-rom.py', ROOT / 'samples/loop_access.c',
                  '-o', raw], timeout=90, binary64=False)
     support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    labels = {name.removeprefix('_'): int(address, 16)
+    labels = {name.removeprefix('__id_'): int(address, 16)
               for address, name in re.findall(r'^al (\w+) \.(\S+)$',
                                               raw.with_suffix('.labels').read_text(), re.M)}
     support.emulate(rom, labels, expected_return=0)
@@ -74,8 +74,8 @@ def main():
     assembly = (Path(allocation['evidence']) / f"stage{allocation['stage']}" / '0_loop_access.s').read_text()
     # These kernels run against all four storage sources. Check each lowering
     # separately so a fast loop cannot hide a fallback elsewhere in the sample
-    byte_body = assembly.split('_loop_access__check_bytes:\n', 1)[1].split('__size_loop_access__check_bytes', 1)[0]
-    word_body = assembly.split('_loop_access__check_words:\n', 1)[1].split('__size_loop_access__check_words', 1)[0]
+    byte_body = assembly.split('__loop_access__check_bytes:\n', 1)[1].split('__size_loop_access__check_bytes', 1)[0]
+    word_body = assembly.split('__loop_access__check_words:\n', 1)[1].split('__size_loop_access__check_words', 1)[0]
     if os.environ.get('ZICC_IR') == '1':
         check_ir_scans(byte_body, word_body)
     else:

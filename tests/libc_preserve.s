@@ -3,14 +3,14 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _libc_preserve
-.import _strcpy, _strcmp
+.export libc_preserve
+.import strcpy, strcmp
 .segment "BSS"
 buffer: .res 8
 .segment "RODATA"
 text: .asciiz "probe"
 .segment "CODE"
-_libc_preserve:
+libc_preserve:
     phy
     ldy #$1357
     lda #$2468
@@ -21,7 +21,7 @@ _libc_preserve:
     pea .bankbyte(text)
     pea .loword(text)
     ldx #.loword(buffer)
-    jsr .loword(_strcpy)
+    jsr .loword(strcpy)
     plx
     plx
     cpy #$1357
@@ -36,7 +36,7 @@ _libc_preserve:
     pea .loword(text)
     pea $007E
     pea .loword(buffer)
-    jsr .loword(_strcmp)
+    jsr .loword(strcmp)
     plx
     plx
     plx

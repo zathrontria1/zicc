@@ -63,7 +63,7 @@ def main():
    expected=b''.join(struct.pack('<HhI',*row) for row in [(10,2,125),(20,3,200),(30,1,999)])
    assert labels['catalog']>=0x808000 and labels['catalog']%2==0
    assert data[labels['catalog']&0x7fff:(labels['catalog']&0x7fff)+24]==expected
-   assembly=(OUT/'catalog.s').read_text();assert '_catalog: .res' not in assembly
+   assembly=(OUT/'catalog.s').read_text();assert 'catalog: .res' not in assembly
   else:
    expected=bytes([7,0])+struct.pack('<BxhI',9,-2,125)+struct.pack('<BxhI',10,3,200)+bytes(2)
    for label,image in [('table',expected),('negative',struct.pack('<i',-2)),('words',struct.pack('<4H',0,21,65535,0)),('real',struct.pack('<f',-1.5))]:

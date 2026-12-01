@@ -14,7 +14,7 @@ support.OUT = OUT
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -33,8 +33,8 @@ def main():
     if os.environ.get('ZICC_IR') == '1':
         assembly = (OUT / 'guarded_reads.s').read_text()
         distance = body(assembly, 'guarded_difference')
-        assert distance.index('    beq ') < distance.index('_origin_x'), distance
-        assert distance.index('    cmp #$0041') < distance.index('_origin_y'), distance
+        assert distance.index('    beq ') < distance.index('origin_x'), distance
+        assert distance.index('    cmp #$0041') < distance.index('origin_y'), distance
 
         tables = body(assembly, 'shared_word_index')
         assert tables.count('    asl a\n') == 1, tables

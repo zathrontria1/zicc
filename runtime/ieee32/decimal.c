@@ -18,7 +18,7 @@
 #define ZICC_C_DEC_FORMAT_SPEC_REFERENCE 1
 #endif
 typedef unsigned long U32;
-extern const U32 decade_floor[88];
+extern const U32 __decade_floor[88];
 static char dec_digits[200];
 static int dec_n,dec_scale;
 static char dec_output[80];
@@ -29,8 +29,8 @@ static void dec_copy(char *to,const char * __far from)
     *to=0;
 }
 #else
-void decimal__dec_copy(char *to,const char * __far from);
-#define dec_copy decimal__dec_copy
+void __decimal__dec_copy(char *to,const char * __far from);
+#define dec_copy __decimal__dec_copy
 #endif
 #if !defined(__ZICC__) || defined(ZICC_C_IEEE_DECIMAL_REFERENCE)
 void __ieee_decimal(U32 m,int e)
@@ -78,8 +78,8 @@ static int match(const char * __far s,const char * __far word)
     int n=0;while(word[n]){if(tolower((unsigned char)s[n])!=word[n])return 0;++n;}return n;
 }
 #else
-int decimal__match(const char * __far s,const char * __far word);
-#define match decimal__match
+int __decimal__match(const char * __far s,const char * __far word);
+#define match __decimal__match
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_IEEE_DECIMAL_COMPARE_REFERENCE)
@@ -106,8 +106,8 @@ static int hexval(int c)
     c=tolower(c);return c>='a'&&c<='f'?c-'a'+10:-1;
 }
 #else
-int decimal__hexval(int c);
-#define hexval decimal__hexval
+int __decimal__hexval(int c);
+#define hexval __decimal__hexval
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_HEXPARSE_REFERENCE)
@@ -145,8 +145,8 @@ static U32 hexparse(const char * __far p,char * __far *endptr,int sign)
     return (sign?0x80000000UL:0)|(m<0x800000UL?m:((U32)(step+150)<<23)|(m&0x7fffffUL));
 }
 #else
-U32 decimal__hexparse(const char * __far p,char * __far *endptr,int sign);
-#define hexparse decimal__hexparse
+U32 __decimal__hexparse(const char * __far p,char * __far *endptr,int sign);
+#define hexparse __decimal__hexparse
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_IEEE_PARSE_REFERENCE)
@@ -195,7 +195,7 @@ U32 __ieee_parse(const char * __far text,char * __far *endptr)
     ex+=count-frac;
     if(ex>40){errno=ERANGE;return (sign?0x80000000UL:0)|0x7f800000UL;}
     if(ex< -46){errno=ERANGE;return sign?0x80000000UL:0;}
-    lo=decade_floor[(int)ex+46];hi=decade_floor[(int)ex+47]+1;
+    lo=__decade_floor[(int)ex+46];hi=__decade_floor[(int)ex+47]+1;
     while(lo<hi){
         int e,r;
         mid=lo+((hi-lo)>>1);e=(int)(mid>>23);
@@ -231,8 +231,8 @@ static void rounded(int keep,char *digits,int *length,int *exp)
     }
 }
 #else
-void decimal__rounded(int keep,char *digits,int *length,int *exp);
-#define rounded decimal__rounded
+void __decimal__rounded(int keep,char *digits,int *length,int *exp);
+#define rounded __decimal__rounded
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_EXPONENT_REFERENCE)
@@ -244,8 +244,8 @@ static char *exponent(char *p,int e,int upper)
     while(n<2)rev[n++]='0';while(n)*p++=rev[--n];return p;
 }
 #else
-char *decimal__exponent(char *p,int e,int upper);
-#define exponent decimal__exponent
+char *__decimal__exponent(char *p,int e,int upper);
+#define exponent __decimal__exponent
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_RENDER_REFERENCE)
@@ -267,8 +267,8 @@ static char *render(char *p,const char * __far digits,int n,int e,int spec,int p
     return p;
 }
 #else
-char *decimal__render(char *p,const char * __far digits,int n,int e,int spec,int precision,int alt);
-#define render decimal__render
+char *__decimal__render(char *p,const char * __far digits,int n,int e,int spec,int precision,int alt);
+#define render __decimal__render
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_DEC_FORMAT_RAW_REFERENCE)
@@ -289,12 +289,12 @@ static int dec_format_raw_spec(char *text,U32 x,int spec,int precision)
     return (int)(p-text);
 }
 #else
-int decimal__dec_format_raw_spec(char *text,U32 x,int spec,int precision);
-#define dec_format_raw_spec decimal__dec_format_raw_spec
+int __decimal__dec_format_raw_spec(char *text,U32 x,int spec,int precision);
+#define dec_format_raw_spec __decimal__dec_format_raw_spec
 #endif
 
 #if !defined(__ZICC__) || defined(ZICC_C_DEC_FORMAT_REFERENCE)
-char * __far dec_format(U32 bits)
+char * __far __dec_format(U32 bits)
 {
     char local[80];int i;
     dec_format_raw_spec(local,bits,'g',6);
@@ -302,12 +302,12 @@ char * __far dec_format(U32 bits)
     return dec_output;
 }
 #else
-char * __far dec_format(U32 bits);
+char * __far __dec_format(U32 bits);
 #endif
 
 /* The console bounds precision to 0..32 before entering this routine */
 #if !defined(__ZICC__) || defined(ZICC_C_DEC_FORMAT_SPEC_REFERENCE)
-char * __far dec_format_spec(U32 bits,int spec,int precision)
+char * __far __dec_format_spec(U32 bits,int spec,int precision)
 {
     char local[80];int i;
     dec_format_raw_spec(local,bits,spec,precision);
@@ -315,5 +315,5 @@ char * __far dec_format_spec(U32 bits,int spec,int precision)
     return dec_output;
 }
 #else
-char * __far dec_format_spec(U32 bits,int spec,int precision);
+char * __far __dec_format_spec(U32 bits,int spec,int precision);
 #endif

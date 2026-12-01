@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _toupper
-_toupper:
+.export toupper
+toupper:
     txa
     cmp #97
     bcc @done

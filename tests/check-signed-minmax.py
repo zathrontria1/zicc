@@ -85,7 +85,7 @@ if(clamp_full((int16_t)x)!=packed_expected[index][0]||
     }
 }
 }''')
-def body(s,name):return s.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+def body(s,name):return s.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
 
 def check_ir_signed_minmax(assemblies):
     selected = assemblies['selected']

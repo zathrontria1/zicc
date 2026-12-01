@@ -93,7 +93,7 @@ int main(void){return fact(7)!=5040||tri(fact(4))!=300;}''', {'fact': 'unchanged
 
 
 def body(assembly, name):
-    m = re.search(r'^_' + name + r':\n(.*?)^__size_' + name + ' = ', assembly, re.M | re.S)
+    m = re.search(r'^' + name + r':\n(.*?)^__size_' + name + ' = ', assembly, re.M | re.S)
     assert m, name
     # Source-location comments name the per-mode C file; drop them
     return re.sub(r'^; .*\.c:\d+:\d+\n', '', m[1], flags=re.M)

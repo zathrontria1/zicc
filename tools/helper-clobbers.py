@@ -8,6 +8,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = sorted((ROOT/'runtime/integers').glob('*.s'))
 WRITES = {'sta', 'stx', 'sty', 'stz', 'inc', 'dec', 'asl', 'lsr', 'rol', 'ror', 'tsb', 'trb'}
+# Exported only so the linker can see them; calls to these never come from generated code
+INTERNAL = {'__negate_result32', '__signed32_magnitudes', '__udiv16_hardware', '__udiv16_software',
+            '__udiv32_byte', '__udiv32_byte_wide', '__udiv32_software'}
 BRANCHES = {'bcc', 'bcs', 'beq', 'bne', 'bmi', 'bpl', 'bvc', 'bvs', 'bra', 'brl', 'jmp', 'jsr'}
 
 def parse():
@@ -82,7 +85,7 @@ def masks():
                 if op in ('rts', 'rtl'): break
                 i += 1
         return mask
-    return {name: reach(name) for name in exports if name.startswith('__')}
+    return {name: reach(name) for name in exports if name.startswith('__') and name not in INTERNAL}
 
 def table():
     return ''.join(f'        {{"{n}",0x{m:04X}}},\n' for n, m in sorted(masks().items()))

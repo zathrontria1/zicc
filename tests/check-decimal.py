@@ -9,7 +9,7 @@ def main():
  OUT.mkdir(parents=True, exist_ok=True)
  values=re.findall(r'\$([0-9a-fA-F]+)',(ROOT/'runtime/ieee32/tables.s').read_text())
  source=OUT/'host.c'
- source.write_text('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include "' + (ROOT / 'runtime/ieee32/decimal.c').as_posix() + '"\nconst U32 decade_floor[88]={'+','.join('0x'+x+'UL' for x in values)+'};\n__declspec(dllexport) U32 parse(const char *s){return __ieee_parse(s,0);}\n__declspec(dllexport) char *format(U32 x){return dec_format(x);}\n__declspec(dllexport) U32 reference(const char *s){float f=strtof(s,0);U32 u;memcpy(&u,&f,4);return u;}\n__declspec(dllexport) char *ref_format(U32 x){static char text[48];float f;memcpy(&f,&x,4);sprintf(text,"%.6g",f);return text;}\n')
+ source.write_text('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include "' + (ROOT / 'runtime/ieee32/decimal.c').as_posix() + '"\nconst U32 __decade_floor[88]={'+','.join('0x'+x+'UL' for x in values)+'};\n__declspec(dllexport) U32 parse(const char *s){return __ieee_parse(s,0);}\n__declspec(dllexport) char *format(U32 x){return __dec_format(x);}\n__declspec(dllexport) U32 reference(const char *s){float f=strtof(s,0);U32 u;memcpy(&u,&f,4);return u;}\n__declspec(dllexport) char *ref_format(U32 x){static char text[48];float f;memcpy(&f,&x,4);sprintf(text,"%.6g",f);return text;}\n')
  command=[str(ROOT/'tools/msvc.cmd'),'/nologo','/std:c17','/O2','/LD','/Fe'+str(OUT/'host.dll'),'/Fo'+str(OUT/'host.obj'),str(source)]
  p=subprocess.run(command,cwd=ROOT,capture_output=True,text=True)
  assert p.returncode==0,p.stdout+p.stderr

@@ -124,16 +124,16 @@ def main():
     support.run([ROOT / 'build/zicc.exe', kernel, '-o', asm])
     assembly = asm.read_text()
     def body(name):
-        return assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-    assert '.loword(_add)' in body('known_callback') and 'jml [' not in body('known_callback')
-    assert 'jsr .loword(_add)' in body('static_callback') and 'jml [' not in body('static_callback')
+        return assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    assert '.loword(add)' in body('known_callback') and 'jml [' not in body('known_callback')
+    assert 'jsr .loword(add)' in body('static_callback') and 'jml [' not in body('static_callback')
     for name in ('changed_callback', 'escaped_callback', 'volatile_callback','static_callback_after_call'):
         assert 'jml [' in body(name), body(name)
     for stage, lto in ((1, False), (3, False), (4, True)):
         raw = OUT / f'stage{stage}.raw'
         support.run([sys.executable, ROOT / 'tools/build-rom.py', driver, kernel,
                      '--stage', str(stage), '-o', raw, *(['--lto'] if lto else [])])
-        labels = {name.removeprefix('_'): int(addr, 16)
+        labels = {name.removeprefix('__id_'): int(addr, 16)
                   for addr, name in re.findall(r'^al (\w+) \.(\S+)$',
                                                raw.with_suffix('.labels').read_text(), re.M)}
         if stage == 3:

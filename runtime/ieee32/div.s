@@ -1,8 +1,8 @@
 ; IEEE binary32 division kernel
 .setcpu "65816"
 .importzp __arith_lhs
-.import unpack_checked, ieee32_normalize_ab, ieee32_pack
-.import ieee32_zero, ieee32_invalid, ieee32_infinity
+.import __unpack_checked, __ieee32_normalize_ab, __ieee32_pack
+.import __ieee32_zero, __ieee32_invalid, __ieee32_infinity
 .macro far_beq target
     bne :+
     jmp .loword(target)
@@ -17,23 +17,23 @@ mb = __arith_lhs+18
 pr = __arith_lhs+24
 
 .segment "CODE"
-.export ieee_fdiv32_core
-ieee_fdiv32_core:
-    jsr .loword(unpack_checked)
+.export __ieee_fdiv32_core
+__ieee_fdiv32_core:
+    jsr .loword(__unpack_checked)
     lda z:ea
     cmp #255
     bne div_binf
     lda z:eb
     cmp #255
     bne :+
-    jmp .loword(ieee32_invalid)
+    jmp .loword(__ieee32_invalid)
 :
-    jmp .loword(ieee32_infinity)
+    jmp .loword(__ieee32_infinity)
 div_binf:
     lda z:eb
     cmp #255
     bne :+
-    jmp .loword(ieee32_zero)
+    jmp .loword(__ieee32_zero)
 :
     lda z:mb
     ora z:mb+2
@@ -41,16 +41,16 @@ div_binf:
     lda z:ma
     ora z:ma+2
     bne :+
-    jmp .loword(ieee32_invalid)
+    jmp .loword(__ieee32_invalid)
 :
-    jmp .loword(ieee32_infinity)
+    jmp .loword(__ieee32_infinity)
 div_bnonzero:
     lda z:ma
     ora z:ma+2
     bne :+
-    jmp .loword(ieee32_zero)
+    jmp .loword(__ieee32_zero)
 :
-    jsr .loword(ieee32_normalize_ab)
+    jsr .loword(__ieee32_normalize_ab)
     lda z:ea
     sec
     sbc z:eb
@@ -70,7 +70,7 @@ div_bnonzero:
     rol z:ma+2
     asl z:ma
     rol z:ma+2
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 div_compare:
     lda z:ma+2
     cmp z:mb+2
@@ -161,10 +161,10 @@ div_exact:
     sta z:ma
     lda z:pr+2
     sta z:ma+2
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 div_unit:
     ; Equal normalized significands have the exact quotient 1.0
     stz z:ma
     lda #$0400
     sta z:ma+2
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)

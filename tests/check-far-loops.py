@@ -10,7 +10,7 @@ parser=argparse.ArgumentParser();parser.add_argument('--baseline',type=Path);arg
 report={}
 assemblies={}
 for mode in (('optimized','unoptimized','baseline') if args.baseline else ('optimized','unoptimized')):
-    stem=c.OUT/(mode+'_kernel')
+    stem=c.OUT/(mode+'kernel')
     command=[args.baseline if mode=='baseline' else ROOT/'build/zicc.exe',ROOT/'tests/far_loop_kernels.c','-o',stem.with_suffix('.s')]
     if mode=='unoptimized':command+=['--no-register-loops','--no-strength-reduction']
     c.run(command)
@@ -25,7 +25,7 @@ for mode in (('optimized','unoptimized','baseline') if args.baseline else ('opti
 
 def check_ir_loops(asm, optimized):
     def body(name):
-        return asm.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        return asm.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
     def indexed(text, opcode):
         return re.findall(r'^    ' + opcode + r' \[([^\]]+)\],y$', text, re.M)
@@ -107,37 +107,37 @@ for mode, asm in assemblies.items():
         assert asm.count('; far byte loop:')==12,asm
         assert asm.count('; far byte loop: indexed Y')==9,asm
         for name in ('reverse_far','copy_next','double_step'):
-            body=asm.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+            body=asm.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
             assert '; far byte loop: private DP cursors' in body,name
         assert '; far counted reduction:' in asm and '; shared far element address' in asm
         expanded=asm.split('; bounded far sentinel word loop:',1)[1].split('__size_expand_far_words',1)[0]
         assert expanded.count('    lda [__arith_lhs]')==1
-        rows=asm.split('_merge_far_rows:',1)[1].split('__size_merge_far_rows',1)[0]
+        rows=asm.split('merge_far_rows:',1)[1].split('__size_merge_far_rows',1)[0]
         assert '; retained far/near word rows: 2 rows' in rows
         assert '; compact wrapping word rows' in rows
         assert '    ora a:$0080,x' in rows and '    cmp #$FF7A' in rows
-        wrapper=asm.split('_draw_wrapper_words:',1)[1].split('__size_draw_wrapper_words',1)[0]
+        wrapper=asm.split('draw_wrapper_words:',1)[1].split('__size_draw_wrapper_words',1)[0]
         assert 'inlined call: draw_wrapper_words' in wrapper
         assert '; bounded far sentinel word loop:' in wrapper
         assert not any('write_wrapper_words' in line for line in wrapper.splitlines() if 'jsr' in line)
-        fixed=asm.split('_merge_fixed_rows:',1)[1].split('__size_merge_fixed_rows',1)[0]
+        fixed=asm.split('merge_fixed_rows:',1)[1].split('__size_merge_fixed_rows',1)[0]
         assert '; fixed font and buffer offsets' in fixed and '; compact wrapping word rows' in fixed
-        assert 'lda f:' in fixed and 'ora a:.loword(_fixed_tiles+$0002),y' in fixed
-        switch=asm.split('_merge_fixed_switch:',1)[1].split('__size_merge_fixed_switch',1)[0]
+        assert 'lda f:' in fixed and 'ora a:.loword(fixed_tiles+$0002),y' in fixed
+        switch=asm.split('merge_fixed_switch:',1)[1].split('__size_merge_fixed_switch',1)[0]
         assert '; fixed word-row switch: 5 cases' in switch
         assert switch.count('    cpx #$0009')==1
         assert switch.count('; shared wrapping word rows')==2
         assert '; compact wrapping word rows' not in switch
-        bounded=asm.split('_merge_bounded_switch:',1)[1].split('__size_merge_bounded_switch',1)[0]
+        bounded=asm.split('merge_bounded_switch:',1)[1].split('__size_merge_bounded_switch',1)[0]
         assert '; fixed word-row switch: 2 cases' in bounded
         assert '    cpx' not in bounded and 'wrapping word rows' not in bounded
-        copied=asm.split('_copy_far:',1)[1].split('__size_copy_far',1)[0]
+        copied=asm.split('copy_far:',1)[1].split('__size_copy_far',1)[0]
         assert '    pei' not in copied and '    phx' not in copied and '    pha' not in copied
-        equal=asm.split('_equal_far:',1)[1].split('__size_equal_far',1)[0]
+        equal=asm.split('equal_far:',1)[1].split('__size_equal_far',1)[0]
         assert equal.count('    lda [$02],y')==1
-        nullable=asm.split('_pointer_value:',1)[1].split('__size_pointer_value',1)[0]
+        nullable=asm.split('pointer_value:',1)[1].split('__size_pointer_value',1)[0]
         assert '    cmp #0' in nullable and '    ldx #$0000' in nullable
-        mixed=asm.split('_signed_mixed:' ,1)[1].split('__size_signed_mixed',1)[0]
+        mixed=asm.split('signed_mixed:' ,1)[1].split('__size_signed_mixed',1)[0]
         assert '; far byte loop:' not in mixed
     elif mode=='unoptimized':
         assert '; far byte loop:' not in asm and '; far counted reduction:' not in asm

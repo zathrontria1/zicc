@@ -83,14 +83,14 @@ static int is_long_call_target(const Parser *p, const char *name, int explicit_l
     }
 
     list = p->long_calls;
-    far_call = p->long_return || !strcmp(name, "_main");
+    far_call = p->long_return || !strcmp(name, "main");
     n = strlen(name);
 
-    if (p->source_lto && name[0] == '_') {
+    if (p->source_lto) {
         const Function *f;
 
         for (f = p->functions; f; f = f->next) {
-            if (!strcmp(f->symbol->asm_name, name + 1) && !f->symbol->inline_omit &&
+            if (!strcmp(f->symbol->asm_name, name) && !f->symbol->inline_omit &&
                 (!f->symbol->inline_hint || f->symbol->internal || f->symbol->inline_external)) {
                 list = NULL;
                 break;
@@ -202,7 +202,7 @@ static void emit_inst(EmitCtx *ec, const MirInst *inst, int cur_m8)
     }
 
     if (inst->op == M65_RTI && ec->mf->is_interrupt) {
-        emit_fmt(ec, "    jmp .loword(return_%s)\n", ec->mf->name);
+        emit_fmt(ec, "    jmp .loword(__return_%s)\n", ec->mf->name);
         return;
     }
 
@@ -223,12 +223,12 @@ static void emit_inst(EmitCtx *ec, const MirInst *inst, int cur_m8)
         const char *inv = invert_branch_op(inst->op);
 
         if (inst->op == M65_BRA) {
-            emit_fmt(ec, "    jmp .loword(cg_%s_%u)\n", ec->unit, lbl);
+            emit_fmt(ec, "    jmp .loword(__cg_%s_%u)\n", ec->unit, lbl);
         } else if (inv) {
             // Emit long-safe inverted branch over jmp; relax.c folds in-range targets to short
-            emit_fmt(ec, "    %s :+\n    jmp .loword(cg_%s_%u)\n:\n", inv, ec->unit, lbl);
+            emit_fmt(ec, "    %s :+\n    jmp .loword(__cg_%s_%u)\n:\n", inv, ec->unit, lbl);
         } else {
-            emit_fmt(ec, "    %s cg_%s_%u\n", mnem, ec->unit, lbl);
+            emit_fmt(ec, "    %s __cg_%s_%u\n", mnem, ec->unit, lbl);
         }
 
         return;
@@ -239,9 +239,9 @@ static void emit_inst(EmitCtx *ec, const MirInst *inst, int cur_m8)
             unsigned lbl = ec->block_labels[inst->src.label_block];
 
             if (inst->aux == 1u) {
-                emit_fmt(ec, "    pea .loword(cg_%s_%u-1)\n", ec->unit, lbl);
+                emit_fmt(ec, "    pea .loword(__cg_%s_%u-1)\n", ec->unit, lbl);
             } else {
-                emit_fmt(ec, "    pea .loword(cg_%s_%u)\n", ec->unit, lbl);
+                emit_fmt(ec, "    pea .loword(__cg_%s_%u)\n", ec->unit, lbl);
             }
         } else if (inst->src.sym) {
             char sym_expr[200];
@@ -437,21 +437,21 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
     }
 
     emit_fmt(&ec, ".segment \"%s\"\n", seg);
-    emit_fmt(&ec, ".export _%s\n", mf->name);
-    emit_fmt(&ec, "_%s:\n", mf->name);
+    emit_fmt(&ec, ".export %s\n", mf->name);
+    emit_fmt(&ec, "%s:\n", mf->name);
 
     if (mf->is_interrupt) {
         static const char *const names[] = {"", "nmi", "irq", "brk", "cop"};
 
         if (mf->interrupt_kind >= 1 && mf->interrupt_kind <= 4) {
-            emit_fmt(&ec, ".export __vector_%s := _%s\n", names[mf->interrupt_kind], mf->name);
+            emit_fmt(&ec, ".export __vector_%s := %s\n", names[mf->interrupt_kind], mf->name);
         }
 
         if (mf->interrupt_kind == INT_NMI) {
-            emit_fmt(&ec, ".export __nmi_entry := _%s\n", mf->name);
+            emit_fmt(&ec, ".export __nmi_entry := %s\n", mf->name);
         }
 
-        emit_fmt(&ec, "    jml interrupt_body_%s\ninterrupt_body_%s:\n", mf->name, mf->name);
+        emit_fmt(&ec, "    jml __interrupt_body_%s\n__interrupt_body_%s:\n", mf->name, mf->name);
         emit_fmt(&ec, "    rep #$30\n    pha\n    phx\n    phy\n    phd\n    pea $0000\n"
                       "    pld\n    phb\n    sep #$20\n.a8\n    lda #$7E\n    pha\n"
                       "    plb\n    rep #$20\n.a16\n");
@@ -470,7 +470,7 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
             int cur_m8 = b->entry_m8 ? 1 : 0;
 
             if (bi > 0) {
-                emit_fmt(&ec, "cg_%s_%u = *\n", ec.unit, ec.block_labels[bi]);
+                emit_fmt(&ec, "__cg_%s_%u = *\n", ec.unit, ec.block_labels[bi]);
             }
 
             // Keep ca65's linear .a8/.a16 directive synchronized with each block's entry width
@@ -504,19 +504,19 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
     }
 
     if (mf->is_interrupt) {
-        emit_fmt(&ec, "return_%s = *\n", mf->name);
+        emit_fmt(&ec, "__return_%s = *\n", mf->name);
 
         if (mf->interrupt_kind == INT_NMI) {
-            emit_fmt(&ec, "__size_%s = * - _%s\n.segment \"NMI_END\"\n", mf->name, mf->name);
+            emit_fmt(&ec, "__size_%s = * - %s\n.segment \"NMI_END\"\n", mf->name, mf->name);
         }
 
         emit_fmt(&ec, "    plb\n    pld\n    ply\n    plx\n    pla\n    rti\n");
 
         if (mf->interrupt_kind != INT_NMI) {
-            emit_fmt(&ec, "__size_%s = * - _%s\n", mf->name, mf->name);
+            emit_fmt(&ec, "__size_%s = * - %s\n", mf->name, mf->name);
         }
     } else {
-        emit_fmt(&ec, "__size_%s = * - _%s\n", mf->name, mf->name);
+        emit_fmt(&ec, "__size_%s = * - %s\n", mf->name, mf->name);
     }
 
     if (mf->rodata_count > 0) {
@@ -544,7 +544,7 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
         (!p || !p->no_dp_summaries)) {
         char sym_name[140];
 
-        snprintf(sym_name, sizeof sym_name, "_%s", mf->name);
+        snprintf(sym_name, sizeof sym_name, "%s", mf->name);
         cb->record_dp_summary(ctx, sym_name, mf->dp_used_mask & 0xFFFFu);
     }
 

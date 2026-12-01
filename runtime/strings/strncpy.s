@@ -3,10 +3,10 @@
 .macpack longbranch
 .a16
 .i16
-.export _strncpy
+.export strncpy
 .include "common.inc"
 .segment "CODE"
-_strncpy:
+strncpy:
     enter
     argument __dp_scratch+4,21
     lda 25+LIBC_RETURN_EXTRA,s

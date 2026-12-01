@@ -7,9 +7,9 @@ left_ptr = 7+LIBC_RETURN_EXTRA
 right_ptr = left_ptr+4
 .a16
 .i16
-.export _strcmp
+.export strcmp
 .segment "CODE"
-_strcmp:
+strcmp:
     phy
     phd
     tsc

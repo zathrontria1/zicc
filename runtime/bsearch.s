@@ -1,7 +1,7 @@
 .setcpu "65816"
 .a16
 .i16
-.export _bsearch
+.export bsearch
 .importzp __arith_lhs, __arith_rhs
 .include "callback.inc"
 .ifndef LIBC_RETURN_EXTRA
@@ -19,7 +19,7 @@ frame = 16
 args = frame + 7 + LIBC_RETURN_EXTRA
 
 .segment "CODE"
-_bsearch:
+bsearch:
     phy
     pha
     tsc

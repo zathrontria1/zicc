@@ -847,7 +847,7 @@ int main(void) {
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -865,7 +865,7 @@ def main():
         if mode == 'optimized' and os.environ.get('ZICC_IR') != '1':
             assert assembly.count('; fused independent counted loops') == 2, assembly
             filtered = body(assembly, 'filtered')
-            assert '; structured byte loop:' in filtered and filtered.count('lda a:.loword(_tags') == 1
+            assert '; structured byte loop:' in filtered and filtered.count('lda a:.loword(tags') == 1
             assert '; bounded byte shift lookup' in filtered
             assert '; structured byte loop:' in body(assembly, 'scatter')
             for name in ('while_copy', 'while_copy_plus', 'sentinel', 'signed_window', 'signed_predicates', 'cast_predicates', 'compare_bytes',
@@ -914,30 +914,30 @@ def main():
 
             assert '    mvn ' not in body(assembly, 'stationary_source')
             fixed_sum = body(assembly, 'fixed_indexed_sum')
-            assert fixed_sum.count('    adc a:.loword(_other),x') == 4 and '    bpl ' in fixed_sum
+            assert fixed_sum.count('    adc a:.loword(other),x') == 4 and '    bpl ' in fixed_sum
             byte_sum = body(assembly, 'dynamic_sum')
             assert byte_sum.count('    adc a:$0000,x') == 2 and '    iny' in byte_sum
             bit_count = body(assembly, 'sum_low_bits8')
-            assert re.search(r'    lda f:bit_count_\w+,x', bit_count) and '    lsr ' not in bit_count
+            assert re.search(r'    lda f:__bit_count_\w+,x', bit_count) and '    lsr ' not in bit_count
             for name in ('step_crc16', 'step_crc32'):
-                assert re.search(r'    eor f:crc_feedback_\w+,x', body(assembly, name)), name
-            assert re.search(r'    lda f:complement_\w+,x', body(assembly, 'clear_with_table'))
-            assert re.search(r'    lda f:lookup_\w+,x', body(assembly, 'periodic_store'))
+                assert re.search(r'    eor f:__crc_feedback_\w+,x', body(assembly, name)), name
+            assert re.search(r'    lda f:__complement_\w+,x', body(assembly, 'clear_with_table'))
+            assert re.search(r'    lda f:__lookup_\w+,x', body(assembly, 'periodic_store'))
             assert 'lda f:lookup_' not in body(assembly, 'nonperiodic_store')
-            assert re.search(r'    lda f:lookup_\w+,x', body(assembly, 'select_table_word'))
+            assert re.search(r'    lda f:__lookup_\w+,x', body(assembly, 'select_table_word'))
             adjacent = body(assembly, 'adjacent_pass')
-            assert '    cmp a:.loword(_small+$0001),x' in adjacent and adjacent.count('    xba') == 2
+            assert '    cmp a:.loword(small+$0001),x' in adjacent and adjacent.count('    xba') == 2
             span = body(assembly, 'guarded_neighbor_span')
             guard = re.search(r'cpx #\$000D\n    (?:bcs (\w+)|bcc :\+\n    jmp \.loword\((\w+)\))',
                               span)
             assert guard, span
             label = guard[1] or guard[2]
             fast, fallback = span[guard.end():].split(f'\n{label} = *\n', 1)
-            indexed_load = r'(?m)^    lda a:\.loword\(_span_grid([^)]*)\),[xy]$'
+            indexed_load = r'(?m)^    lda a:\.loword\(span_grid([^)]*)\),[xy]$'
             assert re.findall(indexed_load, fast) == ['', '+$0001', '+$0002', '+$0003'], fast
             # The fallback advances the individual indices or adds the base after each step
             offsets = re.findall(indexed_load, fallback)
-            base_additions = fallback.count('adc #.loword(_span_grid)')
+            base_additions = fallback.count('adc #.loword(span_grid)')
             assert (offsets == [''] * 4 and base_additions == 0 or
                     not offsets and base_additions == 4), fallback
         sha = checks.run(directory, rom, sy, expect_calls={

@@ -47,11 +47,11 @@ for mode in ('on','off'):
     if mode=='on':
         assert len(re.findall(r'^; bank specialization:',asm,re.M))==6
         for name in ('guarded','protected_copy'):
-            assert f'    jsr .loword(_{name})' in asm
+            assert f'    jsr .loword({name})' in asm
             assert not re.search(r'^; bank specialization:.* '+name+r' ',asm,re.M)
         assert '    jsr .loword(__bank_' in asm
-        assert '    jsr .loword(_eq)' in asm and '    jsr .loword(_cp)' in asm
-        assert '.bankbyte(_rom)' in asm and '*$10000,x' in asm
+        assert '    jsr .loword(eq)' in asm and '    jsr .loword(cp)' in asm
+        assert '.bankbyte(rom)' in asm and '*$10000,x' in asm
         # Each generated body remains an independent callable routine
         for body in asm.split('; bank specialization:')[1:]:assert '    rts\n' in body
     else:assert '; bank specialization:' not in asm
@@ -69,8 +69,8 @@ entries = re.findall(r'^; bank specialization: (\w+)', assembly, re.M)
 assert len(entries) == 6, entries
 for entry in entries:
     assert f'mir_func @{entry} ' in trace.stderr, entry
-    assert f'    jsl _{entry}\n' in assembly, entry
-    body = assembly.split(f'\n_{entry}:\n', 1)[1].split(f'\n__size_{entry}', 1)[0]
+    assert f'    jsl {entry}\n' in assembly, entry
+    body = assembly.split(f'\n{entry}:\n', 1)[1].split(f'\n__size_{entry}', 1)[0]
     assert body.rstrip().endswith('    rtl'), body
 
 # Only a declaration in a separate translation unit marks guarded. Its twin
@@ -90,7 +90,7 @@ _,rom,labels=c.compile_case('noclone_lto',driver,
 asm=rom.with_suffix('.s').read_text()
 assert re.search(r'^; bank specialization:.* cp ',asm,re.M)
 assert not re.search(r'^; bank specialization:.* guarded ',asm,re.M)
-assert '    jsr .loword(_guarded)' in asm
+assert '    jsr .loword(guarded)' in asm
 report['noclone_lto']=c.emulate(rom,labels,0)
 for name,text in [('object','int x __attribute__((noclone));'),
                   ('type','__attribute__((noclone)) struct s { int x; };')]:

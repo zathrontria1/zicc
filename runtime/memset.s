@@ -2,9 +2,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _memset
+.export memset
 .segment "CODE"
-_memset:
+memset:
     phy
     phx
     pha

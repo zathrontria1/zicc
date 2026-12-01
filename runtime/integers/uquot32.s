@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.import udiv32_software, udiv16_hardware, udiv32_byte_wide
+.import __udiv32_software, __udiv16_hardware, __udiv32_byte_wide
 .export __uquot32
 L=__arith_lhs
 R=__arith_rhs
@@ -17,12 +17,12 @@ __uquot32:
     lda z:L+2
     bne @wide
     lda z:L
-    jsr .loword(udiv16_hardware)
+    jsr .loword(__udiv16_hardware)
     lda f:$004214
     ldx #0
     rts
 @wide:
     ldx #0
-    jmp .loword(udiv32_byte_wide)
+    jmp .loword(__udiv32_byte_wide)
 @software:
-    jmp .loword(udiv32_software)
+    jmp .loword(__udiv32_software)

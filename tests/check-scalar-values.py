@@ -10,7 +10,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 from mesen_core import Core,SnesConfig
 
 def execute(stem,region):
-    labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     home=OUT/stem.name/region;core=Core(home)
     probes=('probe','store_probe','schedule_probe')
     script='''local active,returned=false,true
@@ -60,7 +60,7 @@ end,emu.callbackType.exec,{labels['scalar_'+kind]&65535},{labels['scalar_'+kind]
  for name,c in pairs(covered) do assert(c.nmi>0 and c.irq>0,'hardware interrupt coverage '..name..' nmi='..c.nmi..' irq='..c.irq) end
  {'assert(hit.brk>0 and hit.cop>0,"software interrupt leaf coverage")' if 'traps' in stem.name else ''}
  emu.log('PASS {region} nmi='..hit.nmi..' irq='..hit.irq..' brk='..hit.brk..' cop='..hit.cop);emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     try:
         config=SnesConfig();config.Region=1 if region=='ntsc' else 2;config.Port1.Type=1
@@ -77,7 +77,7 @@ def check_ir_leaves(assembly):
     assembly = assembly.replace('    .byte $00,$00\n    .byte $02,$00\n', '')
 
     def body(name):
-        return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
     probe = body('probe')
     assert '    phy\n' not in probe and 'and #$00FF' not in probe, probe
@@ -93,7 +93,7 @@ def check_ir_leaves(assembly):
         assert re.search(r'^    sta (?:a:\$0000,[xy]|\(\S+\))$', part, re.M), part
 
     for name in ('framed_store', 'intervening_call'):
-        after = body(name).split('jsr .loword(_effect)', 1)[1]
+        after = body(name).split('jsr .loword(effect)', 1)[1]
         assert re.search(r'^    sta (?:a:\$0000,[xy]|\(\S+\))$', after, re.M), after
 
     part = body('multiple_use')
@@ -102,15 +102,15 @@ def check_ir_leaves(assembly):
     assert 'lda #$0007' in body('changed_source'), body('changed_source')
     assert re.search(r'    bne \w+', body('repeated_use')), body('repeated_use')
     part = body('global_snapshot')
-    assert part.index('lda a:.loword(_effects)') < part.index('stx a:.loword(_effects)'), part
+    assert part.index('lda a:.loword(effects)') < part.index('stx a:.loword(effects)'), part
 
     alias = body('alias_store')
     assert re.search(r'    adc a:\$0000,([xy])\n    eor [^\n]+\n    sta a:\$0000,\1\n    rts', alias), alias
     scheduled = body('schedule_probe')
     assert '    phx\n' not in scheduled and '    sta a:$0002,x\n' in scheduled, scheduled
     snapshot = body('destination_snapshot')
-    before, after = snapshot.split('jsr .loword(_change_destination)', 1)
-    save = re.search(r'lda a:\.loword\(_store_destination\)\n    sta z:(\S+)', before)
+    before, after = snapshot.split('jsr .loword(change_destination)', 1)
+    save = re.search(r'lda a:\.loword\(store_destination\)\n    sta z:(\S+)', before)
     assert save and 'sta (' + save[1] + ')' in after, snapshot
 
 
@@ -130,7 +130,7 @@ def main():
                 if trapped and Path(cmd[0]).name=='ca65.exe' and Path(cmd[-1]).name==name+'.s':
                     path=Path(cmd[-1]);text=path.read_text()
                     for target in ('probe','store_probe','schedule_probe'):
-                        start=text.index('_'+target+':\n');end=text.index('__size_'+target,start)
+                        start=text.index('\n'+target+':\n');end=text.index('__size_'+target,start)
                         body=text[start:end];body=re.sub(r'(?m)^(    [a-z]{3}(?: [^\n]*)?)$',r'    .byte $00,$00\n    .byte $02,$00\n\1',body)
                         text=text[:start]+body+text[end:]
                     path.write_text(text)
@@ -140,26 +140,26 @@ def main():
             # traps need fewer repetitions to cover the same instruction paths
             case=source.replace('a<512','a<16').replace('b<512','b<16').replace('i<12000','i<512') if trapped else source
             c.compile_case(name,case,extra_objects=[helper,ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'],flags=['--no-inline'])
-            assembly=(OUT/(name+'.s')).read_text();part=assembly.split('_probe:\n',1)[1].split('__size_probe',1)[0]
+            assembly=(OUT/(name+'.s')).read_text();part=assembly.split('probe:\n',1)[1].split('__size_probe',1)[0]
             if mode == 'optimized' and os.environ.get('ZICC_IR') == '1':
                 check_ir_leaves(assembly)
             elif mode == 'optimized':
                 assert 'scalar leaf without Y frame' in part and '    phy\n' not in part and '__arith_' not in part,part
                 assert '    cmp 1,s\n' in part and 'and #$00FF' not in part,part
-                def body(n):return assembly.split('_'+n+':\n',1)[1].split('__size_'+n,1)[0]
+                def body(n):return assembly.split('\n'+n+':\n',1)[1].split('__size_'+n,1)[0]
                 for target in ('store_probe','pointer_first','pointer_second','pointer_last'):
                     assert 'native word store leaf' in body(target) and '    phy\n' not in body(target),body(target)
                 for target in ('conditional_store','alias_store','narrow_store'):
                     assert 'scalar leaf without Y frame' in body(target) and '    phy\n' not in body(target),body(target)
                 for target in ('multiple_use','changed_source','intervening_call','repeated_use','global_snapshot'):
                     assert 'native word store leaf' not in body(target),body(target)
-                region=body('framed_store').split('jsr .loword(_effect)',1)[1]
+                region=body('framed_store').split('jsr .loword(effect)',1)[1]
                 assert '    phx\n' not in region and '    sta a:$0000,x\n' in region,region
                 assert '    phx\n' in body('alias_store') and 'lda 9,s' in body('alias_store'),body('alias_store')
                 scheduled=body('schedule_probe')
                 assert '    phx\n' not in scheduled.split('; ',1)[-1],scheduled
                 snapshot=body('destination_snapshot')
-                assert snapshot.index('    phx\n')<snapshot.index('jsr .loword(_change_destination)'),snapshot
+                assert snapshot.index('    phx\n')<snapshot.index('jsr .loword(change_destination)'),snapshot
             for region in ('ntsc','pal'):
                 r=original([sys.executable,__file__,'--worker',OUT/name,'--region',region],timeout=120)
                 report[name+'-'+region]=r.stdout.strip();print(r.stdout.strip(),flush=True)

@@ -2,12 +2,12 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.export udiv32_software
+.export __udiv32_software
 L=__arith_lhs
 R=__arith_rhs
 T=__arith_lhs+8
 .segment "CODE"
-udiv32_software:
+__udiv32_software:
     lda z:R+2
     beq :+
     jmp .loword(udiv32_wide_divisor)

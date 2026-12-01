@@ -69,7 +69,7 @@ void move_point(struct point *o, int vx, int vy)
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -96,7 +96,7 @@ def main():
         bounds = body(assembly, 'record_point_bounds')
 
         # The add's carry answers sum < n, so n is neither saved nor compared
-        assert re.search(r'^    adc a:\.loword\(_pending\)\n    tax\n    bcc ', pending_add, re.M), pending_add
+        assert re.search(r'^    adc a:\.loword\(pending\)\n    tax\n    bcc ', pending_add, re.M), pending_add
         assert 'cpx' not in pending_add and 'stx z:' not in pending_add, pending_add
 
         # The sentinel test steps the dead A, and the release falls through to the shared rts
@@ -104,7 +104,7 @@ def main():
         assert len(re.findall(r'^    rts$', release_cell, re.M)) == 1, release_cell
 
         # Carry is cleared once before the loop, which then exits on bcc
-        assert re.search(r'^    ldx #\.loword\(_sprites\)\n    clc\n', reset_sprites, re.M), reset_sprites
+        assert re.search(r'^    ldx #\.loword\(sprites\)\n    clc\n', reset_sprites, re.M), reset_sprites
         assert reset_sprites.count('clc') == 1 and re.search(r'^    bcc ', reset_sprites, re.M), reset_sprites
 
         # The far spawn record is staged once for both reads
@@ -115,12 +115,12 @@ def main():
         assert 'sep' not in steps_left and steps_left.count('and #$00FF') == 1, steps_left
 
         # The bounded counter steps in memory while X keeps the old count
-        assert re.search(r'^    bcs \w+\n[^\n]*\n    inc a:\.loword\(_shot_count\)\n    txa$', add_shot, re.M), add_shot
+        assert re.search(r'^    bcs \w+\n[^\n]*\n    inc a:\.loword\(shot_count\)\n    txa$', add_shot, re.M), add_shot
         assert 'inc a\n' not in add_shot, add_shot
 
         # The large dirty arm comes first, and the small arm only takes the branch
-        assert commit.index('lda #$0380') < commit.index('stz a:.loword(_upload_on)'), commit
-        assert re.search(r'^    cmp a:\.loword\(_dirty_end\)\n    bcs ', commit, re.M), commit
+        assert commit.index('lda #$0380') < commit.index('stz a:.loword(upload_on)'), commit
+        assert re.search(r'^    cmp a:\.loword\(dirty_end\)\n    bcs ', commit, re.M), commit
 
         # Each digit gets its bits in A and goes straight to its cell
         assert draw_digits.count('ora #$2000') == 4 and 'tsb' not in draw_digits, draw_digits

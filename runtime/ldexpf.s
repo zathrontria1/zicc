@@ -4,16 +4,16 @@
 .a16
 .i16
 .importzp __arith_lhs
-.import _errno
-.export _ldexpf
+.import errno
+.export ldexpf
 .ifndef ZICC_BINARY64
-.export _ldexp
+.export ldexp
 .endif
 .include "ldexp-common.inc"
 
 .segment "CODE"
 .ifndef ZICC_BINARY64
-_ldexp:
+ldexp:
 .endif
-_ldexpf:
+ldexpf:
     scale_float 2, 7, $7f80, $007f, 24, 0

@@ -4,10 +4,10 @@
 .setcpu "65816"
 .a16
 .i16
-.export _dec_format
-.import _decimal__dec_format_raw, _decimal__dec_output
+.export __dec_format
+.import __decimal__dec_format_raw, __decimal__dec_output
 .segment "CODE"
-_dec_format:
+__dec_format:
     phy
     tsc
     sec
@@ -21,7 +21,7 @@ _dec_format:
     tya
     inc a
     tax
-    jsr .loword(_decimal__dec_format_raw)
+    jsr .loword(__decimal__dec_format_raw)
     plx
     plx
     ldx #0
@@ -29,7 +29,7 @@ _dec_format:
 .a8
 @copy:
     lda a:1,y
-    sta f:_decimal__dec_output,x
+    sta f:__decimal__dec_output,x
     beq @copied
     iny
     inx
@@ -42,7 +42,7 @@ _dec_format:
     adc #80
     tcs
     ply
-    lda #.loword(_decimal__dec_output)
-    ldx #.bankbyte(_decimal__dec_output)
+    lda #.loword(__decimal__dec_output)
+    ldx #.bankbyte(__decimal__dec_output)
     rts
-__size_dec_format = * - _dec_format
+__size_dec_format = * - __dec_format

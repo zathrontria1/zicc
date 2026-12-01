@@ -157,7 +157,7 @@ int main(void) {
         support.emulate(rom, labels, 0)
     assembly = (OUT / 'folding0.s').read_text()
     for name in ('pure', 'pure_long'):
-        body = assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        body = assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
         instructions = [line.split()[0] for line in body.splitlines()
                         if line.startswith('    ') and not line.lstrip().startswith(';')]
         assert set(instructions) <= {'lda', 'ldx', 'rts'} and not re.search(r'__\w+(?:32|16)', body), body

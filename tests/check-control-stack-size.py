@@ -181,7 +181,7 @@ int main(void) {
 
 
 def section(asm_text, name):
-    return asm_text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    return asm_text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
 
 
 def main():
@@ -200,7 +200,7 @@ def main():
     support.run([sys.executable, ROOT / 'tools/build-rom.py', cfile, '-o', raw])
     rom = raw.with_suffix('.sfc')
     support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    labels = {name.removeprefix('_'): int(addr, 16)
+    labels = {name.removeprefix('__id_'): int(addr, 16)
               for addr, name in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',
                                            raw.with_suffix('.labels').read_text(), re.M)}
     support.emulate(rom, labels, 0)
@@ -304,7 +304,7 @@ def check_nmi_switch():
     support.run([sys.executable, ROOT / 'tools/build-rom.py', cfile, '-o', raw])
     rom = raw.with_suffix('.sfc')
     support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    labels = {name.removeprefix('_'): int(addr, 16)
+    labels = {name.removeprefix('__id_'): int(addr, 16)
               for addr, name in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',
                                            raw.with_suffix('.labels').read_text(), re.M)}
     support.emulate(rom, labels, 0)
@@ -315,7 +315,7 @@ def check_nmi_switch():
 def check_legacy_nmi_assembly(cfile):
     raw_s = OUT / 'nmi_switch_raw.s'
     support.run([ROOT / 'build/zicc.exe', cfile, '-o', raw_s, '-I', ROOT / 'include', '--binary64'])
-    raw_nmi = raw_s.read_text().split('.segment "NMI_USER"\n.export _user_nmi\n_user_nmi:\n', 1)[1].split('.segment "NMI_END"', 1)[0]
+    raw_nmi = raw_s.read_text().split('.segment "NMI_USER"\n.export user_nmi\nuser_nmi:\n', 1)[1].split('.segment "NMI_END"', 1)[0]
     assert '; constant dense switch lookup table' in raw_nmi, raw_nmi
     assert '; bounded word shift lookup' in raw_nmi, raw_nmi
     assert '.segment "RODATA"' in raw_nmi, raw_nmi
@@ -330,9 +330,9 @@ def check_legacy_nmi_assembly(cfile):
     assert '.segment "CODE"' not in nmi_body, nmi_body
     assert nmi_body.count('.segment "NMI_USER"') >= 2, nmi_body
     after_switch_lut = nmi_body.split('switch_lut_', 1)[1].split('.segment "NMI_USER"', 1)[1]
-    assert '_nmi_out' in after_switch_lut, after_switch_lut
+    assert 'nmi_out' in after_switch_lut, after_switch_lut
     tail_after_luts = nmi_body.rsplit('.segment "NMI_USER"', 1)[1]
-    assert '_nmi_after' in tail_after_luts and '_nmi_done' in tail_after_luts, tail_after_luts
+    assert 'nmi_after' in tail_after_luts and 'nmi_done' in tail_after_luts, tail_after_luts
 
 
 if __name__ == '__main__':

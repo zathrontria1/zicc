@@ -24,7 +24,7 @@ emu.addMemoryCallback(function()
     require_value(emu.getState()['cpu.sp']==0x04ff,'void main stack balance')
     require_value(emu.getState()['cpu.dbr']==0x7e,'void main DBR')
     done=true
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 """
         support.emulate(rom, labels, extra_checks=checks, embedded=True)
     invalid = [

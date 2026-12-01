@@ -3,10 +3,10 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _memmove
-.import _memcpy
+.export memmove
+.import memcpy
 .segment "CODE"
-_memmove:
+memmove:
     lda 7,s
     beq @empty
     lda 5,s
@@ -53,7 +53,7 @@ _memmove:
     ply
     rts
 @forward:
-    jmp .loword(_memcpy)
+    jmp .loword(memcpy)
 @empty:
     txa
     rts

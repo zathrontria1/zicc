@@ -30,16 +30,16 @@ def run(command, timeout=60):
 
 
 def labels(stem):
-    return {n.removeprefix('_'): int(a, 16) for a, n in re.findall(
+    return {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(
         r'^al ([0-9a-fA-F]+) \.(\S+)$', stem.with_suffix('.labels').read_text(), re.M)}
 
 
 def driver(mask, timer):
-    lines = ['.setcpu "65816"', '.a16', '.i16', '.export _test_driver',
+    lines = ['.setcpu "65816"', '.a16', '.i16', '.export test_driver',
              '.segment "BSS"', 'clock_before: .res 4', 'clock_after: .res 4',
-             '.segment "CODE"', '_test_driver:', 'phy']
+             '.segment "CODE"', 'test_driver:', 'phy']
     if timer == 1:
-        lines += ['.import _clock', 'jsr .loword(_clock)', 'sta a:clock_before', 'stx a:clock_before+2']
+        lines += ['.import clock', 'jsr .loword(clock)', 'sta a:clock_before', 'stx a:clock_before+2']
     for kind in ('brk', 'cop', 'irq', 'nmi'):
         if kind == 'irq' and not mask & 2: continue
         if kind == 'nmi' and not (mask & 1 or timer == 1): continue
@@ -66,7 +66,7 @@ def driver(mask, timer):
                 lines += ['sep #$20', '.a8']
                 if kind == 'nmi': lines += ['lda f:$004210']
                 lines += ['lda #0', 'sta f:$004200', 'rep #$20', '.a16']
-    if timer == 1: lines += ['jsr .loword(_clock)', 'sta a:clock_after', 'stx a:clock_after+2']
+    if timer == 1: lines += ['jsr .loword(clock)', 'sta a:clock_after', 'stx a:clock_after+2']
     return '\n'.join(lines + ['ply', 'lda #0', 'rts']) + '\n'
 
 
@@ -89,10 +89,10 @@ def build():
                              for n in ('arithmetic', 'integers', 'ieee_engine', 'tables')]])
         sy = labels(OUT/name); rom = (OUT/(name+'.sfc')).read_bytes()
         for i, offset in enumerate(OFFSETS):
-            expected = sy[NAMES[i]] if mask & (1 << i) else (sy['nmi_entry'] if i == 0 and timer == 1 else sy['unused_interrupt'])
+            expected = sy[NAMES[i]] if mask & (1 << i) else (sy['__nmi_default'] if i == 0 and timer == 1 else sy['__unused_interrupt'])
             assert int.from_bytes(rom[offset:offset+2], 'little') == expected & 65535, (name, KINDS[i])
         assert ('clock_frames' in sy) == (timer == 1), name
-        assert ('nmi_entry' in sy) == bool(timer == 1 and not mask & 1), name
+        assert ('__nmi_default' in sy) == bool(timer == 1 and not mask & 1), name
     invalid = {
         'unknown': '__interrupt(abort) void f(void){}',
         'parameters': '__interrupt(irq) void f(int x){}',
@@ -173,7 +173,7 @@ end,emu.callbackType.write,{sy['clock_frames']},{sy['clock_frames']})
     for i, kind in enumerate(KINDS):
         has = bool(mask & (1 << i)); present = has or kind == 'nmi' and timer == 1
         if present:
-            address = sy[NAMES[i]] if has else sy['nmi_entry']
+            address = sy[NAMES[i]] if has else sy['__nmi_default']
             script += f'''
 emu.addMemoryCallback(function()
  require_value(active==nil,'unexpected nested interrupt');active='{kind}';events.{kind}=events.{kind}+1
@@ -213,7 +213,7 @@ emu.addMemoryCallback(function()
         script += f" require_value(long({sy['rate']})=={60 if region=='ntsc' else 50},'clock region')\n"
     if timer == 1:
         script += f" require_value(long({sy['clock_before']})==0 and long({sy['clock_after']})=={count},'clock library count')\n"
-    script += " emu.log('PASS "+region+' '+name+"');emu.breakExecution()\nend,emu.callbackType.exec,"+str(sy['main_exit'])+','+str(sy['main_exit'])+')\n'
+    script += " emu.log('PASS "+region+' '+name+"');emu.breakExecution()\nend,emu.callbackType.exec,"+str(sy['__main_exit'])+','+str(sy['__main_exit'])+')\n'
     lua = home/'check.lua'; lua.write_text(script); core = Core(home)
     try:
         config = SnesConfig(); config.Region = 1 if region == 'ntsc' else 2

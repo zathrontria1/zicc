@@ -30,7 +30,7 @@ def main():
     _, plain, _ = c.compile_case('plain', 'int main(void){return 0;}')
     _, archive, labels = c.compile_case('archive', 'int main(void){return 0;}', extra_objects=[ROOT / 'build/libc.a'])
     assert plain.read_bytes() == archive.read_bytes()
-    assert '_ieee64_format' not in labels and 'ieee64_dec_digits' not in labels
+    assert '__ieee64_format' not in labels and '__ieee64_dec_digits' not in labels
     source = c.OUT / 'main.c'
     source.write_text('int format_probe(void);int main(void){return format_probe();}\n')
     expected = []
@@ -41,14 +41,14 @@ def main():
         call = 'jsr .loword(__ieee64_format)' if stage == 1 else 'jsl __ieee64_format'
         ret = 'rtl' if stage == 4 else 'rts'
         lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                 '.import __ieee64_format', '.export _format_probe, _format_after, _format_output',
-                 '.segment "BSS"', 'index: .res 2', '_format_output: .res 352', '.segment "CODE"',
-                 '_format_probe:', 'phy', 'stz a:index', 'loop:', 'ldx a:index']
+                 '.import __ieee64_format', '.export format_probe, format_after, format_output',
+                 '.segment "BSS"', 'index: .res 2', 'format_output: .res 352', '.segment "CODE"',
+                 'format_probe:', 'phy', 'stz a:index', 'loop:', 'ldx a:index']
         for offset in range(0, 8, 2):
             lines += [f'lda f:table+{offset},x', f'sta z:__arith_lhs+{offset}']
         lines += ['lda f:table+8,x', 'sta z:__arith_lhs+24', 'lda f:table+10,x',
-                  'sta z:__arith_lhs+26', 'lda #.loword(_format_output)', 'sta z:__arith_lhs+28',
-                  'ldy #$5aa5', call, '_format_after:', 'lda a:index', 'clc', 'adc #12',
+                  'sta z:__arith_lhs+26', 'lda #.loword(format_output)', 'sta z:__arith_lhs+28',
+                  'ldy #$5aa5', call, 'format_after:', 'lda a:index', 'clc', 'adc #12',
                   'sta a:index', f'cmp #{len(CASES)*12}', 'bne loop', 'lda #0', 'ply', ret,
                   '.segment "RODATA"', 'table:']
         for bits, kind, precision in CASES:
@@ -57,7 +57,7 @@ def main():
         driver.write_text('\n'.join(lines) + '\n')
         raw = c.OUT / f'format-{stage}.raw'
         c.run([sys.executable, ROOT / 'tools/build-rom.py', source, '--assembly', driver, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
         entries = ','.join('false' if x is None else '"' + x + '"' for x in expected)
@@ -74,7 +74,7 @@ emu.addMemoryCallback(function()
   require_value(emu.read({sy['format_output'] & 0x1ffff}+#e,emu.memType.snesWorkRam,false)==0,'format terminator '..calls)
  end
 end,emu.callbackType.exec,{sy['format_after']},{sy['format_after']})
-emu.addMemoryCallback(function() require_value(calls=={len(CASES)},'format call count') end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function() require_value(calls=={len(CASES)},'format call count') end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
         c.emulate(rom, sy, 0, extra_checks=checks)
     plain_format = c.OUT / 'integer-format.c'
@@ -87,8 +87,8 @@ int main(void){return sprintf(output,"%d %u",-4,9)!=4 || strcmp(output,"-4 9");}
     for stage in (1, 3, 4):
         raw = c.OUT / f'integer-printf-{stage}.raw'
         c.run([sys.executable, ROOT / 'tools/build-rom.py', plain_format, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-        assert '_ieee64_format' not in sy and 'ieee64_dec_digits' not in sy and '_int64_format' not in sy
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        assert '__ieee64_format' not in sy and '__ieee64_dec_digits' not in sy and '__int64_format' not in sy
         rom = raw.with_suffix('.sfc')
         c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
         c.emulate(rom, sy, 0)
@@ -109,7 +109,7 @@ int main(void) {
     for stage in (1, 3, 4):
         raw = c.OUT / f'printf-{stage}.raw'
         c.run([sys.executable, ROOT / 'tools/build-rom.py', source, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
         c.emulate(rom, sy, 0)
@@ -125,8 +125,8 @@ int main(void){return format_pointer(output,"%.1f",value)!=3 || strcmp(output,"2
     for stage in (1, 3, 4):
         raw = c.OUT / f'indirect-printf-{stage}.raw'
         c.run([sys.executable, ROOT / 'tools/build-rom.py', source, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-        assert '_ieee64_format' in sy
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        assert '__ieee64_format' in sy
         rom = raw.with_suffix('.sfc')
         c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
         c.emulate(rom, sy, 0)

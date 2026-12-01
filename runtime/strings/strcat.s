@@ -3,15 +3,15 @@
 .macpack longbranch
 .a16
 .i16
-.export _strcat, _strncat
+.export strcat, strncat
 .include "common.inc"
 .segment "CODE"
-_strcat:
+strcat:
     enter
     lda #$FFFF
     sta z:__dp_scratch+8
     bra append_setup
-_strncat:
+strncat:
     enter
     lda 25+LIBC_RETURN_EXTRA,s
     sta z:__dp_scratch+8

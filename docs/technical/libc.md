@@ -83,7 +83,7 @@ the interrupted CPU state. Source-level C handlers still obey the compiler's
 - `runtime/strings.s` adds the remaining string entries. Each invocation saves
   Y and DP $E0-$EF on the stack; far cursors carry across physical banks. The
   assembly's `LIBC_RETURN_EXTRA` parameter handles both short and long returns.
-- `runtime/terminate.s` restores `__STACK_TOP__` and jumps long to `main_exit`.
+- `runtime/terminate.s` restores `__STACK_TOP__` and jumps long to `__main_exit`.
 - `runtime/io.s` supplies `fgets`, `stdin` and `errno`.
   The demand-linked binary64 decimal parser supplies `strtod`. The input
   fixture is embedded as binary bytes followed by a zero terminator.

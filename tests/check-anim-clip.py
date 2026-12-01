@@ -25,7 +25,7 @@ BUILD = r'^    adc \d+,s$'
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def builds(assembly, name):

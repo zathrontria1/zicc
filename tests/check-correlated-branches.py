@@ -165,7 +165,7 @@ VOLATILE = '''
 
 
 def function_body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -188,13 +188,13 @@ def main():
             first_branch = re.search(r'^\s+beq (\S+)$', body, re.M)
             assert first_branch, body
             target = body.split(first_branch.group(1) + ' = *' + chr(10), 1)[1]
-            assert target.lstrip().startswith('lda a:.loword(_oam_end)'), body
+            assert target.lstrip().startswith('lda a:.loword(oam_end)'), body
 
         print('PASS ' + name, flush=True)
 
     result = checks.build('volatile_device', VOLATILE, True)
     body = function_body(result['assembly'], 'run')
-    assert len(re.findall(r'lda a:\.loword\(_device\)', body)) >= 3, body
+    assert len(re.findall(r'lda a:\.loword\(device\)', body)) >= 3, body
     print('PASS volatile_device', flush=True)
 
 

@@ -367,7 +367,7 @@ int main(void) {
         raw = c.OUT/f'environment-{stage}.raw'
         c.run([sys.executable, ROOT/'tools/build-rom.py', source,
                '--stage', str(stage), '-o', raw], timeout=120)
-        labels = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(
+        labels = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
@@ -385,7 +385,7 @@ int main(void) {
 }
 ''')
     foreign = c.OUT/'opaque-rounding.s'
-    foreign.write_text('.segment "CODE"\n.export _foreign\n_foreign: rts\n')
+    foreign.write_text('.segment "CODE"\n.export foreign\nforeign: rts\n')
     cache = c.OUT/'rounding-compile-cache'
 
     def build(tag, sources, extra=()):
@@ -394,7 +394,7 @@ int main(void) {
                '--compile-cache', cache, '-o', raw], timeout=120)
         allocation = json.loads(raw.with_suffix('.allocation.json').read_text())
         stage = Path(allocation['evidence'])/f"stage{allocation['stage']}"
-        labels = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(
+        labels = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
@@ -405,12 +405,12 @@ int main(void) {
     read_mode = 'lda a:.loword(__fp_round_mode)'
     rom, labels, stage, _ = build('rounding-closed', [source])
     assert read_mode not in (stage/'0_default_rounding.s').read_text()
-    flags = labels['_fp_exceptions'] & 0x1ffff
+    flags = labels['__fp_exceptions'] & 0x1ffff
     c.emulate(rom, labels, 0, extra_checks=f'''
 emu.addMemoryCallback(function()
     require_value(emu.read({flags},emu.memType.snesWorkRam,false)==16 and
                   emu.read({flags + 1},emu.memType.snesWorkRam,false)==0,'sticky FE_INEXACT')
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 ''')
 
     cached_rom, _, _, hits = build('rounding-closed-cached', [source])
@@ -466,13 +466,13 @@ def main():
     _, baseline, _ = c.compile_case('baseline','int main(void){return 0;}')
     _, with_archive, labels = c.compile_case('baseline-archive','int main(void){return 0;}',extra_objects=[archive])
     assert baseline.read_bytes() == with_archive.read_bytes()
-    assert not any('_'+n in labels for n in rows_by_name)
-    assert '_fp_round_mode' not in labels and 'fegetround' not in labels
+    assert not any(n in labels for n in rows_by_name)
+    assert '__fp_round_mode' not in labels and 'fegetround' not in labels
     _, flag_only, labels = c.compile_case(
         'flag-only', 'int main(void){return (float)16777217ULL > 16777216.0f;}',
         extra_objects=[archive])
-    assert '_fp_raise' in labels and '_fp_round_mode' in labels
-    assert 'fegetround' not in labels and '_fp_round_increment' not in labels
+    assert '__fp_raise' in labels and '__fp_round_mode' in labels
+    assert 'fegetround' not in labels and '__fp_round_increment' not in labels
     c.emulate(flag_only, labels, 0)
     check_environment()
     check_rom_default_rounding()
@@ -488,8 +488,8 @@ def main():
         helper_name=operation.removesuffix('_subnormal')
         assert len(rows)*24 < 32768
         lines = ['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
-                 '.import __'+helper_name,'.export _ieee64_probe, _ieee64_after','.segment "CODE"',
-                 '_ieee64_probe:','    phy','    ldx #0','ieee64_loop:']
+                 '.import __'+helper_name,'.export ieee64_probe, ieee64_after','.segment "CODE"',
+                 'ieee64_probe:','    phy','    ldx #0','ieee64_loop:']
         for offset in range(0,16,2):
             lines += [f'    lda f:table+{offset},x',f'    sta z:__arith_lhs+{offset}']
         # All three helpers promise to preserve X and Y. Keep a saved index
@@ -497,7 +497,7 @@ def main():
         lines += ['    stx z:__arith_lhs+30','    ldy #$5aa5']
         if name in ('dadd','dsub'):
             lines += ['    phx']
-        lines += ['    jsr .loword(__'+helper_name+')','_ieee64_after:']
+        lines += ['    jsr .loword(__'+helper_name+')','ieee64_after:']
         if name in ('dadd','dsub'):
             lines += ['    plx']
         lines += ['    pha',
@@ -525,15 +525,15 @@ def main():
                  {'fix64_64','ufix64_64'} if name in ('fix64_64','ufix64_64') else
                  {'sfloat64_32','ufloat64_32'} if name in ('sfloat64_32','ufloat64_32') else
                  {'fix64_32','ufix64_32'} if name in ('fix64_32','ufix64_32') else {helper_name})
-        assert {n for n in rows_by_name if not n.endswith('_subnormal') and '_'+n in labels} == group
-        addr = labels['_'+helper_name]
+        assert {n for n in rows_by_name if not n.endswith('subnormal') and '__'+n in labels} == group
+        addr = labels['__'+helper_name]
         checks = f'''
 local helper_calls=0
 local began,subnormal_cycles,subnormal_calls=0,0,0
 local reported=false
 emu.addMemoryCallback(function() helper_calls=helper_calls+1; began=emu.getState()['cpu.cycleCount'] end,emu.callbackType.exec,{addr},{addr})
-emu.addMemoryCallback(function() if helper_calls>{0 if name.endswith('_subnormal') else len(rows)} then subnormal_cycles=subnormal_cycles+emu.getState()['cpu.cycleCount']-began;subnormal_calls=subnormal_calls+1 end end,emu.callbackType.exec,{labels['ieee64_after']},{labels['ieee64_after']})
-emu.addMemoryCallback(function() if reported then return end; reported=true; require_value(helper_calls=={len(rows)},'helper call count'); if subnormal_calls>0 then print('SUBNORMAL_CYCLES '..subnormal_cycles..' CALLS '..subnormal_calls) end end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+emu.addMemoryCallback(function() if helper_calls>{0 if name.endswith('subnormal') else len(rows)} then subnormal_cycles=subnormal_cycles+emu.getState()['cpu.cycleCount']-began;subnormal_calls=subnormal_calls+1 end end,emu.callbackType.exec,{labels['ieee64_after']},{labels['ieee64_after']})
+emu.addMemoryCallback(function() if reported then return end; reported=true; require_value(helper_calls=={len(rows)},'helper call count'); if subnormal_calls>0 then print('SUBNORMAL_CYCLES '..subnormal_cycles..' CALLS '..subnormal_calls) end end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
         c.emulate(rom,labels,0,extra_checks=checks)
         print(f'PASS {name}: {len(rows)} vectors',flush=True)
@@ -557,16 +557,16 @@ emu.addMemoryCallback(function() if reported then return end; reported=true; req
             raw = c.OUT/f'banked-{name}-{stage}.raw'
             c.run([sys.executable,ROOT/'tools/build-rom.py',caller,'--assembly',driver,
                    '--stage',str(stage),'-o',raw],timeout=120)
-            labels = {n.removeprefix('_'):int(a,16) for a,n in re.findall(
+            labels = {n.removeprefix('__id_'):int(a,16) for a,n in re.findall(
                 r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
             rom = raw.with_suffix('.sfc')
             c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
-            addr = labels['_'+helper_name]
+            addr = labels['__'+helper_name]
             count = len(rows)
             checks = f'''
 local helper_calls=0
 emu.addMemoryCallback(function() helper_calls=helper_calls+1 end,emu.callbackType.exec,{addr},{addr})
-emu.addMemoryCallback(function() require_value(helper_calls=={count},'banked helper calls') end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+emu.addMemoryCallback(function() require_value(helper_calls=={count},'banked helper calls') end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
             c.emulate(rom,labels,0,extra_checks=checks)
             print(f'PASS banked stage {stage}: {count} {name} vectors',flush=True)

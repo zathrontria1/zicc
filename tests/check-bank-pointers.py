@@ -172,7 +172,7 @@ _,rom,labels=c.compile_case('pointers',SOURCE,extra_objects=[ROOT/'build/arithme
 assembly=rom.with_suffix('.s').read_text()
 indexed_names = ('indexed_signed', 'indexed_unsigned', 'indexed_signed_byte', 'indexed_effects', 'indexed_nested')
 for name in (*indexed_names, 'indexed_long', 'indexed_constant'):
-    body = assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    body = assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
     if os.environ.get('ZICC_IR') == '1':
         if name in indexed_names:

@@ -3,10 +3,10 @@
 .macpack longbranch
 .a16
 .i16
-.export _memchr
+.export memchr
 .include "common.inc"
 .segment "CODE"
-_memchr:
+memchr:
     enter
     argument __dp_scratch,21
     lda z:__dp_scratch+8

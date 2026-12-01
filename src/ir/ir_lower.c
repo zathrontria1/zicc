@@ -289,7 +289,7 @@ static IrValId lower_wide_float_literal(LowerCtx *lc, uint64_t raw, int is_unsig
 
     // Raising the sticky flag is observable even when the converted value goes unused
     raise = ir_inst_create(f, IR_CALL, IR_VOID, AS_NONE);
-    raise->u.call.callee_name = "_fp_raise";
+    raise->u.call.callee_name = "__fp_raise";
     raise->u.call.is_helper = 1;
     raise->u.call.fixed_param_count = 1;
     raise->u.call.arg_types = ir_pool_alloc(&f->pool, sizeof(IrType), 4);
@@ -303,7 +303,7 @@ static IrValId lower_wide_float_literal(LowerCtx *lc, uint64_t raw, int is_unsig
         return ir_build_const(f, b, IR_F32, bits)->result;
     }
 
-    mode_addr = ir_build_sym_addr(f, b, IR_PTR16, AS_NEAR, NULL, NULL, "_fp_round_mode", 0, -1)->result;
+    mode_addr = ir_build_sym_addr(f, b, IR_PTR16, AS_NEAR, NULL, NULL, "__fp_round_mode", 0, -1)->result;
     mode = ir_build_load(f, b, IR_U16, AS_NONE, mode_addr, AS_NEAR, 0, 2)->result;
 
     // Modes are nearest, down, up, and toward zero in that order
@@ -1717,7 +1717,7 @@ static IrValId lower_expr(LowerCtx *lc, Expr *e)
         if (lc->record_uses) {
             e->string->used = 1;
         }
-        snprintf(label, sizeof label, "str_%s_%u", lc->parser->unit, e->string->id);
+        snprintf(label, sizeof label, "__str_%s_%u", lc->parser->unit, e->string->id);
         return ir_build_sym_addr(lc->ir, lc->cur, IR_PTR24, AS_ROM, NULL, e->string,
                                  label, 0, -1)->result;
     }
@@ -2463,7 +2463,7 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
         for (i = 0; i < lc.goto_count; ++i) {
             char lname[32];
 
-            snprintf(lname, sizeof lname, "lbl_%u", i);
+            snprintf(lname, sizeof lname, "__lbl_%u", i);
             lc.goto_blocks[i] = ir_func_add_block(lc.ir, lname);
         }
     }

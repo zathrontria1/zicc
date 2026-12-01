@@ -3,12 +3,12 @@
 .macpack longbranch
 .a16
 .i16
-.export _strtok
+.export strtok
 .include "common.inc"
 .segment "BSS"
 token_cursor: .res 2
 .segment "CODE"
-_strtok:
+strtok:
     enter
     argument __dp_scratch+4,21
     ldx z:__dp_scratch

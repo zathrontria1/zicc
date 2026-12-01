@@ -237,7 +237,7 @@ for stage in (1, 2, 3, 4):
     raw = c.OUT/f'aggregate-{stage}.raw'
     c.run([sys.executable, ROOT/'tools/build-rom.py', driver, kernel, '--stage', str(stage),
            '-o', raw, '--no-inline'], timeout=300)
-    labels = {n.removeprefix('_'): int(a,16) for a,n in
+    labels = {n.removeprefix('__id_'): int(a,16) for a,n in
               re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
     rom = raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
@@ -252,9 +252,9 @@ int main(void){*address+=increment;return result!=1U;}
 for stage in (1, 2, 3, 4):
     raw=c.OUT/f'inline-only-{stage}.raw'
     c.run([sys.executable,ROOT/'tools/build-rom.py',solo,'--stage',str(stage),'-o',raw],timeout=300)
-    labels={n.removeprefix('_'):int(a,16) for a,n in
+    labels={n.removeprefix('__id_'):int(a,16) for a,n in
             re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-    assert '_mul64' not in labels and '_dadd' not in labels
+    assert '__mul64' not in labels and '__dadd' not in labels
     rom=raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
     c.emulate(rom,labels,0,timeout_seconds=60)

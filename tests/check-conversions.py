@@ -91,9 +91,9 @@ for stage in (1, 4):
     c.run(['python', ROOT/'tools/build-rom.py', src, '-o', raw, '--stage', str(stage), '--no-inline'], timeout=180)
     rom = raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-    labels = {n.removeprefix('_'): int(a, 16) for a, n in
+    labels = {n.removeprefix('__id_'): int(a, 16) for a, n in
               re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-    assert {'_sfloat16', '_ufloat16', '_sfloat32', '_ufloat32'} <= labels.keys()
+    assert {'__sfloat16', '__ufloat16', '__sfloat32', '__ufloat32'} <= labels.keys()
     report['stages'][stage] = c.emulate(rom, labels, 0)
     print(f'PASS {report["cases"]} conversions stage {stage}', flush=True)
 report['hashes'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

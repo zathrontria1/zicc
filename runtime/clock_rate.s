@@ -1,11 +1,11 @@
 .setcpu "65816"
 .a16
 .i16
-.export ___clock_rate
+.export __clock_rate
 .segment "BSS"
 clock_rate: .res 2
 .segment "CODE"
-___clock_rate:
+__clock_rate:
     lda a:.loword(clock_rate)
     bne @done
     sep #$20

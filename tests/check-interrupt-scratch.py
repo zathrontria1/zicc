@@ -68,7 +68,7 @@ def helper_contracts():
     for filename, allowed in (('shift.s',0x000f),('mul.s',0x0fff),
                               ('div.s',0x1fff),('cmp.s',0)):
         wide=(ROOT/'runtime/int64'/filename).read_text()
-        aliases={name:int(offset or 0) for name,offset in re.findall(
+        aliases={name.removeprefix('__id_'):int(offset or 0) for name,offset in re.findall(
             r'^(\w+)\s*=\s*__arith_lhs(?:\+(\d+))?\s*$',wide,re.M)}
         mask=0
         label = macro = ''
@@ -118,7 +118,7 @@ def helper_contracts():
                  '__fp_overflow': 0x000f, '__fp_tiny': 0x000f}
     for helper, mask in env_calls.items():
         source = environment['environment-state' if helper == '__fp_raise' else 'environment']
-        body = source.split(helper + ':', 1)[1].split('\n__fp_', 1)[0].split('\n_fegetround:', 1)[0]
+        body = source.split('\n'+helper+':', 1)[1].split('\n__fp_', 1)[0].split('\nfegetround:', 1)[0]
         writes = {int(offset or 0) // 2 for offset in re.findall(
             r'\bz:__arith_lhs(?:\+(\d+))?\b', body)}
         assert sum(1 << word for word in writes) == mask, helper
@@ -128,7 +128,7 @@ def helper_contracts():
                              ('mul.s',0x1fff),('neg.s',0x0008),('toint32.s',0x0073),
                              ('toint64.s',0x001f),('truncate.s',0x0ff3)):
         wide=(ROOT/'runtime/ieee64'/filename).read_text()
-        aliases={name:int(offset or 0) for name,offset in re.findall(
+        aliases={name.removeprefix('__id_'):int(offset or 0) for name,offset in re.findall(
             r'^(\w+)\s*=\s*__arith_lhs(?:\+(\d+))?\s*$',wide,re.M)}
         aliases['__arith_lhs']=0;mask=0
         label = ''
@@ -185,7 +185,7 @@ def scratch_address(operand):
 
 
 def handler_body(assembly, name):
-    start = assembly.index(f'\n_{name}:\n')
+    start = assembly.index(f'\n{name}:\n')
     end = assembly.index(f'__size_{name} =', start)
     return assembly[start:end]
 
@@ -198,9 +198,9 @@ def preservation(assembly, names, helper_mask=0):
     for name, expected in names.items():
         body = handler_body(assembly, name)
         saves = [scratch_address(n) for n in re.findall(rf'^    pei \(({operand})\)', body, re.M)]
-        before, after = body.split(f'return_{name} = *\n')
+        before, after = body.split(f'__return_{name} = *\n')
         # MIR restores before the common return label and the legacy backend restores after it
-        before = before.removesuffix(f'    jmp .loword(return_{name})\n')
+        before = before.removesuffix(f'    jmp .loword(__return_{name})\n')
         preceding = re.search(rf'(?:{restore})*\Z', before)[0]
         following = re.match(rf'(?:{restore})*', after)[0]
         restores = [scratch_address(n) for n in re.findall(restore, preceding + following)]
@@ -308,19 +308,19 @@ int main(void){clock_t before=clock();
     allocation = json.loads(stem.with_suffix('.allocation.json').read_text())
     directory = Path(allocation['evidence'])/f"stage{allocation['stage']}"
     asm = next(directory.glob('*_automatic.s')).read_text()
-    nmi = asm.split('interrupt_body_user_nmi:\n', 1)[1].split('.segment "NMI_END"', 1)[0]
+    nmi = asm.split('__interrupt_body_user_nmi:\n', 1)[1].split('.segment "NMI_END"', 1)[0]
     assert 'lda f:$004210' in nmi
     sy = interrupts.labels(stem)
     rom = stem.with_suffix('.sfc')
     support.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-    boundary = sy['_nmi_library_bank']
+    boundary = sy['__nmi_library_bank']
     extra = f'''local user_seen=false
 local boundary_seen=false
 emu.addMemoryCallback(function()
  local state=emu.getState()
  require_value(state['cpu.d']==0x4300 and state['cpu.dbr']==0x80,'user interrupt D/DBR')
  user_seen=true
-end,emu.callbackType.exec,{sy['interrupt_body_user_nmi']+17},{sy['interrupt_body_user_nmi']+17})
+end,emu.callbackType.exec,{sy['__interrupt_body_user_nmi']+17},{sy['__interrupt_body_user_nmi']+17})
 emu.addMemoryCallback(function()
  local state=emu.getState()
  require_value(state['cpu.d']==0 and state['cpu.dbr']==0x7f,'library interrupt D/DBR')
@@ -330,7 +330,7 @@ emu.addMemoryCallback(function()
  require_value(user_seen and boundary_seen,'user and library interrupt both ran')
  local state=emu.getState()
  require_value(state['cpu.d']==0 and state['cpu.dbr']==0x7e,'foreground D/DBR restored')
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     return support.emulate(rom, sy, 0, seed=True, extra_checks=extra)
 
@@ -362,7 +362,7 @@ emu.addMemoryCallback(function()
 end, emu.callbackType.exec, {after}, {after})
 ''')
 
-    end = symbols['main_exit']
+    end = symbols['__main_exit']
     checks.append(f"emu.addMemoryCallback(function() require_value(hits == 4, 'interrupt count') end, emu.callbackType.exec, {end}, {end})")
     interrupts.support.emulate(rom, symbols, 0, extra_checks='\n'.join(checks))
 
@@ -398,9 +398,9 @@ int main(void){
     source=source.replace('0xa497ULL',hex(a%b)+'ULL')
     source=source.replace('0x91a2b3c4d5e6ULL',hex(a>>13)+'ULL')
     source=source.replace('-100005499LL',str(-(1234567890123//12345))+'LL')
-    driver=['.setcpu "65816"','.a16','.i16','.export _test_driver',
+    driver=['.setcpu "65816"','.a16','.i16','.export test_driver',
             '.export before0,before1,before2,before3,after0,after1,after2,after3',
-            '.segment "CODE"','_test_driver:','phy']
+            '.segment "CODE"','test_driver:','phy']
     # Start a foreground operation before COP and check its hardware result after RTI
     for i in range(4):
         driver += ['sep #$20', '.a8']
@@ -490,7 +490,7 @@ __interrupt(cop) void narrow_handler(void){value=value>>count;}
         path.write_text(handler+foreground+'\n')
         interrupts.support.run([ROOT/'build/zicc.exe',path,'-o',asm_path])
         text=asm_path.read_text()
-        body=text.split('_narrow_handler:\n',1)[1].split('__size_narrow_handler',1)[0]
+        body=text.split('narrow_handler:\n',1)[1].split('__size_narrow_handler',1)[0]
         bodies.append(body)
         preservation(text,{'narrow_handler':[0x02,0x04,0x06]})
         assert '    cld\n' not in body

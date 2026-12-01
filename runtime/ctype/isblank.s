@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isblank
-_isblank:
+.export isblank
+isblank:
     txa
     cmp #9
     bcc :+

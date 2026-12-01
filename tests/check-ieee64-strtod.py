@@ -51,12 +51,12 @@ def main():
         for name,path in (('used',source),('unused',unused)):
             raw=c.OUT/f'{name}-{stage}.raw'
             c.run([sys.executable,ROOT/'tools/build-rom.py',path,'--stage',str(stage),'-o',raw],timeout=120)
-            sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+            sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
             if name=='used':
-                assert 'strtod' in sy and '_ieee64_hexparse' in sy and '_ieee64_parse_decimal' in sy
+                assert 'strtod' in sy and '__ieee64_hexparse' in sy and '__ieee64_parse_decimal' in sy
                 assert sy['strtold'] == sy['strtod']
             else:
-                assert 'strtod' not in sy and '_ieee64_hexparse' not in sy and '_ieee64_parse_decimal' not in sy
+                assert 'strtod' not in sy and '__ieee64_hexparse' not in sy and '__ieee64_parse_decimal' not in sy
                 assert 'strtold' not in sy
             rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
             c.emulate(rom,sy,0)

@@ -18,7 +18,7 @@ For `fibonacci`, the base case now returns before PHY or local allocation. The r
 
 ## Incremental trial
 
-This ABI harness times main entry through `main_exit`, including 18 clocks after the root return that the standard comparison below excludes. Each run checks return zero, stack balance, Y/D/DBR preservation at generated function returns, and call order.
+This ABI harness times main entry through `__main_exit`, including 18 clocks after the root return that the standard comparison below excludes. Each run checks return zero, stack balance, Y/D/DBR preservation at generated function returns, and call order.
 
 | Trial | Master clocks | Application code bytes | Generated C calls | Lowest function-entry S |
 | --- | ---: | ---: | ---: | ---: |

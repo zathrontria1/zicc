@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isalnum
-_isalnum:
+.export isalnum
+isalnum:
     txa
     cmp #48
     bcc :+

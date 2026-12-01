@@ -7,7 +7,7 @@
 .i16
 .importzp __arith_lhs
 .import __dadd, __dsub, __dmul, __ddiv
-.export _atan, __datan
+.export atan, __datan
 L=__arith_lhs
 V=1
 Z=9
@@ -42,7 +42,7 @@ FRAME=46
     .endrepeat
 .endmacro
 .segment "CODE"
-_atan:
+atan:
     phy
     lda 5,s
     sta z:L

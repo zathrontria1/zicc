@@ -48,8 +48,8 @@ def main():
     for stage in (1, 2, 3, 4):
         raw = c.OUT / f'format-{stage}.raw'
         c.run([sys.executable, ROOT / 'tools/build-rom.py', source, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-        assert '_int64_format' in sy and '_udiv64' in sy
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        assert '__int64_format' in sy and '__udiv64' in sy
         rom = raw.with_suffix('.sfc')
         c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
         c.emulate(rom, sy, 0)

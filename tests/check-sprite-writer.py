@@ -27,7 +27,7 @@ SOURCE = (ROOT / 'tests/sprite_writer_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -44,18 +44,18 @@ def main():
         assembly = (OUT / 'sprite_writer.s').read_text()
         pack = body(assembly, 'pack_sprites')
         lines = [line for line in pack.splitlines() if not line.startswith(';')]
-        loops = [i for i, line in enumerate(lines) if re.match(r'^cg_\S+ = \*$', line)]
+        loops = [i for i, line in enumerate(lines) if re.match(r'^__cg_\S+ = \*$', line)]
         first, last = loops[0], max(i for i, line in enumerate(lines) if re.match(r'^    (?:bra|jmp|bne|bcc|bcs|beq) ', line))
         inside = '\n'.join(lines[first:last + 1])
 
         # Writer fields are read before the loops and written after them, never inside. A
         # write-back block between the two loops may store them, but never reload them
-        assert not re.search(r'^    (?:lda|ldx|ldy|inc|adc|ora) a:\.loword\(_sprite_writer__writer', inside, re.M), inside
-        assert pack.count('sta a:.loword(_sprite_writer__writer)') + pack.count('stx a:.loword(_sprite_writer__writer)') + \
-            pack.count('sty a:.loword(_sprite_writer__writer)') <= 3, pack
+        assert not re.search(r'^    (?:lda|ldx|ldy|inc|adc|ora) a:\.loword\(__sprite_writer__writer', inside, re.M), inside
+        assert pack.count('sta a:.loword(__sprite_writer__writer)') + pack.count('stx a:.loword(__sprite_writer__writer)') + \
+            pack.count('sty a:.loword(__sprite_writer__writer)') <= 3, pack
 
         # The size bits are read where they are packed, not parked in scratch first
-        assert re.search(r'^    ora a:\.loword\(_objects\+\$[0-9A-F]+\),x$', pack, re.M), pack
+        assert re.search(r'^    ora a:\.loword\(objects\+\$[0-9A-F]+\),x$', pack, re.M), pack
 
         # The order list walk keeps its cursor in Y, so each object's offset loads straight into X
         assert re.search(r'^    ldx a:\$0000,y$', pack, re.M), pack
@@ -66,7 +66,7 @@ def main():
         # A plain field walk needs no guarded copy of its body either
         visible = body(assembly, 'sum_visible')
         assert not re.search(r'^    cp[xy] #\$[0-9A-F]{4}\n    bcc', visible, re.M), visible
-        assert re.search(r'^    lda a:\.loword\(_objects\+\$[0-9A-F]+\),x$', visible, re.M), visible
+        assert re.search(r'^    lda a:\.loword\(objects\+\$[0-9A-F]+\),x$', visible, re.M), visible
 
     print('sprite writer checks passed')
 

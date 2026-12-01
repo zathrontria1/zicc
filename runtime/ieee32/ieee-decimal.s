@@ -4,11 +4,11 @@
 .macpack longbranch
 .a16
 .i16
-.export ___ieee_decimal
-.import _decimal__dec_digits, _decimal__dec_n, _decimal__dec_scale, __udiv32
+.export __ieee_decimal
+.import __decimal__dec_digits, __decimal__dec_n, __decimal__dec_scale, __udiv32
 .importzp __arith_lhs, __arith_rhs
 .segment "CODE"
-___ieee_decimal:
+__ieee_decimal:
     sta z:__arith_lhs
     phy
     tsc
@@ -71,7 +71,7 @@ ___ieee_decimal:
     bra @bits
 @cancelled:
     lda #0
-    sta f:_decimal__dec_n
+    sta f:__decimal__dec_n
     lda a:5,y
     bpl @unscaled
     eor #$FFFF
@@ -80,7 +80,7 @@ ___ieee_decimal:
 @unscaled:
     lda #0
 @scale:
-    sta f:_decimal__dec_scale
+    sta f:__decimal__dec_scale
 @extract:
     lda a:1,y
     sta z:__arith_lhs
@@ -96,17 +96,17 @@ ___ieee_decimal:
     ; The existing helper supplies quotient in L and remainder in L+8
     lda z:__arith_lhs+8
     pha
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     tax
     pla
     sep #$20
 .a8
-    sta f:_decimal__dec_digits,x
+    sta f:__decimal__dec_digits,x
     rep #$20
 .a16
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     inc a
-    sta f:_decimal__dec_n
+    sta f:__decimal__dec_n
     lda a:1,y
     ora a:3,y
     bne @extract
@@ -116,7 +116,7 @@ ___ieee_decimal:
     sta z:__arith_lhs
 @double:
     pha
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     tay
     pla
     ldx #0
@@ -124,24 +124,24 @@ ___ieee_decimal:
     sep #$20
 .a8
 @double_digit:
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     rol a
     cmp #10
     bcc @double_store
     sbc #10
 @double_store:
-    sta f:_decimal__dec_digits,x
+    sta f:__decimal__dec_digits,x
     inx
     dey                        ; Keep decimal carry live through the loop test
     bne @double_digit
     bcc @double_no_append
     lda #1
-    sta f:_decimal__dec_digits,x
+    sta f:__decimal__dec_digits,x
     rep #$20
 .a16
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     inc a
-    sta f:_decimal__dec_n
+    sta f:__decimal__dec_n
     bra @double_next
 @double_no_append:
     rep #$20
@@ -156,7 +156,7 @@ ___ieee_decimal:
     sta z:__arith_lhs
 @five:
     pha
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     tay
     pla
     ldx #0
@@ -164,7 +164,7 @@ ___ieee_decimal:
 .a8
     stz z:__arith_rhs
 @five_digit:
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     lsr a
     sta z:__arith_lhs+2
     lda z:__arith_rhs
@@ -172,7 +172,7 @@ ___ieee_decimal:
     clc
     adc #5
 @five_store:
-    sta f:_decimal__dec_digits,x
+    sta f:__decimal__dec_digits,x
     lda z:__arith_lhs+2
     sta z:__arith_rhs
     inx
@@ -180,12 +180,12 @@ ___ieee_decimal:
     bne @five_digit
     lda z:__arith_rhs
     beq @five_no_append
-    sta f:_decimal__dec_digits,x
+    sta f:__decimal__dec_digits,x
     rep #$20
 .a16
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     inc a
-    sta f:_decimal__dec_n
+    sta f:__decimal__dec_n
     bra @five_next
 @five_no_append:
     rep #$20
@@ -202,14 +202,14 @@ ___ieee_decimal:
     rts
 @zero:
     lda #1
-    sta f:_decimal__dec_n
+    sta f:__decimal__dec_n
     lda #0
-    sta f:_decimal__dec_scale
+    sta f:__decimal__dec_scale
     sep #$20
 .a8
     lda #0
-    sta f:_decimal__dec_digits
+    sta f:__decimal__dec_digits
     rep #$20
 .a16
     bra @done
-__size___ieee_decimal = * - ___ieee_decimal
+__size___ieee_decimal = * - __ieee_decimal

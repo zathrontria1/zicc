@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_rhs
-.import udiv16_software, __udiv8
+.import __udiv16_software, __udiv8
 .export __udiv16
 R=__arith_rhs
 .segment "CODE"
@@ -13,4 +13,4 @@ __udiv16:
     bcs @software
     jmp .loword(__udiv8)
 @software:
-    jmp .loword(udiv16_software)
+    jmp .loword(__udiv16_software)

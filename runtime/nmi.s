@@ -1,9 +1,9 @@
 .setcpu "65816"
-.export nmi_entry, __nmi_entry, __vector_nmi
-__nmi_entry = nmi_entry
-__vector_nmi = nmi_entry
+.export __nmi_default, __nmi_entry, __vector_nmi
+__nmi_entry = __nmi_default
+__vector_nmi = __nmi_default
 .segment "NMI_USER"
-nmi_entry:
+__nmi_default:
     jml nmi_wrapper
 nmi_wrapper:
     rep #$30

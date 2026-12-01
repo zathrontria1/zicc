@@ -84,15 +84,15 @@ if(pack_across_call()!=x||packed_lo!=0xE1U)return 13;
 packed_lo=(uint8_t)x;
 if(pack_shared_low()!=x||packed_lo!=(uint8_t)(x+1U))return 14;
 }return 0;}'''
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 
 
 def high_byte_operand(code, op, symbol):
-    if f'{op} a:.loword(_{symbol}+$0001),x' in code:
+    if f'{op} a:.loword({symbol}+$0001),x' in code:
         return True
 
     # An unbounded index forms the wrapped address in X before reading its high byte
-    pattern = rf'adc #\.loword\(_{symbol}\)\n    tax\n    sep #\$20\n\.a8\n'
+    pattern = rf'adc #\.loword\({symbol}\)\n    tax\n    sep #\$20\n\.a8\n'
     return bool(re.search(pattern + rf'(?:    [^\n]+\n)*?    {op} a:\$0001,x\n', code))
 
 
@@ -109,8 +109,8 @@ def main():
   if mode=='selected' and os.environ.get('ZICC_IR') == '1':
    hi = body(s, 'pack_high_first')
    lo = body(s, 'pack_low_first')
-   assert 'lda a:.loword(_packed_hi)\n    and #$A5\n    xba\n    lda a:.loword(_packed_lo)\n    and #$3F' in hi, hi
-   assert 'lda a:.loword(_packed_lo)\n    xba\n    lda a:.loword(_packed_hi)\n    xba' in lo, lo
+   assert 'lda a:.loword(packed_hi)\n    and #$A5\n    xba\n    lda a:.loword(packed_lo)\n    and #$3F' in hi, hi
+   assert 'lda a:.loword(packed_lo)\n    xba\n    lda a:.loword(packed_hi)\n    xba' in lo, lo
    assert hi.count('    xba\n') == 1 and lo.count('    xba\n') == 2
 
   if mode=='selected':
@@ -136,10 +136,10 @@ def main():
    boolean = body(s, 'high_bool')
    if high_byte_operand(boolean, 'lda', 'words'):
     assert '    lda #$0001\n' in boolean and '    beq ' in boolean, boolean
-   assert 'lda a:.loword(_input)' in body(s,'high_volatile')
+   assert 'lda a:.loword(input)' in body(s,'high_volatile')
    decrement = body(s, 'decrement_test')
-   indexed = r'dec a:\.loword\(_words(?:\+\$0000)?\),x'
-   wrapped = r'adc #\.loword\(_words\)\n    tax\n    dec a:\$0000,x'
+   indexed = r'dec a:\.loword\(words(?:\+\$0000)?\),x'
+   wrapped = r'adc #\.loword\(words\)\n    tax\n    dec a:\$0000,x'
    assert re.search(rf'(?:{indexed}|{wrapped})\n    b(?:eq|ne) ', decrement), decrement
   if mode=='disabled':assert '    xba\n' not in s
   rows.append(dict(mode=mode,vectors=len(VALUES),shift_results=len(VALUES)*48,bytes=rom.stat().st_size))

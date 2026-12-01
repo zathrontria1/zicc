@@ -79,10 +79,10 @@ local function hw(a) return emu.read(a,emu.memType.snesMemory,false) end
 local function pending() return word({labels['console_pending']}) end
 local function verify(stage,presented)
  local m=model[stage]
- check(word({labels['console_cursor']})==m.cursor,'logical cursor stage '..stage)
+ check(word({labels['__console_cursor']})==m.cursor,'logical cursor stage '..stage)
  check(word({labels['console_origin']})==m.origin,'ring origin stage '..stage)
  for i=0,4095 do
-  check(emu.read(({labels['console_map']}+i)&0x1ffff,emu.memType.snesWorkRam,false)==m.map[i+1],'WRAM stage '..stage..' byte '..i)
+  check(emu.read(({labels['__console_map']}+i)&0x1ffff,emu.memType.snesWorkRam,false)==m.map[i+1],'WRAM stage '..stage..' byte '..i)
   if presented then check(emu.read(0x6000+i,emu.memType.snesVideoRam,false)==m.map[i+1],'VRAM stage '..stage..' byte '..i) end
  end
  if presented then
@@ -105,7 +105,7 @@ emu.addMemoryCallback(function(a,v)
 end,emu.callbackType.write,0x002110)
 emu.addMemoryCallback(function()
  nmis=nmis+1
-end,emu.callbackType.exec,{labels['interrupt_body_user_vblank']},{labels['interrupt_body_user_vblank']})
+end,emu.callbackType.exec,{labels['__interrupt_body_user_vblank']},{labels['__interrupt_body_user_vblank']})
 emu.addMemoryCallback(function(a,v)
  if phase<0 then return end
  check(v==1,'DMA channel')
@@ -114,7 +114,7 @@ emu.addMemoryCallback(function(a,v)
  check(word({labels['console_busy']})==0,'DMA during buffer mutation')
  local source=hw(0x4302)|(hw(0x4303)<<8)
  local size=hw(0x4305)|(hw(0x4306)<<8)
- local offset=source-{labels['console_map']&65535}
+ local offset=source-{labels['__console_map']&65535}
  check(offset>=0 and offset%64==0 and size>0 and size%64==0 and offset+size<=4096,'DMA row range')
  check(vaddr==0x3000+offset//2 and hw(0x4304)==0x7f,'DMA mapping')
  dmas[#dmas+1]={{offset,size}}
@@ -174,7 +174,7 @@ emu.addMemoryCallback(function()
  check(phase==16 and s['cpu.a']==0,'completion')
  check(s['cpu.sp']==0x04ff and s['cpu.y']==0x5a3c and s['cpu.d']==0 and s['cpu.dbr']==0x7e,'ABI')
  done=true
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 emu.addEventCallback(function()
  if done then
   frames=frames+1

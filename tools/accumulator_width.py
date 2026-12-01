@@ -81,7 +81,7 @@ def bridge(body):
         # absolute symbol operands are in the low WRAM mirror
         return ('    phb\n    sep #$20\n.a8\n    lda #$80\n' in body and
                 ops[i+1:i+4] == ['and #$00FF', 'sep #$20', '.a8'] and
-                re.fullmatch(r'lda a:\.loword\(_\w+(?:\+\$[\dA-F]{4})?\)', ops[i]) and
+                re.fullmatch(r'lda a:\.loword\([A-Za-z_]\w*(?:\+\$[\dA-F]{4})?\)', ops[i]) and
                 i+4 < len(ops) and ops[i+4].startswith('sta '))
 
     bridged_loads = set()

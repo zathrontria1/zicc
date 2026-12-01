@@ -77,7 +77,7 @@ def build(name,texts,stage=1,flags=(),host=False):
     directory,paths=sources(name,texts);stem=directory/'program'
     c.run([sys.executable,ROOT/'tools/build-rom.py',*paths,'--lto','--stage',str(stage),*flags,'-o',stem.with_suffix('.raw')])
     c.run([ROOT/'build/romtool.exe',stem.with_suffix('.raw'),stem.with_suffix('.sfc'),ROOT/'tests/title.txt'])
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     manifest=json.loads(stem.with_suffix('.allocation.json').read_text());assert manifest['source_lto'] and len(manifest['lto_sources'])==len(paths)
     stage_dir=Path(manifest['evidence'])/('stage'+str(stage));assembly='\n'.join(p.read_text() for p in stage_dir.glob('*.s') if p.name.startswith('0_'))
     digest=b.run(directory,stem.with_suffix('.sfc'),sy)
@@ -95,8 +95,8 @@ def main():
             assert '; inlined call: main take_a' in assembly and '; inlined call: main take_b' in assembly
             assert '; inlined call: automatic_case automatic' in assembly and '; inlined call: hinted_case hinted' in assembly
             assert not re.search(r'; inlined call: \w+ blocked\b',assembly)
-            assert re.search(r'\b(?:jsr .loword\(_blocked\)|jsl _blocked)',assembly)
-            assert assembly.count('_private_value: .res')==2
+            assert re.search(r'\b(?:jsr .loword\(blocked\)|jsl blocked)',assembly)
+            assert assembly.count('private_value: .res')==2
             report['stage'+str(stage)]=result
         report['reversed'],_=build('reversed',[B,A,DRIVER])
     if not args.case or args.case=='linkage':
@@ -105,7 +105,7 @@ def main():
         for mode,flags,expected in [('inline',(),4),('fallback',('--no-inline',),10)]:
             driver=f'int from_a(int);int choice(int);int main(void){{return from_a(3)!={expected}||choice(3)!=10;}}'
             report[mode],assembly=build('link-'+mode,[driver,a,provider],flags=flags)
-            assert len(re.findall(r'^_choice:',assembly,re.M))==1
+            assert len(re.findall(r'^choice:',assembly,re.M))==1
         # A prohibition on the defining TU applies to calls in other TUs
         report['policy'],assembly=build('policy',['int f(int);int main(void){return f(3)!=4;}','__noinline int f(int x){return x+1;}'])
         assert '; inlined call: main f' not in assembly
@@ -121,11 +121,11 @@ def main():
         assert '; inlined call: main f' not in assembly and '; inlined call: main g' not in assembly
     if not args.case or args.case=='assembly':
         directory,paths=sources('assembly',['int external_asm(int);int main(void){return external_asm(5)!=6;}','int unused(int n){return n+2;}'])
-        c.OUT=directory;helper=directory/'helper.s';helper.write_text('.setcpu "65816"\n.a16\n.i16\n.export _external_asm\n.segment "CODE"\n_external_asm:\n txa\n inc a\n rts\n')
+        c.OUT=directory;helper=directory/'helper.s';helper.write_text('.setcpu "65816"\n.a16\n.i16\n.export external_asm\n.segment "CODE"\nexternal_asm:\n txa\n inc a\n rts\n')
         c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',helper.with_suffix('.o'),helper])
         _,rom,sy=c.compile_case('mixed',paths[0].read_text(),extra_objects=[helper.with_suffix('.o')],flags=['--lto-source',str(paths[1])])
         report['assembly']=b.run(directory,rom,sy,expect_calls={'external_asm':1})
-        assert '.import _external_asm' in (directory/'mixed.s').read_text()
+        assert '.import external_asm' in (directory/'mixed.s').read_text()
         print('PASS source LTO external assembly ABI',flush=True)
     if not args.case or args.case=='diagnostics':
         cases=[

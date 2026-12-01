@@ -1,6 +1,6 @@
-.export _decade_floor
+.export __decade_floor
 .segment "RODATA"
-_decade_floor:
+__decade_floor:
     .dword $00000000,$00000000,$00000000,$00000007
     .dword $00000047,$000002c9,$00001be0,$000116c2
     .dword $000ae397,$006ce3ee,$02081cea,$03aa2424

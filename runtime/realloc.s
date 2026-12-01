@@ -1,20 +1,20 @@
 .setcpu "65816"
 .a16
 .i16
-.export _realloc
-.import _malloc, _free
+.export realloc
+.import malloc, free
 .segment "CODE"
 
 ; Pointer in X, requested size in A. Preserve the old block on failure
-_realloc:
+realloc:
     cpx #0
     bne realloc_existing
     tax
-    jmp .loword(_malloc)
+    jmp .loword(malloc)
 realloc_existing:
     cmp #0
     bne realloc_size
-    jsr .loword(_free)
+    jsr .loword(free)
     lda #0
     rts
 realloc_size:
@@ -38,7 +38,7 @@ realloc_grow:
     pha
     lda 7,s
     tax
-    jsr .loword(_malloc)
+    jsr .loword(malloc)
     cmp #0
     beq realloc_finish
     tay
@@ -50,7 +50,7 @@ realloc_grow:
     mvn #$7e, #$7e
     lda 5,s
     tax
-    jsr .loword(_free)
+    jsr .loword(free)
     pla
 realloc_finish:
     plx

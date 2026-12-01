@@ -21,7 +21,7 @@ SOURCE = (ROOT / 'tests/compare_copy_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -42,19 +42,19 @@ def main():
         assert 'z:__arith' not in clamp, clamp
 
         for axis, reg in (('x', 'x'), ('y', 'y')):
-            assert f'    cp{reg} a:.loword(_cam_max_{axis})\n' in clamp, clamp
-            assert f'    ld{reg} a:.loword(_cam_max_{axis})\n' in clamp, clamp
+            assert f'    cp{reg} a:.loword(cam_max_{axis})\n' in clamp, clamp
+            assert f'    ld{reg} a:.loword(cam_max_{axis})\n' in clamp, clamp
 
         # The loop compares against the end pointer, and the exit reads it again for its sum
         walk = body(assembly, 'fill_words')
         assert 'z:__arith' not in walk, walk
-        assert '    cpx a:.loword(_walk_end)\n' in walk, walk
-        assert re.search(r'^    adc a:\.loword\(_walk_end\)$', walk, re.M), walk
+        assert '    cpx a:.loword(walk_end)\n' in walk, walk
+        assert re.search(r'^    adc a:\.loword\(walk_end\)$', walk, re.M), walk
 
         # A store or a call before the later use keeps the value read for the compare
         for name, limit in (('store_between', 'guard_limit'), ('call_between', 'call_limit')):
             kept = body(assembly, name)
-            assert kept.count('lda a:.loword(_' + limit + ')') == 1, kept
+            assert kept.count('lda a:.loword(' + limit + ')') == 1, kept
             assert 'sta z:__arith_lhs' in kept and 'lda z:__arith_lhs' in kept, kept
 
     print('PASS: compares take their global from memory, later uses reread it, stores and calls keep the old value, Mesen and MSVC agree')

@@ -87,7 +87,7 @@ def main():
             ROOT / 'build/arithmetic.o', ROOT / 'build/integers.o', ROOT / 'build/ieee_engine.o'])
         report[name] = support.emulate(rom, labels, 0)
     assembly = (OUT / 'strings.s').read_text()
-    copy = assembly.split('_copy_text:', 1)[1].split('__size_copy_text', 1)[0]
+    copy = assembly.split('copy_text:', 1)[1].split('__size_copy_text', 1)[0]
     assert '    tsc\n' not in copy and '    tcs\n' not in copy, copy
     assert copy.count('    sep #$20\n') == 1 and copy.count('    rep #$20\n') == 1, copy
     load = re.search(r'lda a:\$0000,([xy])\s+beq ', copy)
@@ -104,12 +104,12 @@ def main():
     assert stack_distance or saved_distance, copy
     # Equal literals and literal suffixes share the longest literal's bytes
     shared = (OUT / 'shared_literals.s').read_text()
-    owners = re.findall(r'^str_\w+:$', shared, re.M)
-    aliases = re.findall(r'^str_\w+ = str_\w+\+\$([0-9A-F]{4})$', shared, re.M)
+    owners = re.findall(r'^__str_\w+:$', shared, re.M)
+    aliases = re.findall(r'^__str_\w+ = __str_\w+\+\$([0-9A-F]{4})$', shared, re.M)
     assert len(owners) == 1 and sorted(aliases) == ['0000', '0002', '0002', '0005'], shared
     if os.environ.get('ZICC_IR') == '1':
         far_asm = (OUT / 'far_equality.s').read_text()
-        compare = far_asm.split('_same_text:\n', 1)[1].split('__size_same_text', 1)[0]
+        compare = far_asm.split('same_text:\n', 1)[1].split('__size_same_text', 1)[0]
         mismatch = re.search(r'cmp \[[^\n]+\],y\n    bne (\w+)', compare)
         assert mismatch and re.search(rf'^{mismatch[1]} = \*\n    rep #\$20\n', compare, re.M), compare
         wrap = re.search(r'    iny\n    bne (\w+)\n(?:    inc z:[^\n]+\n){2}    bra \1\n', compare)

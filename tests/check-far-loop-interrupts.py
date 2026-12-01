@@ -11,7 +11,7 @@ def worker(region,mode):
     sys.path.insert(0,str(ROOT/'tools'))
     from mesen_core import Core,SnesConfig
     stem=OUT/mode;home=OUT/mode/region
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     script=r'''
 local returns,entries,nested,depth=0,0,0,0
 local stream_calls=0
@@ -103,7 +103,7 @@ end,emu.callbackType.exec,{sy[name]&65535},{sy[name]&65535})
  for entry,count in pairs(specialized) do assert(count>0,'no interrupts in specialized entry '..entry) end
  assert({'true' if mode=='optimized' else 'false'}== (next(specialized)~=nil),'private-entry coverage')
  emu.log('PASS {region} {mode} interrupts='..entries..' nested='..nested);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     core=Core(home)
     try:

@@ -290,18 +290,18 @@ int main(void){
 }
 '''
 
-def body(assembly,name):return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+def body(assembly,name):return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
 
 def main():
  OUT.mkdir(parents=True,exist_ok=True)
  external=OUT/'indexed-boundary.s'
  external.write_text(
-     '.export _edge, _cursor_positions, _cursor_ages, _cursor_velocities\n'
-     '_edge = $FFF0\n'
+     '.export edge, cursor_positions, cursor_ages, cursor_velocities\n'
+     'edge = $FFF0\n'
      '.segment "BSS"\n'
-     '_cursor_positions: .res 20\n'
-     '_cursor_ages: .res 20\n'
-     '_cursor_velocities: .res 20\n'
+     'cursor_positions: .res 20\n'
+     'cursor_ages: .res 20\n'
+     'cursor_velocities: .res 20\n'
  )
  obj=external.with_suffix('.o');support.run([support.CC65/'ca65.exe','-o',obj,external])
  runtime=ROOT/'build/integers.o'
@@ -316,12 +316,12 @@ def main():
   if os.environ.get('ZICC_IR') == '1' and name == 'selected':
    assembly = rom.with_suffix('.s').read_text()
 
-   assert 'lda a:.loword(_actors+$0014),x' in body(assembly, 'object_field')
-   assert 'ora a:.loword(_glyph_rows+$0002),x' in body(assembly, 'object_rows')
-   assert 'sta a:.loword(_glyph_rows+$0010),x' in body(assembly, 'object_rows')
-   assert 'a:.loword(_group+$0002),x' in body(assembly, 'gather')
+   assert 'lda a:.loword(actors+$0014),x' in body(assembly, 'object_field')
+   assert 'ora a:.loword(glyph_rows+$0002),x' in body(assembly, 'object_rows')
+   assert 'sta a:.loword(glyph_rows+$0010),x' in body(assembly, 'object_rows')
+   assert 'a:.loword(group+$0002),x' in body(assembly, 'gather')
 
-   assert '_wrap_bytes+$0028),x' not in body(assembly, 'wrapped_index')
+   assert 'wrap_bytes+$0028),x' not in body(assembly, 'wrapped_index')
 
    for fn in ('unknown_origin', 'signed_back'):
     assert 'a:$0000,' in body(assembly, fn), fn
@@ -333,10 +333,10 @@ def main():
      assert '; direct indexed operand' in body(assembly,fn),fn
     for fn in ('volatile_fallback','wide_fallback','local_fallback','pointer_fallback','fixed_fallback'):
      assert '; direct indexed operand' not in body(assembly,fn),fn
-    assert re.search(r'\b(?:adc|sbc) a:\.loword\(_words\+\$0000\),x',assembly)
-    assert 'adc a:.loword(_words+$0000),x' in body(assembly,'indexed_sum')
-    assert 'adc a:.loword(_dst+$0000),x' in body(assembly,'casted')
-    assert 'lda a:.loword(_src+$0002),x' in body(assembly,'parallel')
+    assert re.search(r'\b(?:adc|sbc) a:\.loword\(words\+\$0000\),x',assembly)
+    assert 'adc a:.loword(words+$0000),x' in body(assembly,'indexed_sum')
+    assert 'adc a:.loword(dst+$0000),x' in body(assembly,'casted')
+    assert 'lda a:.loword(src+$0002),x' in body(assembly,'parallel')
    if name=='disabled':assert '; direct indexed operand' not in assembly
   rows.append(dict(mode=name,rom_bytes=rom.stat().st_size))
  (OUT/'indexed-operands.json').write_text(json.dumps(rows,indent=2)+'\n')

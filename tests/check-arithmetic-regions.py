@@ -347,11 +347,11 @@ def main():
 .i16
 .importzp __arith_lhs,__arith_rhs
 .import __udiv16,__mul16x8
-.export _runtime_div,_register_error
+.export runtime_div,register_error
 .segment "BSS"
-_register_error: .res 2
+register_error: .res 2
 .segment "CODE"
-_runtime_div:
+runtime_div:
  phy
  phx
  pha
@@ -361,7 +361,7 @@ _runtime_div:
  jsr .loword(__mul16x8)
  cmp z:__arith_lhs+8
  beq :+
- inc a:.loword(_register_error)
+ inc a:.loword(register_error)
 :
  pla
  plx
@@ -376,7 +376,7 @@ _runtime_div:
  beq @done
 @bad:
  lda #1
- sta a:.loword(_register_error)
+ sta a:.loword(register_error)
 @done:
  lda z:__arith_lhs
  ply
@@ -388,65 +388,65 @@ _runtime_div:
   _,rom,sy=c.compile_case('program',source,extra_objects=[obj,ROOT/'build/integers.o',ROOT/'build/libc.a'],flags=flags)
   report[mode]=b.run(directory,rom,sy);asm=(directory/'program.s').read_text()
   if mode=='optimized' and os.environ.get('ZICC_IR') != '1':
-   guarded=asm.split('_guarded_pair:\n',1)[1].split('__size_guarded_pair',1)[0]
-   escaped=asm.split('_escaped_pair:\n',1)[1].split('__size_escaped_pair',1)[0]
+   guarded=asm.split('guarded_pair:\n',1)[1].split('__size_guarded_pair',1)[0]
+   escaped=asm.split('escaped_pair:\n',1)[1].split('__size_escaped_pair',1)[0]
    assert '__udiv8' in guarded and '__udiv16' not in guarded,guarded
    assert '__udiv16' in escaped and '__udiv8' not in escaped,escaped
-   factor=asm.split('_masked_factor:\n',1)[1].split('__size_masked_factor',1)[0]
-   quotient=asm.split('_guarded_quotient:\n',1)[1].split('__size_guarded_quotient',1)[0]
-   reverse=asm.split('_masked_factor_reverse:\n',1)[1].split('__size_masked_factor_reverse',1)[0]
+   factor=asm.split('masked_factor:\n',1)[1].split('__size_masked_factor',1)[0]
+   quotient=asm.split('guarded_quotient:\n',1)[1].split('__size_guarded_quotient',1)[0]
+   reverse=asm.split('masked_factor_reverse:\n',1)[1].split('__size_masked_factor_reverse',1)[0]
    assert 'two-bit word multiply' in factor and '__mul' not in factor,factor
    assert 'two-bit word multiply' in reverse and '__mul' not in reverse,reverse
-   direct=asm.split('_direct_factor:\n',1)[1].split('__size_direct_factor',1)[0]
-   assert re.search(r'    adc a:[^\n]*_left',direct) and re.search(r'    adc a:[^\n]*_right',direct),direct
-   joined=asm.split('_join_shifts:\n',1)[1].split('__size_join_shifts',1)[0]
+   direct=asm.split('direct_factor:\n',1)[1].split('__size_direct_factor',1)[0]
+   assert re.search(r'    adc a:[^\n]*left',direct) and re.search(r'    adc a:[^\n]*right',direct),direct
+   joined=asm.split('join_shifts:\n',1)[1].split('__size_join_shifts',1)[0]
    assert re.search(r'    lsr a\n    lsr a\n    sta z:__arith_lhs\n    (?:lda [^\n]+|t[xy]a)\n(?:    asl a\n){4}    ora z:__arith_lhs',joined),joined
-   masked=asm.split('_masked_remainder_loop:\n',1)[1].split('__size_masked_remainder_loop',1)[0]
+   masked=asm.split('masked_remainder_loop:\n',1)[1].split('__size_masked_remainder_loop',1)[0]
    assert re.search(r'    sta f:\$004206\n    rep #\$20\n\.a16\n    (?:t[xy]a|lda [^\n]+)\n    and #\$0003\n    sta z:__arith_lhs\n',masked),masked
    assert '__uquot8' in quotient and '__uquot16' not in quotient,quotient
-   sweep=asm.split('_sweep:\n',1)[1].split('__size_sweep',1)[0]
+   sweep=asm.split('sweep:\n',1)[1].split('__size_sweep',1)[0]
    assert sweep.count('    asl a\n')<=1,sweep
    assert '    dex\n    dex\n    dey\n    dec z:$0000\n' in sweep,sweep
-   pair=asm.split('_paired_loop:\n',1)[1].split('__size_paired_loop',1)[0]
+   pair=asm.split('paired_loop:\n',1)[1].split('__size_paired_loop',1)[0]
    assert pair.count('sta f:$004206')==1 and '__udiv8' not in pair,pair
-   mixed_pair=asm.split('_mixed_pair_loop:\n',1)[1].split('__size_mixed_pair_loop',1)[0]
+   mixed_pair=asm.split('mixed_pair_loop:\n',1)[1].split('__size_mixed_pair_loop',1)[0]
    assert mixed_pair.count('sta f:$004206')==1 and '__udiv16' in mixed_pair,mixed_pair
    assert mixed_pair.count('loop version for invariant divmod divisor')==1,mixed_pair
-   changing_pair=asm.split('_changing_pair_loop:\n',1)[1].split('__size_changing_pair_loop',1)[0]
+   changing_pair=asm.split('changing_pair_loop:\n',1)[1].split('__size_changing_pair_loop',1)[0]
    assert 'loop version for invariant divmod divisor' not in changing_pair,changing_pair
-   cursors=asm.split('_cursor_pair:\n',1)[1].split('__size_cursor_pair',1)[0]
+   cursors=asm.split('cursor_pair:\n',1)[1].split('__size_cursor_pair',1)[0]
    assert cursors.count('retain private word cursors in X and Y')==1,cursors
    assert 'sta f:$004206\n    rep #$20\n.a16\n    nop\n    nop\n    nop\n    dex\n    dex\n    lda f:$004214' in cursors,cursors
    assert re.search(r'    lda f:\$004216\n(?:;[^\n]*\n)*    clc\n',cursors),cursors
    assert re.search(r'    sep #\$20\n\.a8\n    lda \d+,s\n    sta f:\$004206',cursors),cursors
-   carried=asm.split('_cursor_remainder:\n',1)[1].split('__size_cursor_remainder',1)[0]
+   carried=asm.split('cursor_remainder:\n',1)[1].split('__size_cursor_remainder',1)[0]
    assert carried.count('carry private word in A across loop')==1,carried
    assert re.search(r'    lda f:\$004216\n    sta z:__arith_lhs\+\d+\n',carried),carried
-   indexed_pair=asm.split('_indexed_pair_add:\n',1)[1].split('__size_indexed_pair_add',1)[0]
-   assert 'eor a:.loword(_right' in indexed_pair and 'adc a:.loword(_left' in indexed_pair,indexed_pair
-   adjusted=asm.split('_adjust_word:\n',1)[1].split('__size_adjust_word',1)[0]
+   indexed_pair=asm.split('indexed_pair_add:\n',1)[1].split('__size_indexed_pair_add',1)[0]
+   assert 'eor a:.loword(right' in indexed_pair and 'adc a:.loword(left' in indexed_pair,indexed_pair
+   adjusted=asm.split('adjust_word:\n',1)[1].split('__size_adjust_word',1)[0]
    assert 'conditional word save' in adjusted and re.search(r'    adc \d+,s',adjusted),adjusted
    assert re.search(r'    sbc \d+,s\n(?:;[^\n]*\n)*    bpl ',adjusted),adjusted
-   byte_shift=asm.split('_byte_remainder_loop:\n',1)[1].split('__size_byte_remainder_loop',1)[0]
-   wide_shift=asm.split('_word_seed_loop:\n',1)[1].split('__size_word_seed_loop',1)[0]
+   byte_shift=asm.split('byte_remainder_loop:\n',1)[1].split('__size_byte_remainder_loop',1)[0]
+   wide_shift=asm.split('word_seed_loop:\n',1)[1].split('__size_word_seed_loop',1)[0]
    assert '    xba\n    lsr a\n    lsr a\n' in byte_shift,byte_shift
    assert wide_shift.count('    asl a\n')>=6,wide_shift
    for name in ('countdown_wrap','countdown_break','countdown_observed'):
-    loop=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    loop=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert ('; loop lowering: register countdown' in loop)==(name=='countdown_wrap'),loop
     assert ('dec z:$0000' in loop)==(name=='countdown_break'),loop
    for name in ('signed_break','signed_trips'):
-    loop=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    loop=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert 'dec z:$0000' in loop,loop
    for name in ('fixed_clear','fixed_pattern'):
-    loop=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    loop=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert '; fixed-array word fill' in loop and 'dec z:$0000' in loop,loop
    assert 'arithmetic indexed region' in asm
    assert '__mul8x16' in asm and '__mul16x8' in asm
-   equal=asm[asm.index('_byte_equal:'):asm.index('__size_byte_equal =')]
+   equal=asm[asm.index('byte_equal:'):asm.index('__size_byte_equal =')]
    assert 'sep #$20' not in equal, equal
    for name in ('unsafe','escaped'):
-    body=asm[asm.index('_'+name+':'):asm.index('__size_'+name+' =')];assert '__mul16)' in body,name
+    body=asm[asm.index('\n'+name+':'):asm.index('__size_'+name+' =')];assert '__mul16)' in body,name
   print('PASS arithmetic regions',mode,flush=True)
  # Builder stages regenerate call widths from the same typed choices
  for stage in (3,4):
@@ -456,7 +456,7 @@ _runtime_div:
   path=directory/'driver.c';path.write_text(text);stem=directory/'program'
   c.run([sys.executable,ROOT/'tools/build-rom.py',path,'--stage',stage,'-o',stem.with_suffix('.raw')])
   c.run([ROOT/'build/romtool.exe',stem.with_suffix('.raw'),stem.with_suffix('.sfc'),ROOT/'tests/title.txt'])
-  sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+  sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
   report['stage'+str(stage)]=b.run(directory,stem.with_suffix('.sfc'),sy);print('PASS arithmetic regions stage',stage,flush=True)
  report['cases']=len(cases);report['compiler_sha256']=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest()
  (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')

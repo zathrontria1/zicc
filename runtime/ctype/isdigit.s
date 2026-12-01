@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isdigit
-_isdigit:
+.export isdigit
+isdigit:
     txa
     cmp #48
     bcc :+

@@ -1,6 +1,6 @@
 .setcpu "65816"
 .a16
 .i16
-.export _errno
+.export errno
 .segment "BSS"
-_errno: .res 2
+errno: .res 2

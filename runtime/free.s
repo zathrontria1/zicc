@@ -2,11 +2,11 @@
 .setcpu "65816"
 .a16
 .i16
-.export _free
+.export free
 .import __NEAR_LAST__
 HEAP_BEGIN = .loword((__NEAR_LAST__ + 1) & $FFFFFE)
 .segment "CODE"
-_free:
+free:
     cpx #0
     beq @return
     dex

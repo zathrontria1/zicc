@@ -27,7 +27,7 @@ SOURCE = (ROOT / 'tests/object_reads_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -49,13 +49,13 @@ def main():
         assert '#$007E' not in row and '[' not in row, row
 
         # Every cell byte is a near word read and a mask, with no width switch
-        assert len(re.findall(r'^    lda a:\.loword\(_grid(?:\+\$[0-9A-F]+)?\),x\n    and #\$00FF$',
+        assert len(re.findall(r'^    lda a:\.loword\(grid(?:\+\$[0-9A-F]+)?\),x\n    and #\$00FF$',
                               row, re.M)) == 4, row
         assert 'sep #$20' not in row, row
 
         # The direct page pointer is read where it is tested and where it is added
-        assert re.search(r'^    lda z:_ready\n    beq ', steps, re.M), steps
-        assert re.search(r'^    adc z:_ready$', steps, re.M), steps
+        assert re.search(r'^    lda z:ready\n    beq ', steps, re.M), steps
+        assert re.search(r'^    adc z:ready$', steps, re.M), steps
 
         # The result steps down in A
         assert re.search(r'^    dec a\n    dec a\n    rts$', steps, re.M), steps

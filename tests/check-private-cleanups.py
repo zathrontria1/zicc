@@ -166,20 +166,20 @@ def main():
    asm=rom.with_suffix('.s').read_text()
    if mode=='selected':assert '; fused private selections' in asm
    if mode=='selected':assert '; packed private frame:' in asm
-   single_value=asm.split('_single_written_value:',1)[1].split('__size_single_written_value',1)[0]
+   single_value=asm.split('single_written_value:',1)[1].split('__size_single_written_value',1)[0]
    if mode in ('selected','no-lines'):assert '$0013' not in single_value,single_value
    if mode=='no-body':assert '$0013' in single_value,single_value
    if mode in ('selected','no-lines'):
     for function in ('xor_tail','xor_spelled'):
-     swap=asm.split('_'+function+':',1)[1].split('__size_'+function,1)[0]
+     swap=asm.split('\n'+function+':',1)[1].split('__size_'+function,1)[0]
      assert '    eor ' not in swap,swap
    if mode=='selected':
     assert '; fixed near object argument' in asm and '; discarded-result argument cleanup' in asm
     assert '; demanded word projection' in asm
-    volatile=asm.split('_volatile_projection:',1)[1].split('__size_volatile_projection',1)[0]
+    volatile=asm.split('volatile_projection:',1)[1].split('__size_volatile_projection',1)[0]
     assert '; demanded word projection' not in volatile
-    narrow=asm.split('_narrow_copy:',1)[1].split('__size_narrow_copy',1)[0]
-    assert 'demanded word projection' in narrow and '_wide_source+2' not in narrow,narrow
+    narrow=asm.split('narrow_copy:',1)[1].split('__size_narrow_copy',1)[0]
+    assert 'demanded word projection' in narrow and 'wide_source+2' not in narrow,narrow
    if mode=='no-private':assert '; packed private frame:' not in asm
    rows.append(dict(mode=mode,rom_bytes=rom.stat().st_size))
  (c.OUT/'private-cleanups.json').write_text(json.dumps(rows,indent=2)+'\n')

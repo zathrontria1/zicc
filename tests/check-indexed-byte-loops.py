@@ -143,13 +143,13 @@ def check_ir_cursor(name, measured):
     symbols = {'strings': 'reverse_text', 'bounds': 'rev', 'pages': 'rev',
                'stack_bounds': 'range', 'reordered': 'rev', 'local_array': 'main'}
     symbol = symbols.get(name, 'run')
-    body = measured['on']['assembly'].split('_' + symbol + ':', 1)[1].split('__size_' + symbol, 1)[0]
+    body = measured['on']['assembly'].split('\n'+symbol+':', 1)[1].split('__size_' + symbol, 1)[0]
 
     if name in CASES:
         assert 'a:$0000,x' in body and 'a:$0000,y' in body, body
         assert (('    inx\n' in body and '    dey\n' in body) or
                 ('    dex\n' in body and '    iny\n' in body)), body
-        off = measured['off']['assembly'].split('_' + symbol + ':', 1)[1].split('__size_' + symbol, 1)[0]
+        off = measured['off']['assembly'].split('\n'+symbol+':', 1)[1].split('__size_' + symbol, 1)[0]
 
         # The plain allocator may already find the same two cursors, which leaves nothing to gain
         if 'a:$0000,x' in off and 'a:$0000,y' in off:
@@ -160,7 +160,7 @@ def check_ir_cursor(name, measured):
         # These depend on a live byte, an addressable index, or reading only one array element
         if name == 'escaped_index':
             # Two pointers may still swap through B, but the escaped index must live in its slot
-            assert '_observed' in body and re.search(r'\blda \d+,s', body), body
+            assert 'observed' in body and re.search(r'\blda \d+,s', body), body
             assert re.search(r'\bsta \d+,s', body), body
         else:
             assert '    xba\n' not in body, body
@@ -201,7 +201,7 @@ def main():
             assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
 
         if name == 'strings':
-            reverse = pair['on']['assembly'].split('_reverse_text:', 1)[1].split('__size_reverse_text', 1)[0]
+            reverse = pair['on']['assembly'].split('reverse_text:', 1)[1].split('__size_reverse_text', 1)[0]
             assert '    tsc\n' not in reverse, reverse
 
             if not ir:

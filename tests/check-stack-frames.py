@@ -171,7 +171,7 @@ Y_WRITES = re.compile(r'^    (?:phy|ply|tay|txy|ldy|iny|dey)\b', re.M)
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def recursive_frame_checks(labels, expect_shared_word):
@@ -217,7 +217,7 @@ emu.addMemoryCallback(function()
     if done then return end
     require_value(#frames == 0 and base_returns == 90 and recursive_returns == 88,
                   'recursive paths '..base_returns..'/'..recursive_returns)
-end, emu.callbackType.exec, {labels['main_exit']}, {labels['main_exit']})
+end, emu.callbackType.exec, {labels['__main_exit']}, {labels['__main_exit']})
 '''
 
 
@@ -256,7 +256,7 @@ def main():
     if ir_backend:
         for assembly in (converted, framed):
             wide = body(assembly, 'wide_indexed_frame')
-            assert wide.count('lda [_frame_pointer],y') == 2, wide
+            assert wide.count('lda [frame_pointer],y') == 2, wide
             assert '    iny\n    iny\n' in wide, wide
 
         wide_result = body(converted, 'wide')
@@ -273,9 +273,9 @@ def main():
     rom = raw.with_suffix('.sfc')
     support.run([sys.executable, ROOT / 'tools/build-rom.py', driver, kernel, '-o', raw])
     support.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    symbols = {name: int(address, 16) for address, name in
+    symbols = {name.removeprefix('__id_'): int(address, 16) for address, name in
                re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
-    symbols['main'] = symbols['_main']
+    symbols['main'] = symbols['main']
     support.emulate(rom, symbols, 0)
 
     print(f'PASS: {len(CONVERTED)} stack-relative frames, indexed wide load, Mesen and MSVC agree')

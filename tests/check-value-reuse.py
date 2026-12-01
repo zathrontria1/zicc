@@ -222,10 +222,10 @@ int main(void){uint16_t n,i,k,v,expect,prior;int16_t a,b;int converted;
   if(step_down((uint16_t)(k+1U))!=93U||step_down(k)!=(uint16_t)(k-1U))return 34;
  }return 0;}
 '''
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 
 def check_ir_reuse(selected, disabled):
-    indexed_read = r'^    lda (?:[af]:.*_(?:data|guarded).*|a:\$0000,x)$'
+    indexed_read = r'^    lda (?:[af]:.*\b(?:data|guarded).*|a:\$0000,x)$'
     compare = r'^    (?:cmp|cpx|cpy) '
 
     def count(text, name, pattern):
@@ -239,8 +239,8 @@ def check_ir_reuse(selected, disabled):
         assert count(disabled, name, indexed_read) == 3, name
 
     assert count(selected, 'predicates', compare) < count(disabled, 'predicates', compare)
-    assert body(selected, 'immutable_reads').count('f:_') < body(disabled, 'immutable_reads').count('f:_')
-    assert not re.search(r'lda .*_observed', body(selected, 'reload_word'))
+    assert body(selected, 'immutable_reads').count('f:') < body(disabled, 'immutable_reads').count('f:')
+    assert not re.search(r'lda .*observed', body(selected, 'reload_word'))
     assert body(selected, 'repeated_truncation').count('__fix32') == 1
     assert body(disabled, 'repeated_truncation').count('__fix32') == 2
 
@@ -267,12 +267,12 @@ def main():
 
 
 def check_legacy_reuse(selected, disabled):
- def header(s,n):return s.split('_'+n+':',1)[0].split('; allocation function')[-1]
+ def header(s,n):return s.split('\n'+n+':',1)[0].split('; allocation function')[-1]
  assert 'typed value reuse:' in header(selected,'mutable_reads')
  assert re.search(r'typed value reuse: \d+ memory, [1-9]\d* predicates',header(selected,'predicates'))
  assert 'typed value reuse:' not in header(selected,'volatile_reads')
  assert 'typed value reuse:' not in header(selected,'volatile_array')
- assert len(re.findall(r'^    lda (?:[af]:.*_guarded.*|a:\$0000,x)$',body(selected,'volatile_array'),re.M))==3
+ assert len(re.findall(r'^    lda (?:[af]:.*guarded.*|a:\$0000,x)$',body(selected,'volatile_array'),re.M))==3
  assert body(selected,'branch_facts').count('sbc ')<body(disabled,'branch_facts').count('sbc ')
  assert body(selected,'immutable_reads').count('f:_')<body(disabled,'immutable_reads').count('f:_')
  assert 'typed value reuse:' not in disabled
@@ -287,7 +287,7 @@ def check_legacy_reuse(selected, disabled):
  assert 'accumulator stepped conditional join' in body(selected,'step_up')
  assert 'accumulator stepped conditional join' in body(selected,'step_down')
  assert 'and #$0102' in body(selected,'either_bit')
- assert not re.search(r'lda .*_observed',body(selected,'reload_word'))
+ assert not re.search(r'lda .*observed',body(selected,'reload_word'))
  assert body(selected,'local_bytes').count('fused adjacent RAM byte stores')==3
  assert 'local byte initializer: mvn' in body(selected,'long_local_bytes')
  assert 'inx\n    inx' in transform,transform

@@ -20,7 +20,7 @@ SOURCE = (ROOT / 'tests/shared_loop_index_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -41,8 +41,8 @@ def main():
             loop = body(assembly, name)
 
             for array in arrays:
-                assert re.search(r'^    (lda|sta) a:\.loword\(_' + array + r'\),([xy])$', loop, re.M), (array, loop)
-                assert not re.search(r'#\.loword\(_' + array + r'\)', loop), (array, loop)
+                assert re.search(r'^    (lda|sta) a:\.loword\(' + array + r'\),([xy])$', loop, re.M), (array, loop)
+                assert not re.search(r'#\.loword\(' + array + r'\)', loop), (array, loop)
 
         scan = body(assembly, 'scan_words')
         assert re.search(r'ora f:_[a-z_]+__word_bits\+\$0010,x', scan), scan

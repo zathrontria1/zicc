@@ -34,7 +34,7 @@ def check(name, source, expected=0, extra=(), *, expected_abort=False):
     if selected and selected!=name:
         return
     _, rom, labels = c.compile_case(name, source, extra_objects=[*extra,*OBJS], flags=FLAGS)
-    report[name] = c.emulate(rom, labels, expected, expected_abort=expected_abort, extra_checks=f"emu.addMemoryCallback(function() if not done then print('RESULT '..emu.getState()['cpu.a']) end end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})\n")
+    report[name] = c.emulate(rom, labels, expected, expected_abort=expected_abort, extra_checks=f"emu.addMemoryCallback(function() if not done then print('RESULT '..emu.getState()['cpu.a']) end end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})\n")
     report[name] += c.run(['python', ROOT/'tests/check-libc.py', '--pal-rom', rom], timeout=90).stdout
     print('PASS '+name+' NTSC/PAL', flush=True)
     return rom
@@ -309,7 +309,7 @@ for stage in (1, 2, 3, 4):
     c.run(['python', ROOT/'tools/build-rom.py', source, copy_source, '-o', raw, '--stage', str(stage)], timeout=120)
     rom = raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-    labels = {n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+    labels = {n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
     report['stage'+str(stage)] = c.emulate(rom, labels, 0)
     print('PASS strings allocation stage '+str(stage), flush=True)
 

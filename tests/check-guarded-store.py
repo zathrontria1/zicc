@@ -27,7 +27,7 @@ def main():
 
     if os.environ.get('ZICC_IR') == '1':
         assembly = (OUT / 'guarded_store.s').read_text()
-        finish = assembly.split('_finish_slots:\n', 1)[1].split('__size_finish_slots', 1)[0]
+        finish = assembly.split('finish_slots:\n', 1)[1].split('__size_finish_slots', 1)[0]
 
         # The guard before the shift loop can skip it without saving Y
         assert '    phy\n' not in finish and '    ply\n' not in finish, finish

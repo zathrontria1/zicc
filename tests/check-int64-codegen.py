@@ -839,142 +839,142 @@ int main(void){if(nested_mixed_checks())return 8;mixed_checks();kernel(13,-7,-21
 
 def check_legacy_assembly(text):
     for function in ('mixed_sum','mixed_live'):
-        body=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
+        body=text.split(f'{function}:\n',1)[1].split(f'__size_{function}',1)[0]
         loop=body.split('; register cursor sum_data[j] in X, displacement 0\n',1)[1]
         loop=loop.split('    bne ',1)[0]
         assert '    lda a:$0000,x\n' in loop and '    inx\n    inx\n' in loop,loop
         assert '    asl a\n' not in loop and '    tax\n' not in loop,loop
     for function in ('mixed_early','mixed_wide_body','mixed_wide_index'):
-        body=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
+        body=text.split(f'{function}:\n',1)[1].split(f'__size_{function}',1)[0]
         assert '; register cursor ' not in body,function
     for helper in ('__mul64','__uquot64','__umod64','__sdiv64','__smod64','__shl64','__ushr64','__sshr64','__scmp64','__ucmp64'):
         assert '.import '+helper in text,helper
-    shifts=text.split('_word_shifts:\n',1)[1].split('__size_word_shifts',1)[0]
+    shifts=text.split('word_shifts:\n',1)[1].split('__size_word_shifts',1)[0]
     assert all(helper not in shifts for helper in ('__shl64','__ushr64','__sshr64')),shifts
     assert re.search(r'lda a:\$[0-9A-F]+,y\n    sta a:\$[0-9A-F]+,y',shifts),shifts
-    mask=text.split('_mask_wide_home:\n',1)[1].split('__size_mask_wide_home',1)[0]
-    assert '__arith_lhs' not in mask and 'stz a:.loword(_wide_copy_source+' in mask,mask
-    fixed=text.split('_fixed_relations:\n',1)[1].split('__size_fixed_relations',1)[0]
+    mask=text.split('mask_wide_home:\n',1)[1].split('__size_mask_wide_home',1)[0]
+    assert '__arith_lhs' not in mask and 'stz a:.loword(wide_copy_source+' in mask,mask
+    fixed=text.split('fixed_relations:\n',1)[1].split('__size_fixed_relations',1)[0]
     assert '__arith_lhs' not in fixed and 'cmp ' in fixed,fixed
-    inlined=text.split('_inline_wide_compare:\n',1)[1].split('__size_inline_wide_compare',1)[0]
-    assert '_wide_compare_leaf' not in inlined and '_wide_compare_called' in inlined,inlined
-    mixed=text.split('_mixed_wide_equal:\n',1)[1].split('__size_mixed_wide_equal',1)[0]
+    inlined=text.split('inline_wide_compare:\n',1)[1].split('__size_inline_wide_compare',1)[0]
+    assert 'wide_compare_leaf' not in inlined and 'wide_compare_called' in inlined,inlined
+    mixed=text.split('mixed_wide_equal:\n',1)[1].split('__size_mixed_wide_equal',1)[0]
     assert 'cmp a:' in mixed and 'cmp64' not in mixed,mixed
-    constant=text.split('_optimize_wide_literal_call:\n',1)[1].split('__size_optimize_wide_literal_call',1)[0]
-    assert '_wide_literal_target' not in constant and '__arith_lhs' not in constant,constant
-    dead=text.split('_dead_long_update:\n',1)[1].split('__size_dead_long_update',1)[0]
-    assert '_dead_long_effect' in dead and '$52AB' not in dead and '$1199' not in dead,dead
-    assert '_dead_long_pure' not in dead,dead
+    constant=text.split('optimize_wide_literal_call:\n',1)[1].split('__size_optimize_wide_literal_call',1)[0]
+    assert 'wide_literal_target' not in constant and '__arith_lhs' not in constant,constant
+    dead=text.split('dead_long_update:\n',1)[1].split('__size_dead_long_update',1)[0]
+    assert 'dead_long_effect' in dead and '$52AB' not in dead and '$1199' not in dead,dead
+    assert 'dead_long_pure' not in dead,dead
     assert '$53BD' not in dead and '$22AA' not in dead,dead
-    loops=text.split('_empty_loops:\n',1)[1].split('__size_empty_loops',1)[0]
+    loops=text.split('empty_loops:\n',1)[1].split('__size_empty_loops',1)[0]
     assert '; loop lowering:' not in loops,loops
-    alias=text.split('_propagated_wide_alias:\n',1)[1].split('__size_propagated_wide_alias',1)[0]
+    alias=text.split('propagated_wide_alias:\n',1)[1].split('__size_propagated_wide_alias',1)[0]
     assert '__mul64' not in alias,alias
-    checked=text.split('_wide_check_loop:\n',1)[1].split('__size_wide_check_loop',1)[0]
+    checked=text.split('wide_check_loop:\n',1)[1].split('__size_wide_check_loop',1)[0]
     assert 'div64' not in checked,checked
-    selection=text.split('_literal_conditional:\n',1)[1].split('__size_literal_conditional',1)[0]
-    assert '_dead_long_effect' not in selection,selection
-    short=text.split('_literal_short_circuit:\n',1)[1].split('__size_literal_short_circuit',1)[0]
-    assert '_dead_long_effect' not in short,short
-    conversion=text.split('_literal_nested_conversion:\n',1)[1].split('__size_literal_nested_conversion',1)[0]
+    selection=text.split('literal_conditional:\n',1)[1].split('__size_literal_conditional',1)[0]
+    assert 'dead_long_effect' not in selection,selection
+    short=text.split('literal_short_circuit:\n',1)[1].split('__size_literal_short_circuit',1)[0]
+    assert 'dead_long_effect' not in short,short
+    conversion=text.split('literal_nested_conversion:\n',1)[1].split('__size_literal_nested_conversion',1)[0]
     assert not any('jsr' in line for line in conversion.splitlines()),conversion
-    empty=text.split('_discard_empty_argument:\n',1)[1].split('__size_discard_empty_argument',1)[0]
-    assert '_empty_public' not in empty and '_dead_long_effect' in empty,empty
-    guarded=text.split('_guarded_conversion:\n',1)[1].split('__size_guarded_conversion',1)[0]
+    empty=text.split('discard_empty_argument:\n',1)[1].split('__size_discard_empty_argument',1)[0]
+    assert 'empty_public' not in empty and 'dead_long_effect' in empty,empty
+    guarded=text.split('guarded_conversion:\n',1)[1].split('__size_guarded_conversion',1)[0]
     assert 'jsr' not in guarded,guarded
-    void_guard=text.split('_dead_literal_void:\n',1)[1].split('__size_dead_literal_void',1)[0]
+    void_guard=text.split('dead_literal_void:\n',1)[1].split('__size_dead_literal_void',1)[0]
     assert 'jsr' not in void_guard,void_guard
-    discarded=text.split('_discarded_literal_calls:\n',1)[1].split('__size_discarded_literal_calls',1)[0]
+    discarded=text.split('discarded_literal_calls:\n',1)[1].split('__size_discarded_literal_calls',1)[0]
     assert 'jsr' not in discarded,discarded
-    exact_casts=text.split('_exact_wide_float_casts:\n',1)[1].split('__size_exact_wide_float_casts',1)[0]
+    exact_casts=text.split('exact_wide_float_casts:\n',1)[1].split('__size_exact_wide_float_casts',1)[0]
     assert 'jsr' not in exact_casts,exact_casts
-    difference=text.split('_self_difference:\n',1)[1].split('__size_self_difference',1)[0]
-    xor_self=text.split('_self_xor:\n',1)[1].split('__size_self_xor',1)[0]
-    volatile_diff=text.split('_volatile_difference:\n',1)[1].split('__size_volatile_difference',1)[0]
+    difference=text.split('self_difference:\n',1)[1].split('__size_self_difference',1)[0]
+    xor_self=text.split('self_xor:\n',1)[1].split('__size_self_xor',1)[0]
+    volatile_diff=text.split('volatile_difference:\n',1)[1].split('__size_volatile_difference',1)[0]
     assert 'sbc' not in difference and 'eor' not in xor_self and 'sbc' in volatile_diff
-    zero_product=text.split('_integral_zero_product:\n',1)[1].split('__size_integral_zero_product',1)[0]
+    zero_product=text.split('integral_zero_product:\n',1)[1].split('__size_integral_zero_product',1)[0]
     assert 'jsr' not in zero_product,zero_product
-    doubling=text.split('_double_indirect:\n',1)[1].split('__size_double_indirect',1)[0]
+    doubling=text.split('double_indirect:\n',1)[1].split('__size_double_indirect',1)[0]
     assert doubling.count('asl a:$0000,x')==3 and doubling.count('rol a:')==4,doubling
-    magnitude=text.split('_widened_magnitude:\n',1)[1].split('__size_widened_magnitude',1)[0]
+    magnitude=text.split('widened_magnitude:\n',1)[1].split('__size_widened_magnitude',1)[0]
     assert 'jsr' not in magnitude,magnitude
-    qualified=text.split('_dead_qualified_loop:\n',1)[1].split('__size_dead_qualified_loop',1)[0]
+    qualified=text.split('dead_qualified_loop:\n',1)[1].split('__size_dead_qualified_loop',1)[0]
     assert '; loop lowering:' not in qualified and 'jsr' not in qualified,qualified
-    literal=text.split('_literal_word:\n',1)[1].split('__size_literal_word',1)[0]
+    literal=text.split('literal_word:\n',1)[1].split('__size_literal_word',1)[0]
     assert literal.count('    eor #$00FF\n')==1 and '__arith_lhs+8' not in literal,literal
-    arithmetic=text.split('_fixed_wide_add:\n',1)[1].split('__size_fixed_wide_add',1)[0]
+    arithmetic=text.split('fixed_wide_add:\n',1)[1].split('__size_fixed_wide_add',1)[0]
     assert arithmetic.count('    adc a:')==4 and '    lda z:__arith_lhs' not in arithmetic,arithmetic
-    masked=text.split('_masked_wide_test:\n',1)[1].split('__size_masked_wide_test',1)[0]
+    masked=text.split('masked_wide_test:\n',1)[1].split('__size_masked_wide_test',1)[0]
     assert '__arith_lhs' not in masked and '    and #$0010\n' in masked,masked
-    update=text.split('_wide_discard_update:\n',1)[1].split('__size_wide_discard_update',1)[0]
+    update=text.split('wide_discard_update:\n',1)[1].split('__size_wide_discard_update',1)[0]
     assert '__arith_lhs' not in update and 'bcc ' in update,update
-    add_shift=text.split('_wide_shift_add:\n',1)[1].split('__size_wide_shift_add',1)[0]
-    sub_shift=text.split('_wide_shift_sub:\n',1)[1].split('__size_wide_shift_sub',1)[0]
+    add_shift=text.split('wide_shift_add:\n',1)[1].split('__size_wide_shift_add',1)[0]
+    sub_shift=text.split('wide_shift_sub:\n',1)[1].split('__size_wide_shift_sub',1)[0]
     assert add_shift.count('    adc z:')==2 and '__arith_lhs+4' not in add_shift,add_shift
     assert sub_shift.count('    sbc z:')==3,sub_shift
-    literal_halves=text.split('_literal_wide_halves:\n',1)[1].split('__size_literal_wide_halves',1)[0]
+    literal_halves=text.split('literal_wide_halves:\n',1)[1].split('__size_literal_wide_halves',1)[0]
     assert 'jsr' not in literal_halves and '__arith_lhs' not in literal_halves,literal_halves
-    dead=text.split('_unused_wide_array:\n',1)[1].split('__size_unused_wide_array',1)[0]
+    dead=text.split('unused_wide_array:\n',1)[1].split('__size_unused_wide_array',1)[0]
     assert '#$A1B2' not in dead and 'tcs' not in dead,dead
-    indexed=text.split('_dead_indexed_array:\n',1)[1].split('__size_dead_indexed_array',1)[0]
-    assert '#$A1B2' not in indexed and 'cg_' not in indexed,indexed
-    extract=text.split('_extract_long:\n',1)[1].split('__size_extract_long',1)[0]
+    indexed=text.split('dead_indexed_array:\n',1)[1].split('__size_dead_indexed_array',1)[0]
+    assert '#$A1B2' not in indexed and '__cg_' not in indexed,indexed
+    extract=text.split('extract_long:\n',1)[1].split('__size_extract_long',1)[0]
     assert '__arith_lhs' not in extract and 'shr64' not in extract,extract
-    extract=text.split('_extract_byte:\n',1)[1].split('__size_extract_byte',1)[0]
+    extract=text.split('extract_byte:\n',1)[1].split('__size_extract_byte',1)[0]
     assert '__arith_lhs' not in extract and 'shr64' not in extract,extract
-    induction=text.split('_bounded_wide_loop:\n',1)[1].split('__size_bounded_wide_loop',1)[0]
+    induction=text.split('bounded_wide_loop:\n',1)[1].split('__size_bounded_wide_loop',1)[0]
     assert '; bounded wide induction: low word only' in induction,induction
-    controls=text.split('_wide_loop_controls:\n',1)[1].split('__size_wide_loop_controls',1)[0]
-    assert '_wide_effect_a' not in controls and '; bounded wide induction: low word only' in controls,controls
-    repeat=text.split('_wide_loop_repeat:\n',1)[1].split('__size_wide_loop_repeat',1)[0]
-    assert 'bounded wide induction' not in repeat and repeat.count('sta a:.loword(_wide_loop_result)')==1,repeat
-    equal=text.split('_wide_effect_equal:\n',1)[1].split('__size_wide_effect_equal',1)[0]
-    assert '__scmp64' not in equal and 'jsr' not in equal and '_wide_effect_a' in equal,equal
-    widen=text.split('_widen_pure:\n',1)[1].split('__size_widen_pure',1)[0]
-    assert '_widen_one' not in widen,widen
-    composed=text.split('_compose_literal_calls:\n',1)[1].split('__size_compose_literal_calls',1)[0]
-    assert '_accept_word' not in composed and '_accept_wide' not in composed,composed
-    signed_product=text.split('_wide_signed_long_product:\n',1)[1].split('__size_wide_signed_long_product',1)[0]
+    controls=text.split('wide_loop_controls:\n',1)[1].split('__size_wide_loop_controls',1)[0]
+    assert 'wide_effect_a' not in controls and '; bounded wide induction: low word only' in controls,controls
+    repeat=text.split('wide_loop_repeat:\n',1)[1].split('__size_wide_loop_repeat',1)[0]
+    assert 'bounded wide induction' not in repeat and repeat.count('sta a:.loword(wide_loop_result)')==1,repeat
+    equal=text.split('wide_effect_equal:\n',1)[1].split('__size_wide_effect_equal',1)[0]
+    assert '__scmp64' not in equal and 'jsr' not in equal and 'wide_effect_a' in equal,equal
+    widen=text.split('widen_pure:\n',1)[1].split('__size_widen_pure',1)[0]
+    assert 'widen_one' not in widen,widen
+    composed=text.split('compose_literal_calls:\n',1)[1].split('__size_compose_literal_calls',1)[0]
+    assert 'accept_word' not in composed and 'accept_wide' not in composed,composed
+    signed_product=text.split('wide_signed_long_product:\n',1)[1].split('__size_wide_signed_long_product',1)[0]
     assert '__smul32wide' in signed_product and '__mul64' not in signed_product,signed_product
-    signed_loop=text.split('_signed_counted_wide:\n',1)[1].split('__size_signed_counted_wide',1)[0]
+    signed_loop=text.split('signed_counted_wide:\n',1)[1].split('__size_signed_counted_wide',1)[0]
     assert '; signed count with unsigned back edge' in signed_loop,signed_loop
-    push=text.split('_push_wide_args:\n',1)[1].split('__size_push_wide_args',1)[0]
+    push=text.split('push_wide_args:\n',1)[1].split('__size_push_wide_args',1)[0]
     assert '__arith_lhs' not in push and '    pea $1234\n' in push,push
-    copy=text.split('_copy_wide_index:\n',1)[1].split('__size_copy_wide_index',1)[0]
+    copy=text.split('copy_wide_index:\n',1)[1].split('__size_copy_wide_index',1)[0]
     assert '    lda a:$0006,x\n    sta a:' in copy and '__arith_lhs+2' not in copy,copy
-    folded=text.split('_wide_literal_ops:\n',1)[1].split('__size_wide_literal_ops',1)[0]
+    folded=text.split('wide_literal_ops:\n',1)[1].split('__size_wide_literal_ops',1)[0]
     assert all(helper not in folded for helper in ('__mul64','__ushr64','__sshr64','__ucmp64')),folded
-    magnitude=text.split('_wide_magnitude:\n',1)[1].split('__size_wide_magnitude',1)[0]
+    magnitude=text.split('wide_magnitude:\n',1)[1].split('__size_wide_magnitude',1)[0]
     assert 'sbc z:__arith_lhs' not in magnitude and 'sbc a:' in magnitude,magnitude
     assert magnitude.index('bpl ')<magnitude.index('sta z:__arith_lhs'),magnitude
     for function in ('wide_rotate_words','wide_rotate_signed','wide_rotate_opposite'):
-        rotation=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
-        assert '_shr64' not in rotation and '_shl64' not in rotation,rotation
-    divisor=text.split('_div_power:\n',1)[1].split('__size_div_power',1)[0]
+        rotation=text.split(f'{function}:\n',1)[1].split(f'__size_{function}',1)[0]
+        assert '__shr64' not in rotation and '__shl64' not in rotation,rotation
+    divisor=text.split('div_power:\n',1)[1].split('__size_div_power',1)[0]
     assert '__ushr64' in divisor and '__uquot64' not in divisor,divisor
     assert all(f'__arith_lhs+{offset}' not in divisor for offset in (10,12,14)),divisor
     for function,count in [('full_word_long',2),('full_long_word',2),('full_words',1)]:
-        product=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
+        product=text.split(f'{function}:\n',1)[1].split(f'__size_{function}',1)[0]
         assert product.count('__mul16wide')==count and '__mul64' not in product,product
     for function in ('signed_compare','unsigned_compare','equal_compare','zero_relations','zero_effect','immediate_relations'):
-        body=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
+        body=text.split(f'{function}:\n',1)[1].split(f'__size_{function}',1)[0]
         assert 'cmp64' not in body, function
     for function in ('widened_complement','widened_difference','widened_bool','widened_signed_limit','widened_unsigned_limit'):
-        body=text.split(f'_{function}:\n',1)[1].split(f'__size_{function}',1)[0]
-        assert ('word zero test of widened arithmetic' in body)==(not function.endswith('_limit')),body
+        body=text.split(f'{function}:\n',1)[1].split(f'__size_{function}',1)[0]
+        assert ('word zero test of widened arithmetic' in body)==(not function.endswith('limit')),body
 
 
 def check_zir_wide_calls(text):
     def body(name):
-        return text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+        return text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
 
     def transfers(assembly):
         return [line for line in assembly.splitlines()
                 if re.match(r'^    (?:jsr|jsl|jmp|jml) ', line)]
 
     compare = body('inline_wide_compare')
-    assert '; inlined call: inline_wide_compare kernel__wide_compare_leaf' in compare, compare
-    assert any('_wide_compare_called' in line for line in transfers(compare)), compare
+    assert '; inlined call: inline_wide_compare __kernel__wide_compare_leaf' in compare, compare
+    assert any('wide_compare_called' in line for line in transfers(compare)), compare
 
     for name in ('optimize_wide_literal_call', 'exact_wide_float_casts', 'widened_magnitude',
                  'literal_wide_halves', 'widen_pure', 'widen_with_effect',
@@ -983,8 +983,8 @@ def check_zir_wide_calls(text):
         assert not transfers(assembly), assembly
 
     discarded_calls = transfers(body('dead_long_update'))
-    assert any('_dead_long_effect' in line for line in discarded_calls), discarded_calls
-    assert not any('_dead_long_pure' in line for line in discarded_calls), discarded_calls
+    assert any('dead_long_effect' in line for line in discarded_calls), discarded_calls
+    assert not any('dead_long_pure' in line for line in discarded_calls), discarded_calls
 
 
 def main():
@@ -1021,13 +1021,13 @@ def main():
         for i in range(8):
             lines.append(f" require_value(emu.read({0xffff+i},emu.memType.snesWorkRam,false)=={(B>>(8*i))&255},'far boundary byte {i}')")
         lines.append(f" require_value(checks=={len(EXPECTED)} and kernel_calls==1,'result and kernel call count')")
-        lines.append(f"end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})")
+        lines.append(f"end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})")
         c.emulate(rom,labels,0,extra_checks='\n'.join(lines))
     verify(rom,labels)
     for stage in (3,4):
         raw=c.OUT/f'banked-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',c.OUT/'driver.c',src,'--stage',str(stage),'-o',raw],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])

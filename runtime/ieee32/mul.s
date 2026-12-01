@@ -1,8 +1,8 @@
 ; IEEE binary32 multiplication kernel
 .setcpu "65816"
 .importzp __arith_lhs
-.import unpack_checked, ieee32_normalize_ab, ieee32_pack
-.import ieee32_right_a, ieee32_zero, ieee32_invalid, ieee32_infinity
+.import __unpack_checked, __ieee32_normalize_ab, __ieee32_pack
+.import __ieee32_right_a, __ieee32_zero, __ieee32_invalid, __ieee32_infinity
 .macro far_beq target
     bne :+
     jmp .loword(target)
@@ -18,9 +18,9 @@ tmp = __arith_lhs+22
 pr = __arith_lhs+24
 
 .segment "CODE"
-.export ieee_fmul32_core
-ieee_fmul32_core:
-    jsr .loword(unpack_checked)
+.export __ieee_fmul32_core
+__ieee_fmul32_core:
+    jsr .loword(__unpack_checked)
     lda z:ea
     cmp #255
     far_beq mul_inf
@@ -30,14 +30,14 @@ ieee_fmul32_core:
     lda z:ma
     ora z:ma+2
     bne :+
-    jmp .loword(ieee32_zero)
+    jmp .loword(__ieee32_zero)
 :
     lda z:mb
     ora z:mb+2
     bne :+
-    jmp .loword(ieee32_zero)
+    jmp .loword(__ieee32_zero)
 :
-    jsr .loword(ieee32_normalize_ab)
+    jsr .loword(__ieee32_normalize_ab)
     lda z:ea
     clc
     adc z:eb
@@ -109,20 +109,20 @@ mul_round:
     lda z:ma+2
     bit #$0800
     bne :+
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 :
-    jsr .loword(ieee32_right_a)
+    jsr .loword(__ieee32_right_a)
     inc z:ea
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 mul_inf:
     lda z:ma
     ora z:ma+2
     bne :+
-    jmp .loword(ieee32_invalid)
+    jmp .loword(__ieee32_invalid)
 :
     lda z:mb
     ora z:mb+2
     bne :+
-    jmp .loword(ieee32_invalid)
+    jmp .loword(__ieee32_invalid)
 :
-    jmp .loword(ieee32_infinity)
+    jmp .loword(__ieee32_infinity)

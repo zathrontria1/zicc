@@ -199,7 +199,7 @@ def probe_config(original, names, sram):
 
 
 def label_values(path):
-    return {name: int(address,16) for address,name in re.findall(r'^al (\w+) \.(\S+)$',path.read_text(),re.M)}
+    return {name.removeprefix('__id_'): int(address,16) for address,name in re.findall(r'^al (\w+) \.(\S+)$',path.read_text(),re.M)}
 
 
 def map_extents(text):
@@ -209,9 +209,9 @@ def map_extents(text):
 
 def expanded_config(original, runtime, expanded, evidence, probe_labels, rom_hint='', *, sram, sram_objects):
     lines=['.setcpu "65816"', '.include "runtime/startup-dma.inc"',
-           '.import startup_zero, reset_native', '.a16', '.i16',
+           '.import __startup_zero, __reset_native', '.a16', '.i16',
            f'.segment "{INIT}"', '.export __zicc_wram_reset', '__zicc_wram_reset:',
-           '    rep #$30', *wram.init_lines(expanded), '    jml reset_native']
+           '    rep #$30', *wram.init_lines(expanded), '    jml __reset_native']
     tail = wram.near_tail(expanded)
     if tail:
         lines.extend((f'.segment "{wram.TAIL}"', '    .res 1'))
@@ -251,7 +251,7 @@ def expanded_config(original, runtime, expanded, evidence, probe_labels, rom_hin
         segments.append(tail)
     text = config(original,runtime,sram=sram,sram_objects=sram_objects)
     text = re.sub(r'__zicc_reset_offset__:.*?;', '__zicc_reset_offset__: type=export, '
-                  'value=__zicc_wram_reset - reset_native, addrsize=far;', text)
+                  'value=__zicc_wram_reset - __reset_native, addrsize=far;', text)
     text = text.replace('MEMORY {', 'MEMORY {\n'+'\n'.join(wram.run_regions(expanded)))
     # Appending preserves the manual config's original run and load order
     begin = text.index('SEGMENTS {')
@@ -359,7 +359,7 @@ def run_link(argv=None):
         final_cfg=evidence/'link.cfg'
         final=list(args);final[final.index('-C')+1]=str(final_cfg)
         if expanded:
-            if '__zicc_reset_offset__' not in sy or 'reset_native' not in sy:
+            if '__zicc_reset_offset__' not in sy or '__reset_native' not in sy:
                 raise ValueError('expanded WRAM requires a current zicc startup object and linker configuration')
             final_text, init, loads=expanded_config(original,layout,expanded,evidence,sy,rom_hint,
                                                    sram=sram,sram_objects=sram_objects)

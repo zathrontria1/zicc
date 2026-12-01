@@ -353,18 +353,18 @@ def main():
         if name in ('branches', 'short_side_effect', 'conditional'):
             # Inlining can prove that a constant flag takes the path where pairing is safe
             assembly = pair['on']['assembly']
-            run = assembly.split('_run:\n', 1)[1].split('__size_run', 1)[0]
+            run = assembly.split('run:\n', 1)[1].split('__size_run', 1)[0]
             assert '; divmod ' not in run, run
 
             if name == 'branches':
-                main_body = assembly.split('_main:\n', 1)[1].split('__size_main', 1)[0]
+                main_body = assembly.split('main:\n', 1)[1].split('__size_main', 1)[0]
                 assert main_body.count('; divmod reuse') == 1, main_body
 
         if name == 'recursion' and '; divmod reuse' in pair['on']['assembly']:
             # Each recursive invocation must keep its own quotient and remainder
-            run = pair['on']['assembly'].split('_run:\n', 1)[1].split('__size_run', 1)[0]
+            run = pair['on']['assembly'].split('run:\n', 1)[1].split('__size_run', 1)[0]
             assert run.count('jsr .loword(__sdivmod32)') == 1, run
-            assert 'jsr .loword(_run)' in run, run
+            assert 'jsr .loword(run)' in run, run
             assert pair['on']['master_clocks'] < pair['off']['master_clocks'], name
 
         if name in ('unsigned_pair', 'signed_pair', 'remainder_first', 'word_pair'):
@@ -383,20 +383,20 @@ def main():
 
         if name == 'loop_divisor_scale' and os.environ.get('ZICC_IR') == '1':
             assembly = pair['on']['assembly']
-            scaled = assembly.split('_scaled_pairs:\n', 1)[1].split('__size_scaled_pairs', 1)[0]
+            scaled = assembly.split('scaled_pairs:\n', 1)[1].split('__size_scaled_pairs', 1)[0]
             assert 'sta f:$004206' in scaled and 'jsr .loword(__udiv16_a)' in scaled, scaled
 
         if name == 'zero_quotient_prefix' and os.environ.get('ZICC_IR') == '1':
             assembly = pair['on']['assembly']
-            fixed = assembly.split('_fixed_length:\n', 1)[1].split('__size_fixed_length', 1)[0]
-            runtime = assembly.split('_variable_length:\n', 1)[1].split('__size_variable_length', 1)[0]
+            fixed = assembly.split('fixed_length:\n', 1)[1].split('__size_fixed_length', 1)[0]
+            runtime = assembly.split('variable_length:\n', 1)[1].split('__size_variable_length', 1)[0]
             assert re.search(r'\b(?:cmp|cpx|cpy) #\$0180\n', fixed), fixed
             assert '#$0180' not in runtime, runtime
 
         if name == 'bounded_signed_scale' and os.environ.get('ZICC_IR') == '1':
             assembly = pair['on']['assembly']
-            divider = assembly.split('_divide16:\n', 1)[1].split('__size_divide16', 1)[0]
-            scale = assembly.split('_scale_pair:\n', 1)[1].split('__size_scale_pair', 1)[0]
+            divider = assembly.split('divide16:\n', 1)[1].split('__size_divide16', 1)[0]
+            scale = assembly.split('scale_pair:\n', 1)[1].split('__size_scale_pair', 1)[0]
             assert '    ora #$F000\n' in divider and '    sbc #$0800\n' not in divider, divider
             assert re.search(r'    (?:cmp|cpx|cpy) z:__arith_\S+\n    bcc ', scale), scale
             assert len(re.findall(r'    sta z:__arith_\S+\n    bpl (\w+)\n'

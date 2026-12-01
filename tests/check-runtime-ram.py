@@ -69,14 +69,14 @@ decimal_start: .res 284
         c.run([c.CC65/'ld65.exe','-C',cfg,'-o',OUT/(cfg.stem+'.raw'),'-Ln',label,
                asm.with_suffix('.o'),ROOT/'build/rom_header.o',
                vectors if cfg.stem.startswith('hirom') else ROOT/'build/vectors.o'])
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',label.read_text(),re.M)}
-        assert sy['_RUNTIME_RAM_BOTTOM__']==HIGH-4096-284-4-8
-        assert sy['_CONSOLE_MAP_RUN__']==HIGH-4096
-        assert sy['_RUNTIME_BSS_RUN__']==HIGH-4096-284
-        assert sy['_RUNTIME_CLOCK_RUN__']==HIGH-4096-284-4
-        assert sy['_RUNTIME_CONSOLE_RUN__']==HIGH-4096-284-4-8
-        assert sy['_NEAR_LAST__']==0x7e0580
-        report[cfg.stem]=sy['_RUNTIME_RAM_BOTTOM__']
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',label.read_text(),re.M)}
+        assert sy['__RUNTIME_RAM_BOTTOM__']==HIGH-4096-284-4-8
+        assert sy['__CONSOLE_MAP_RUN__']==HIGH-4096
+        assert sy['__RUNTIME_BSS_RUN__']==HIGH-4096-284
+        assert sy['__RUNTIME_CLOCK_RUN__']==HIGH-4096-284-4
+        assert sy['__RUNTIME_CONSOLE_RUN__']==HIGH-4096-284-4-8
+        assert sy['__NEAR_LAST__']==0x7e0580
+        report[cfg.stem]=sy['__RUNTIME_RAM_BOTTOM__']
     with tempfile.TemporaryDirectory(dir=OUT) as temporary:
         folder=Path(temporary)
         raw=folder/'retention.raw'
@@ -111,18 +111,18 @@ int main(void){void *p;clock_t start=clock();
 
 def _stage_spec(stage, region):
     stem=OUT/f'stage{stage}'
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     manifest=json.loads(stem.with_suffix('.allocation.json').read_text())
     assert manifest['runtime_ram']['payload']==4096+92+804+4
-    for name in ('console_map','console_cursor','console_error','clock_frames','ieee64_dec_digits','ieee64_dec_n','ieee64_dec_scale'):
+    for name in ('__console_map','__console_cursor','__console_error','clock_frames','__ieee64_dec_digits','__ieee64_dec_n','__ieee64_dec_scale'):
         assert LOW<=sy[name]<HIGH,name
     assert 0x7e0500<=sy['__stdout']<0x7f0000
-    assert 0x7effe0<=sy['_NEAR_LAST__']<0x7effee,'runtime state consumed near heap'
+    assert 0x7effe0<=sy['__NEAR_LAST__']<0x7effee,'runtime state consumed near heap'
     home=OUT/f'stage{stage}-{region}';home.mkdir(exist_ok=True)
     data=stem.with_suffix('.sfc').read_bytes()
     def offset(address):return address-0xc00000
     assert data[offset(sy['clock']):offset(sy['clock'])+6]==bytes.fromhex('8bf47f7fab ab'.replace(' ',''))
-    targets=[sy['clock']+i for i in (1,4,5,6)]+[sy['console_putc']+i for i in (1,4,5,6)]
+    targets=[sy['clock']+i for i in (1,4,5,6)]+[sy['__console_putc']+i for i in (1,4,5,6)]
     # Redirect the real foreground instructions to WAI once at each boundary
     # Hardware NMI then interrupts the exact saved bank, partially consumed PEA
     # stack and register state, before resuming the original instruction
@@ -155,7 +155,7 @@ emu.addMemoryCallback(function()
  local s=emu.getState();assert(s['cpu.a']==0 and s['cpu.sp']==0x4ff and s['cpu.dbr']==0x7e and s['cpu.d']==0,'exit ABI')
  assert(completed==#targets and not waiting,'bank-transition coverage '..completed)
  emu.log('PASS runtime bank stage {stage} {region} transitions='..completed);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     cfg=SnesConfig();cfg.Region=1 if region=='ntsc' else 2;cfg.Port1.Type=1;cfg.DisableFrameSkipping=True;cfg.RamPowerOnState=1;cfg.GsuClockSpeed=100;cfg.BsxCustomDate=-1
     for i in range(8):cfg.ChannelVolumes[i]=100
@@ -183,7 +183,7 @@ def main():
     for stage in (1,2,3,4):
         raw=OUT/f'stage{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',source,pause,'--console','--input',ROOT/'samples/input.txt','--stage',str(stage),'-o',raw],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         data=bytearray(raw.read_bytes());address=labels['bank_pause'];at=address-0xc00000
         manifest=json.loads(raw.with_suffix('.allocation.json').read_text())
         assert any(u['address']==address and u['size']>=3 for u in manifest['units'])
@@ -191,7 +191,7 @@ def main():
         manifest['fixture_patch']=dict(address=address,before=before.hex(),after='cb80fd',original_sha256=manifest['sha256'])
         manifest['sha256']=hashlib.sha256(data).hexdigest()
         raw.with_suffix('.allocation.json').write_text(json.dumps(manifest,indent=2)+'\n')
-        with raw.with_suffix('.labels').open('a') as f:f.write(f'al {address+1:06X} ._bank_resume\n')
+        with raw.with_suffix('.labels').open('a') as f:f.write(f'al {address+1:06X} .bank_resume\n')
         c.run([ROOT/'build/romtool.exe',raw,raw.with_suffix('.sfc'),ROOT/'tests/title.txt'])
         for region in ('ntsc','pal'):
             stem, _, script, cfg = _stage_spec(stage, region)

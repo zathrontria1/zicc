@@ -1,13 +1,13 @@
 .setcpu "65816"
 .a16
 .i16
-.export _calloc
-.import _malloc
+.export calloc
+.import malloc
 .importzp __arith_lhs
 .segment "CODE"
 
 ; Count in X, element size in A. Reject a product wider than size_t
-_calloc:
+calloc:
     cpx #0
     beq calloc_null
     cmp #0
@@ -32,7 +32,7 @@ calloc_null:
 calloc_allocate:
     pha
     tax
-    jsr .loword(_malloc)
+    jsr .loword(malloc)
     plx
     cmp #0
     beq calloc_done

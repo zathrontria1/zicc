@@ -34,25 +34,25 @@ def main():
     _,plain,_=c.compile_case('plain','int main(void){return 0;}')
     _,archive,labels=c.compile_case('archive','int main(void){return 0;}',extra_objects=[ROOT/'build/libc.a'])
     assert plain.read_bytes()==archive.read_bytes()
-    assert 'ieee64_dec_digits' not in labels and '_ieee64_decimal' not in labels
+    assert '__ieee64_dec_digits' not in labels and '__ieee64_decimal' not in labels
     source=c.OUT/'main.c';source.write_text('int decimal_probe(void);int main(void){return decimal_probe();}\n')
     rows=[expected(x) for x in CASES]
     for stage in (1,3,4):
         call='jsr .loword(__ieee64_decimal)' if stage==1 else 'jsl __ieee64_decimal'
         ret='rtl' if stage==4 else 'rts'
         lines=['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
-               '.import __ieee64_decimal, _decimal__dec_n','.export _decimal_probe, _decimal_after',
+               '.import __ieee64_decimal, __decimal__dec_n','.export decimal_probe, decimal_after',
                '.segment "BSS"','index: .res 2','.segment "CODE"',
-               '_decimal_probe:','phy','lda #$1234','sta f:_decimal__dec_n','stz a:index','loop:','ldx a:index']
+               'decimal_probe:','phy','lda #$1234','sta f:__decimal__dec_n','stz a:index','loop:','ldx a:index']
         for offset in range(0,8,2):lines += [f'lda f:table+{offset},x',f'sta z:__arith_lhs+{offset}']
-        lines += ['ldy #$5aa5',call,'_decimal_after:','lda a:index','clc','adc #8',
+        lines += ['ldy #$5aa5',call,'decimal_after:','lda a:index','clc','adc #8',
                   'sta a:index',f'cmp #{len(CASES)*8}','bne loop','lda #0','ply',ret,
                   '.segment "RODATA"','table:']
         for value in CASES:lines.append('.word '+','.join(f'${(value>>n)&65535:04x}' for n in (0,16,32,48)))
         driver=c.OUT/f'driver-{stage}.s';driver.write_text('\n'.join(lines)+'\n')
         raw=c.OUT/f'decimal-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',raw],timeout=120)
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         entries=','.join('{%d,%d,"%s"}'%(status,scale,digits) for status,scale,digits in rows)
         checks=f'''
@@ -61,15 +61,15 @@ local calls=0
 emu.addMemoryCallback(function()
  calls=calls+1;local e=expected[calls];local s=emu.getState()
  require_value(e~=nil and s['cpu.a']==e[1] and s['cpu.y']==0x5aa5,'decimal status/Y '..calls)
- require_value(emu.read16({sy['decimal__dec_n']&0x1ffff},emu.memType.snesWorkRam,false)==0x1234,'binary32 decimal workspace changed')
+ require_value(emu.read16({sy['__decimal__dec_n']&0x1ffff},emu.memType.snesWorkRam,false)==0x1234,'binary32 decimal workspace changed')
  if e[1]==0 then
-  local n=emu.read16({sy['ieee64_dec_n']&0x1ffff},emu.memType.snesWorkRam,false)
-  local scale=emu.read16({sy['ieee64_dec_scale']&0x1ffff},emu.memType.snesWorkRam,false)
+  local n=emu.read16({sy['__ieee64_dec_n']&0x1ffff},emu.memType.snesWorkRam,false)
+  local scale=emu.read16({sy['__ieee64_dec_scale']&0x1ffff},emu.memType.snesWorkRam,false)
   require_value(n==#e[3] and scale==e[2],'decimal count/scale '..calls)
-  for i=1,#e[3] do require_value(emu.read({sy['ieee64_dec_digits']&0x1ffff}+i-1,emu.memType.snesWorkRam,false)==tonumber(e[3]:sub(i,i)),'decimal digit '..calls..':'..i) end
+  for i=1,#e[3] do require_value(emu.read({sy['__ieee64_dec_digits']&0x1ffff}+i-1,emu.memType.snesWorkRam,false)==tonumber(e[3]:sub(i,i)),'decimal digit '..calls..':'..i) end
  end
 end,emu.callbackType.exec,{sy['decimal_after']},{sy['decimal_after']})
-emu.addMemoryCallback(function() require_value(calls=={len(CASES)},'decimal call count') end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function() require_value(calls=={len(CASES)},'decimal call count') end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
         c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=60)
     print(f'PASS: {len(CASES)} exact binary64 decimal expansions, LoROM and banked stages 3/4')

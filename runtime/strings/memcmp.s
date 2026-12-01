@@ -3,10 +3,10 @@
 .a16
 .i16
 .importzp __dp_scratch
-.export _memcmp
+.export memcmp
 .include "common.inc"
 .segment "CODE"
-_memcmp:
+memcmp:
     phy
     pei (__dp_scratch)
     pei (__dp_scratch+2)

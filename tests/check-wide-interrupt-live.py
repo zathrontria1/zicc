@@ -47,7 +47,7 @@ int main(void){
 for stage in (1, 2, 3, 4):
     raw=c.OUT/f'live-{stage}.raw'
     c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--stage',str(stage),'-o',raw],timeout=300)
-    sy={n.removeprefix('_'):int(a,16) for a,n in
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in
         re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
     rom=raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
@@ -58,11 +58,11 @@ local pending=false
 emu.addMemoryCallback(function() pending=true end,emu.callbackType.write,0x4203,0x4203)
 emu.addMemoryCallback(function() pending=true end,emu.callbackType.write,0x4206,0x4206)
 emu.addMemoryCallback(function() pending=false end,emu.callbackType.read,0x4216,0x4216)
-emu.addMemoryCallback(function() mul_soft=mul_soft+1 end,emu.callbackType.exec,{sy['_dmul_soft']},{sy['_dmul_soft']})
-emu.addMemoryCallback(function() div_soft=div_soft+1 end,emu.callbackType.exec,{sy['_udiv64_soft']},{sy['_udiv64_soft']})
-emu.addMemoryCallback(function() fdiv_soft=fdiv_soft+1 end,emu.callbackType.exec,{sy['_ddiv_soft']},{sy['_ddiv_soft']})
+emu.addMemoryCallback(function() mul_soft=mul_soft+1 end,emu.callbackType.exec,{sy['__dmul_soft']},{sy['__dmul_soft']})
+emu.addMemoryCallback(function() div_soft=div_soft+1 end,emu.callbackType.exec,{sy['__udiv64_soft']},{sy['__udiv64_soft']})
+emu.addMemoryCallback(function() fdiv_soft=fdiv_soft+1 end,emu.callbackType.exec,{sy['__ddiv_soft']},{sy['__ddiv_soft']})
 local function word(a)return emu.read16(a&0x1ffff,emu.memType.snesWorkRam,false)end
-emu.addMemoryCallback(function()divisions=divisions+1 end,emu.callbackType.exec,{sy['_ddiv']},{sy['_ddiv']})
+emu.addMemoryCallback(function()divisions=divisions+1 end,emu.callbackType.exec,{sy['__ddiv']},{sy['__ddiv']})
 emu.addMemoryCallback(function()
  nmis=nmis+1
  if pending then busy_nmis=busy_nmis+1 end
@@ -92,7 +92,7 @@ emu.addMemoryCallback(function()
  require_value(mul_soft==nmis and div_soft==nmis and fdiv_soft==nmis,'each interrupt must use the software entries')
  require_value(busy_nmis>0,'NMI must overlap a hardware arithmetic operation')
  print('LIVE_NMI divisions='..divisions..' total='..nmis..' overlaps='..overlaps..' restored='..restored..' hardware='..busy_nmis)
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 """
     output=c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=90)
     print(f'stage {stage}: '+re.search(r'LIVE_NMI .*',output)[0],flush=True)

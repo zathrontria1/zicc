@@ -1,11 +1,11 @@
 .setcpu "65816"
-.export reset_entry, reset_native, ram_cleared, main_exit
+.export __reset_entry, __reset_native, __ram_cleared, __main_exit
 .include "runtime/startup-dma.inc"
-.import _main, __console_init, __STACK_TOP__
+.import main, __console_init, __STACK_TOP__
 .import __zicc_reset_offset__: far
 .import __STACK_SIZE__, __NEAR_START__
 .assert __STACK_SIZE__ >= 256 .and __STACK_SIZE__ <= 7936, lderror, "stack size must be between 256 and 7936 bytes"
-.export startup_zero
+.export __startup_zero
 .import __RUNTIME_RAM_BOTTOM__, __RUNTIME_RAM_TOP__
 .assert __RUNTIME_RAM_BOTTOM__ >= $7F0000 .and __RUNTIME_RAM_TOP__ <= $800000, lderror, "runtime RAM exceeds bank $7F"
 ; Declare the segments so the linker defines their symbols even when empty
@@ -24,7 +24,7 @@
 .segment "STARTUP"
 .a8
 .i8
-reset_entry:
+__reset_entry:
     sei
     cld
     stz a:$4200        ; Disable SNES NMI and IRQ sources
@@ -36,9 +36,9 @@ reset_entry:
     xce
     ; Manual expanded-WRAM links use this offset to run their DMA shim
     ; The normal reset entry resolves the offset to zero
-    jml reset_native + __zicc_reset_offset__
+    jml __reset_native + __zicc_reset_offset__
 
-reset_native:
+__reset_native:
     rep #$30
     .a16
     .i16
@@ -60,7 +60,7 @@ reset_native:
     .assert __LORAM_DATA_RUN__ + __LORAM_DATA_SIZE__ <= $7E2000, lderror, "__loram DATA exceeds $1FFF"
     boot_clear "ZEROPAGE"
     .import __SCRATCH_START__, __SCRATCH_SIZE__
-    boot_dma startup_zero, __SCRATCH_START__, __SCRATCH_SIZE__, $08
+    boot_dma __startup_zero, __SCRATCH_START__, __SCRATCH_SIZE__, $08
     boot_clear "LORAM_BSS"
     boot_clear "BSS"
 .ifdef AUTO_RAM_INIT
@@ -72,7 +72,7 @@ reset_native:
     boot_clear "RUNTIME_CLOCK"
     boot_clear "RUNTIME_CONSOLE"
 .endif
-ram_cleared:
+__ram_cleared:
     boot_copy "LORAM_DATA"
 data_copy:
     boot_copy "DATA"
@@ -96,12 +96,12 @@ runtime_initialized:
     lda #$0000
     tax
     tay
-    jsl _main                   ; Give debugger/profiler an explicit root call
-    jmp .loword(main_exit)
+    jsl main                   ; Give debugger/profiler an explicit root call
+    jmp .loword(__main_exit)
 
-startup_zero:
+__startup_zero:
     .byte 0
 
 .segment "CODE"
-main_exit:
-    jmp .loword(main_exit)
+__main_exit:
+    jmp .loword(__main_exit)

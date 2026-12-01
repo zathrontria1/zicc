@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.import signed32_magnitudes, __udiv32, negate_result32
+.import __signed32_magnitudes, __udiv32, __negate_result32
 .export __sdivmod32
 L=__arith_lhs
 R=__arith_rhs
@@ -17,11 +17,11 @@ __sdivmod32:
 @signed:
     lda z:L+2
     sta z:SIGN+2
-    jsr .loword(signed32_magnitudes)
+    jsr .loword(__signed32_magnitudes)
     jsr .loword(__udiv32)
     bit z:SIGN
     bpl @remainder
-    jsr .loword(negate_result32)
+    jsr .loword(__negate_result32)
     sta z:L
     stx z:L+2
 @remainder:

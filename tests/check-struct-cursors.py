@@ -80,18 +80,18 @@ unsigned long reduce''')
               '{record_visit();total+=(unsigned long)p[i].value*p[i].price;}')
      .replace('return 4;return 0;','return 4;return visits!=18U;'),False),
 }
-def body(assembly,name):return assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+def body(assembly,name):return assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
 def check_ir_cursor(name, pair):
     assembly = pair['on']['assembly']
 
     if name == 'byte_index_wrap':
-        assert re.search(r'^    (?:lda|adc) f:_rom,x$', assembly, re.M), name
+        assert re.search(r'^    (?:lda|adc) f:rom,x$', assembly, re.M), name
         return
     elif name == 'strides':
         loop = body(assembly, 'sum')
         assert 'adc #$0006' in loop and 'adc #$000C' in loop, name
     elif name == 'local_rom':
-        assert 'lda f:_rom+$0002,x' in assembly and 'adc f:_words,x' in assembly, name
+        assert 'lda f:rom+$0002,x' in assembly and 'adc f:words,x' in assembly, name
     elif name == 'mutated_base':
         loop = body(assembly, 'run')
         assert 'lda a:$0000,x' in loop and 'adc a:$0000,x' in loop, name
@@ -102,7 +102,7 @@ def check_ir_cursor(name, pair):
         return
     elif name == 'escaped_base':
         escaped = body(assembly, 'run')
-        assert 1 <= escaped.count('sta a:.loword(_escaped)') <= 2 and 'stz a:.loword(_escaped)' in escaped, name
+        assert 1 <= escaped.count('sta a:.loword(escaped)') <= 2 and 'stz a:.loword(escaped)' in escaped, name
         return
     else:
         stride = 6 if name.endswith('_six') else 8
@@ -125,7 +125,7 @@ def check_ir_reduction(name, pair, selected):
         assert re.search(r'    dec [^\n]+\n    bne ', after), name
         assert '    asl a' in before and pair['on']['master_clocks'] < pair['off']['master_clocks'], name
     elif name == 'extra_call':
-        assert 'jsr .loword(_record_visit)' in after, name
+        assert 'jsr .loword(record_visit)' in after, name
     elif name == 'changed_base':
         assert '    asl a' in after, name
     elif name == 'live_index':
@@ -190,7 +190,7 @@ def main():
         if ir:
             check_ir_cursor(name, pair)
         elif name == 'byte_index_wrap':
-            assert '_rom' in pair['on']['assembly'], name
+            assert 'rom' in pair['on']['assembly'], name
         elif name in ('escaped_index', 'mutated_base', 'escaped_base'):
             assert '; strength cursor' not in body(pair['on']['assembly'], 'run'), name
         else:

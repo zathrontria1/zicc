@@ -4,9 +4,9 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _decimal__dec_copy
+.export __decimal__dec_copy
 .segment "CODE"
-_decimal__dec_copy:
+__decimal__dec_copy:
     phy
     lda 5,s
     sta z:__dp_scratch
@@ -30,4 +30,4 @@ _decimal__dec_copy:
 .a16
     ply
     rts
-__size_decimal__dec_copy = * - _decimal__dec_copy
+__size_decimal__dec_copy = * - __decimal__dec_copy

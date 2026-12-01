@@ -44,7 +44,7 @@ done:
 
 .macro boot_clear name
     .import .ident(.concat("__", name, "_RUN__")), .ident(.concat("__", name, "_SIZE__"))
-    boot_dma startup_zero, .ident(.concat("__", name, "_RUN__")), .ident(.concat("__", name, "_SIZE__")), $08
+    boot_dma __startup_zero, .ident(.concat("__", name, "_RUN__")), .ident(.concat("__", name, "_SIZE__")), $08
 .endmacro
 
 .macro boot_copy name

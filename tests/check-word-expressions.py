@@ -134,7 +134,7 @@ def worker(args):
     name='effects' if args.effects else 'expressions'
     _,rom,labels=support.compile_case(name,source,extra_objects=(out/'workspace.o',ROOT/'build/integers.o'))
     assembly=(out/(name+'.s')).read_text()
-    def body(name):return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+    def body(name):return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
     if args.expect_planner:
         if not args.effects:
             for selected in ('mix4','late','repeat','reverse','difference','bits','shifts','wrapped_shift','signed_shift_cast','unsigned_shift_cast','unary','byte_dup','byte_shift','eight','sar','signed_scale','signed_neg_scale','members'):
@@ -170,7 +170,7 @@ emu.addMemoryCallback(function()
  if s['cpu.a']~=0 then error('result '..s['cpu.a']..' case '..index) end
  if s['cpu.sp']~=sp+3 or s['cpu.y']~=y or s['cpu.d']~=0 or s['cpu.dbr']~=126 then error('ABI') end
  emu.log('PASS '..index..' '..(s.masterClock-start));emu.log('DONE');emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     scriptfile=out/'measure.lua';scriptfile.write_text(script);core=Core(out/'home')
     try:

@@ -1,4 +1,4 @@
-; IEEE binary64 square root, round to nearest, ties to even. Public _sqrt
+; IEEE binary64 square root, round to nearest, ties to even. Public sqrt
 ; accepts an eight-byte stack argument and returns in __arith_lhs+0..7;
 ; __dsqrt accepts/returns the value in that slot. Native A16/X16, D=0,
 ; DBR=$7E. X/Y/D/DBR preserved; A/flags and scratch +0..23 clobbered
@@ -10,7 +10,7 @@
 .a16
 .i16
 .importzp __arith_lhs
-.export _sqrt, __dsqrt
+.export sqrt, __dsqrt
 L=__arith_lhs
 R=__arith_lhs+8
 T=__arith_lhs+16
@@ -18,7 +18,7 @@ N=1
 EXP=15
 FRAME=16
 .segment "CODE"
-_sqrt:
+sqrt:
     phy
     lda 5,s
     sta z:L

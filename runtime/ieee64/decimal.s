@@ -1,8 +1,8 @@
 ; Exact binary64 decimal expansion for formatting and conversion
 ; Input: IEEE binary64 bits in __arith_lhs+0..7.  Sign is ignored
 ; Return A=0 finite, 1 infinity, 2 NaN. For finite values the numeric
-; decimal digits are little-endian in _ieee64_dec_digits, with count in
-; _ieee64_dec_n and decimal scale in _ieee64_dec_scale.  The represented
+; decimal digits are little-endian in __ieee64_dec_digits, with count in
+; __ieee64_dec_n and decimal scale in __ieee64_dec_scale.  The represented
 ; magnitude is integer(digits) * 10^(-scale). Zero has one zero digit and
 ; scale zero. A/X/flags and arithmetic scratch are clobbered; Y/D/DBR are
 ; preserved. Native A16/X16, D=0, DBR=$7E. Workspace is shared, like the
@@ -14,7 +14,7 @@
 .importzp __arith_lhs
 .import __udiv64
 .export __ieee64_decimal, __ieee64_decimal_scaled
-.export _ieee64_dec_digits, _ieee64_dec_n, _ieee64_dec_scale
+.export __ieee64_dec_digits, __ieee64_dec_n, __ieee64_dec_scale
 L = __arith_lhs
 R = __arith_lhs+8
 REM = __arith_lhs+16
@@ -22,10 +22,10 @@ TEMP = __arith_lhs+26
 EXP = __arith_lhs+28
 .segment "RUNTIME_BSS"
 .align 2
-_ieee64_dec_digits: .res 800
-_ieee64_dec_n: .res 2
-_ieee64_dec_scale: .res 2
-.assert _ieee64_dec_digits >= $7F0000 .and _ieee64_dec_scale+2 <= $800000, lderror, "binary64 decimal workspace exceeds bank $7F"
+__ieee64_dec_digits: .res 800
+__ieee64_dec_n: .res 2
+__ieee64_dec_scale: .res 2
+.assert __ieee64_dec_digits >= $7F0000 .and __ieee64_dec_scale+2 <= $800000, lderror, "binary64 decimal workspace exceeds bank $7F"
 .segment "CODE"
 ; Exact unsigned integer in L times 2^A (signed exponent). The integer may
 ; contain all 64 bits; exponent is limited to -1075..971 so the 800-digit
@@ -106,7 +106,7 @@ cancel_bits:
     bra cancel_bits
 cancel_done:
     lda #0
-    sta f:_ieee64_dec_n
+    sta f:__ieee64_dec_n
     lda z:EXP
     bpl positive_scale
     eor #$ffff
@@ -115,7 +115,7 @@ cancel_done:
 positive_scale:
     lda #0
 store_scale:
-    sta f:_ieee64_dec_scale
+    sta f:__ieee64_dec_scale
 extract:
     lda #10
     sta z:R
@@ -123,17 +123,17 @@ extract:
     stz z:R+4
     stz z:R+6
     jsr .loword(__udiv64)
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     tax
     lda z:REM
     sep #$20
 .a8
-    sta f:_ieee64_dec_digits,x
+    sta f:__ieee64_dec_digits,x
     rep #$20
 .a16
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     inc a
-    sta f:_ieee64_dec_n
+    sta f:__ieee64_dec_n
     lda z:L
     ora z:L+2
     ora z:L+4
@@ -143,31 +143,31 @@ extract:
     jeq finish
     jmi negative_exp
 double_loop:
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     tay
     ldx #0
     clc
     sep #$20
 .a8
 double_digit:
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     rol a
     cmp #10
     bcc double_store
     sbc #10
 double_store:
-    sta f:_ieee64_dec_digits,x
+    sta f:__ieee64_dec_digits,x
     inx
     dey
     bne double_digit
     bcc double_no_append
     lda #1
-    sta f:_ieee64_dec_digits,x
+    sta f:__ieee64_dec_digits,x
     rep #$20
 .a16
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     inc a
-    sta f:_ieee64_dec_n
+    sta f:__ieee64_dec_n
     bra double_next
 double_no_append:
     rep #$20
@@ -181,14 +181,14 @@ negative_exp:
     inc a
     sta z:EXP
 five_loop:
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     tay
     ldx #0
     sep #$20
 .a8
     stz z:TEMP
 five_digit:
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     lsr a
     sta z:TEMP+1
     lda z:TEMP
@@ -196,7 +196,7 @@ five_digit:
     clc
     adc #5
 five_store:
-    sta f:_ieee64_dec_digits,x
+    sta f:__ieee64_dec_digits,x
     lda z:TEMP+1
     sta z:TEMP
     inx
@@ -204,12 +204,12 @@ five_store:
     bne five_digit
     lda z:TEMP
     beq five_no_append
-    sta f:_ieee64_dec_digits,x
+    sta f:__ieee64_dec_digits,x
     rep #$20
 .a16
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     inc a
-    sta f:_ieee64_dec_n
+    sta f:__ieee64_dec_n
     bra five_next
 five_no_append:
     rep #$20
@@ -223,12 +223,12 @@ finish:
     rts
 zero:
     lda #1
-    sta f:_ieee64_dec_n
+    sta f:__ieee64_dec_n
     lda #0
-    sta f:_ieee64_dec_scale
+    sta f:__ieee64_dec_scale
     sep #$20
 .a8
-    sta f:_ieee64_dec_digits
+    sta f:__ieee64_dec_digits
     rep #$20
 .a16
     bra finish

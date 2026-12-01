@@ -41,8 +41,8 @@ def float_text(bits):
     return format(struct.unpack('<f',struct.pack('<I',bits))[0],'.6g')
 
 SOURCE=f'''
-char *decimal__render(char *,const char * __far,int,int,int,int,int);
-char * __far dec_format(unsigned long);
+char *__decimal__render(char *,const char * __far,int,int,int,int,int);
+char * __far __dec_format(unsigned long);
 void render_interrupt_enable(void);void loop_interrupt_disable(void);
 unsigned case_id,irq_status;
 volatile unsigned nmis,irqs;
@@ -57,10 +57,10 @@ __noinline void case_ready(void){{}}
 __noinline void format_ready(void){{}}
 int main(void){{for(case_id=0;case_id<{len(CASES)};++case_id){{case_ready();
  if(case_id>={IRQ_START})render_interrupt_enable();
- if(decimal__render(out,digits,count,exp,spec,precision,alt)!=expected_end)return 1;
+ if(__decimal__render(out,digits,count,exp,spec,precision,alt)!=expected_end)return 1;
  if(case_id>={IRQ_START})loop_interrupt_disable();
  }}if(irqs!={len(CASES)-IRQ_START}||!nmis)return 2;
- phase=1;for(format_case=0;format_case<{len(FLOAT_BITS)};++format_case){{format_ready();actual_text=dec_format(value_bits);}}
+ phase=1;for(format_case=0;format_case<{len(FLOAT_BITS)};++format_case){{format_ready();actual_text=__dec_format(value_bits);}}
  return 0;}}
 '''
 
@@ -98,16 +98,16 @@ def build():
     source.write_text('#define ZICC_ALL_C_REFERENCE 1\n' + (ROOT / 'runtime/ieee32/decimal.c').read_text())
     c.run([ROOT/'build/zicc.exe',source,'-o',source.with_suffix('.s'),'-I',ROOT/'include','--runtime-objects','dec_digits,dec_n,dec_scale,dec_output'])
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',source.with_suffix('.o'),source.with_suffix('.s')])
-    assert '_decimal__render:' in source.with_suffix('.s').read_text()
+    assert '__decimal__render:' in source.with_suffix('.s').read_text()
     fixture=OUT/'rom.s'
     fixture.write_text('''.setcpu "65816"
 .a16
 .i16
-.export _render_digits, _render_interrupt_enable
+.export render_digits, render_interrupt_enable
 .segment "RODATA"
-_render_digits: .res 1024,0
+render_digits: .res 1024,0
 .segment "CODE"
-_render_interrupt_enable:
+render_interrupt_enable:
     ; Start the stress call at the frame boundary so the IRQ lands inside it
     sep #$20
 .a8
@@ -150,7 +150,7 @@ def lua_bytes(b):
 
 def worker(mode,region):
     directory=OUT/mode;home=directory/region;home.mkdir(exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
     vectors=[]
     for v in CASES:
         source=(0x7f8000,sy['render_digits'],0x7effff,0x7e0000|v['p'])[v['kind']]
@@ -212,7 +212,7 @@ emu.addMemoryCallback(function()
    returns=returns+1;record=nil
   end,emu.callbackType.exec,target,target)
  end
-end,emu.callbackType.exec,{sy['decimal__render']},{sy['decimal__render']})
+end,emu.callbackType.exec,{sy['__decimal__render']},{sy['__decimal__render']})
 local function read(a)
  if record and depth==0 and not high_byte(a) then local r=record;local v=vectors[r.id];r.reads=r.reads+1
   assert(v.reads[r.reads]==a,'digit read case '..r.id..' #'..r.reads..' address '..a)
@@ -257,12 +257,12 @@ emu.addMemoryCallback(function()
    for _,k in ipairs({{'y','d','dbr'}})do assert(t['cpu.'..k]==s['cpu.'..k],'format ABI '..k)end
    assert(r.renders==(v.finite and 1 or 0),'actual formatter work')
    local result=t['cpu.a']|(t['cpu.x']<<16)
-   assert(result=={sy['decimal__dec_output']},'far formatter result')
+   assert(result=={sy['__decimal__dec_output']},'far formatter result')
    for i=1,#v.text do assert(emu.read((result+i-1)&0x1ffff,emu.memType.snesWorkRam,false)==string.byte(v.text,i),'binary32 format '..r.id)end
    format_returns=format_returns+1;format_record=nil
   end,emu.callbackType.exec,target,target)
  end
-end,emu.callbackType.exec,{sy['dec_format']},{sy['dec_format']})
+end,emu.callbackType.exec,{sy['__dec_format']},{sy['__dec_format']})
 emu.addMemoryCallback(function()
  local s=emu.getState();assert(s['cpu.a']==0 and s['cpu.sp']==1279,'driver result/stack')
  assert(calls=={len(CASES)} and returns==calls and not record,'call coverage')
@@ -271,7 +271,7 @@ emu.addMemoryCallback(function()
  for i={IRQ_START+1},{len(CASES)} do assert((live[i] or 0)>=2,'live interrupt case '..i)end
  emu.log('TIMINGS '..table.concat(timings,','))
  emu.log('PASS {mode} {region} cases='..calls..' floats='..format_calls..' interrupts='..entries..' nested='..nested);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     (home/'check.lua').write_text(script)
     core=Core(home)

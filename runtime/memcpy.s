@@ -3,9 +3,9 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _memcpy, __memcpy_resume
+.export memcpy, __memcpy_resume
 .segment "CODE"
-_memcpy:
+memcpy:
     lda 7,s
     beq @empty
     clc

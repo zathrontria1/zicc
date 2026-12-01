@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _tolower
-_tolower:
+.export tolower
+tolower:
     txa
     cmp #65
     bcc @done

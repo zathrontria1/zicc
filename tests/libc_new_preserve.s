@@ -3,9 +3,9 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _libc_new_preserve
-.import _strlen,_strncpy,_strcat,_strncat,_strncmp,_memcmp,_strchr,_strrchr,_memchr
-.import _strspn,_strcspn,_strpbrk,_strstr,_strtok,_strxfrm,_strcoll,_sprintf,_snprintf
+.export libc_new_preserve
+.import strlen,strncpy,strcat,strncat,strncmp,memcmp,strchr,strrchr,memchr
+.import strspn,strcspn,strpbrk,strstr,strtok,strxfrm,strcoll,sprintf,snprintf
 .segment "BSS"
 buffer: .res 64
 saved_sp: .res 2
@@ -67,11 +67,11 @@ format: .asciiz "%d:%S"
     pea .bankbyte(text)
     pea .loword(text)
 .endmacro
-_libc_new_preserve:
+libc_new_preserve:
     phy
     seed
     fartext
-    jsr .loword(_strlen)
+    jsr .loword(strlen)
     plx
     plx
     verify
@@ -79,7 +79,7 @@ _libc_new_preserve:
     pea 3
     fartext
     ldx #.loword(buffer)
-    jsr .loword(_strncpy)
+    jsr .loword(strncpy)
     plx
     plx
     plx
@@ -87,7 +87,7 @@ _libc_new_preserve:
     seed
     fartext
     ldx #.loword(buffer)
-    jsr .loword(_strcat)
+    jsr .loword(strcat)
     plx
     plx
     verify
@@ -95,7 +95,7 @@ _libc_new_preserve:
     pea 3
     fartext
     ldx #.loword(buffer)
-    jsr .loword(_strncat)
+    jsr .loword(strncat)
     plx
     plx
     plx
@@ -104,7 +104,7 @@ _libc_new_preserve:
     pea 3
     fartext
     fartext
-    jsr .loword(_strncmp)
+    jsr .loword(strncmp)
     plx
     plx
     plx
@@ -115,7 +115,7 @@ _libc_new_preserve:
     pea 3
     fartext
     fartext
-    jsr .loword(_memcmp)
+    jsr .loword(memcmp)
     plx
     plx
     plx
@@ -125,14 +125,14 @@ _libc_new_preserve:
     seed
     fartext
     lda #'r'
-    jsr .loword(_strchr)
+    jsr .loword(strchr)
     plx
     plx
     verify
     seed
     fartext
     lda #'r'
-    jsr .loword(_strrchr)
+    jsr .loword(strrchr)
     plx
     plx
     verify
@@ -140,7 +140,7 @@ _libc_new_preserve:
     pea 3
     fartext
     lda #'r'
-    jsr .loword(_memchr)
+    jsr .loword(memchr)
     plx
     plx
     plx
@@ -148,16 +148,7 @@ _libc_new_preserve:
     seed
     fartext
     fartext
-    jsr .loword(_strspn)
-    plx
-    plx
-    plx
-    plx
-    verify
-    seed
-    fartext
-    fartext
-    jsr .loword(_strcspn)
+    jsr .loword(strspn)
     plx
     plx
     plx
@@ -166,7 +157,7 @@ _libc_new_preserve:
     seed
     fartext
     fartext
-    jsr .loword(_strpbrk)
+    jsr .loword(strcspn)
     plx
     plx
     plx
@@ -175,7 +166,16 @@ _libc_new_preserve:
     seed
     fartext
     fartext
-    jsr .loword(_strstr)
+    jsr .loword(strpbrk)
+    plx
+    plx
+    plx
+    plx
+    verify
+    seed
+    fartext
+    fartext
+    jsr .loword(strstr)
     plx
     plx
     plx
@@ -184,7 +184,7 @@ _libc_new_preserve:
     seed
     fartext
     ldx #.loword(buffer)
-    jsr .loword(_strtok)
+    jsr .loword(strtok)
     plx
     plx
     verify
@@ -192,7 +192,7 @@ _libc_new_preserve:
     pea 3
     fartext
     ldx #.loword(buffer)
-    jsr .loword(_strxfrm)
+    jsr .loword(strxfrm)
     plx
     plx
     plx
@@ -200,7 +200,7 @@ _libc_new_preserve:
     seed
     fartext
     fartext
-    jsr .loword(_strcoll)
+    jsr .loword(strcoll)
     plx
     plx
     plx
@@ -212,7 +212,7 @@ _libc_new_preserve:
     pea .bankbyte(format)
     pea .loword(format)
     ldx #.loword(buffer)
-    jsr .loword(_sprintf)
+    jsr .loword(sprintf)
     plx
     plx
     plx
@@ -226,7 +226,7 @@ _libc_new_preserve:
     pea .loword(format)
     ldx #.loword(buffer)
     lda #64
-    jsr .loword(_snprintf)
+    jsr .loword(snprintf)
     plx
     plx
     plx

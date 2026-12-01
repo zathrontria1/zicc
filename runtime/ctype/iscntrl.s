@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _iscntrl
-_iscntrl:
+.export iscntrl
+iscntrl:
     txa
     cmp #0
     bcc :+

@@ -3,7 +3,7 @@
 .setcpu "65816"
 .a16
 .i16
-.export _ffs, _ffsl, _ffsll, ___builtin_ffs, ___builtin_ffsl, ___builtin_ffsll
+.export ffs, ffsl, ffsll, __builtin_ffs, __builtin_ffsl, __builtin_ffsll
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
 .endif
@@ -21,8 +21,8 @@ LIBC_RETURN_EXTRA = 0
     rts
 .endmacro
 
-_ffs:
-___builtin_ffs:
+ffs:
+__builtin_ffs:
     txa
     beq ffs_zero
     ldx #0
@@ -34,9 +34,9 @@ first_set:
     rts
 ffs_zero:
     rts
-_ffsl:
-___builtin_ffsl:
+ffsl:
+__builtin_ffsl:
     scan_words 2
-_ffsll:
-___builtin_ffsll:
+ffsll:
+__builtin_ffsll:
     scan_words 4

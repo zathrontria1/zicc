@@ -2,12 +2,12 @@
 .setcpu "65816"
 .a16
 .i16
-.export _abi_probe, _abi_first, _abi_second, _abi_third, _abi_tick
-.export _abi_char, _abi_promoted
+.export abi_probe, abi_first, abi_second, abi_third, abi_tick
+.export abi_char, abi_promoted
 .segment "BSS"
 abi_ticks: .res 2
 .segment "CODE"
-_abi_probe:
+abi_probe:
     cpx #17
     bne @wrong
     cmp #23
@@ -20,19 +20,19 @@ _abi_probe:
 @wrong:
     lda #$FFFF
     rts
-_abi_first:
+abi_first:
     ldx #$ABCD
     lda #17
     rts
-_abi_second:
+abi_second:
     ldx #$DEAD
     lda #23
     rts
-_abi_third:
+abi_third:
     ldx #$BEEF
     lda #42
     rts
-_abi_tick:
+abi_tick:
     lda abi_ticks
     cmp #3
     bcs @finished
@@ -42,9 +42,9 @@ _abi_tick:
 @finished:
     lda #0
     rts
-_abi_char:
+abi_char:
     lda #$AB41                 ; Only the low byte belongs to the char result
     rts
-_abi_promoted:
+abi_promoted:
     txa
     rts

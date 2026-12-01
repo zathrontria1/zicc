@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.import udiv16_software, __udiv8
+.import __udiv16_software, __udiv8
 .export __udiv16_a
 L=__arith_lhs
 R=__arith_rhs
@@ -28,7 +28,7 @@ __udiv16_a:
     cmp z:R
     bcc @two
 @fallback:
-    jmp .loword(udiv16_software)
+    jmp .loword(__udiv16_software)
 @zero:
     sta z:T
     lda #0

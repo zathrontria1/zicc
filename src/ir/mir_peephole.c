@@ -82,14 +82,14 @@ static int is_long_call_sym(const Parser *p, const char *name, int explicit_long
     }
 
     list = p->long_calls;
-    far_call = p->long_return || !strcmp(name, "_main");
+    far_call = p->long_return || !strcmp(name, "main");
     n = strlen(name);
 
-    if (p->source_lto && name[0] == '_') {
+    if (p->source_lto) {
         const Function *f;
 
         for (f = p->functions; f; f = f->next) {
-            if (!strcmp(f->symbol->asm_name, name + 1) && !f->symbol->inline_omit &&
+            if (!strcmp(f->symbol->asm_name, name) && !f->symbol->inline_omit &&
                 (!f->symbol->inline_hint || f->symbol->internal || f->symbol->inline_external)) {
                 list = NULL;
                 break;
@@ -1788,7 +1788,7 @@ static int fold_staged_shift_xor(MirBlock *block, MirInst *mix, uint32_t live_re
 
         if (!load || load->op != M65_LDX || load->is_volatile || load->aux ||
             (load->mode != AM_ABS && load->mode != AM_DP) || load->src.kind != MOP_SYM ||
-            load->src.sym[0] != '_') {
+            !mir_user_symbol(load->src.sym)) {
             return 0;
         }
 
@@ -1838,7 +1838,7 @@ static int fold_staged_compare(MirBlock *b, MirInst *cmp, uint64_t live_bytes)
     // Two named global reads can change order across a save to compiler scratch
     named_reads = left->op == M65_LDA && left->mode == AM_ABS && right->mode == AM_ABS &&
                   left->src.kind == MOP_SYM && right->src.kind == MOP_SYM &&
-                  left->src.sym[0] == '_' && right->src.sym[0] == '_' && !left->aux;
+                  mir_user_symbol(left->src.sym) && mir_user_symbol(right->src.sym) && !left->aux;
 
     if (keep && !named_reads) {
         return 0;
@@ -2601,7 +2601,7 @@ static int loads_same_named_object(const MirInst *first, const MirInst *second)
            first->mode == AM_ABS && second->mode == AM_ABS &&
            !first->is_volatile && !second->is_volatile && first->src.kind == MOP_SYM &&
            second->src.kind == MOP_SYM && first->src.sym && second->src.sym &&
-           first->src.sym[0] == '_' && first->src.sym[1] != '_' &&
+           mir_user_symbol(first->src.sym) &&
            strcmp(first->src.sym, second->src.sym) == 0;
 }
 
@@ -2706,15 +2706,15 @@ static int may_write_private_word(const MirInst *inst)
     }
 
     if ((inst->mode == AM_ABS || inst->mode == AM_LONG || inst->mode == AM_DP) &&
-        inst->src.kind == MOP_SYM && inst->src.sym && inst->src.sym[0] == '_' &&
-        inst->src.sym[1] != '_' && inst->src.offset == 0) {
+        inst->src.kind == MOP_SYM && inst->src.sym && mir_user_symbol(inst->src.sym) &&
+        inst->src.offset == 0) {
         return 0;
     }
 
     // An in-bounds element store of a user array never reaches the compiler's scratch words
     if ((inst->mode == AM_ABS_X || inst->mode == AM_ABS_Y || inst->mode == AM_LONG_X) &&
-        inst->src.kind == MOP_SYM && inst->src.sym && inst->src.sym[0] == '_' &&
-        inst->src.sym[1] != '_' && inst->src.offset >= 0) {
+        inst->src.kind == MOP_SYM && inst->src.sym && mir_user_symbol(inst->src.sym) &&
+        inst->src.offset >= 0) {
         return 0;
     }
 
@@ -5979,7 +5979,7 @@ static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
                 (inst->prev->op == M65_TXA || inst->prev->op == M65_TYA) &&
                 (!inst->is_volatile || (inst->prev->op == M65_TXA &&
                                         inst->mode == AM_ABS && inst->src.kind == MOP_SYM &&
-                                        inst->src.sym && inst->src.sym[0] == '_'))) {
+                                        inst->src.sym && mir_user_symbol(inst->src.sym)))) {
                 MirOp st_op = (inst->prev->op == M65_TXA) ? M65_STX : M65_STY;
 
                 if (mir_op_mode_valid(st_op, inst->mode)) {
@@ -7774,7 +7774,7 @@ static int retain_offset_loop_index(MirFunc *mf, MirBlock *body, const MirLiveIn
 
     if (source->op == M65_TYA && step > 0u && first_access &&
         add->src.sym && add->src.sym_mod == SYM_MOD_LOWORD &&
-        add->src.sym[0] == '_' && add->src.sym[1] != '_' &&
+        mir_user_symbol(add->src.sym) &&
         retain_byte_fill_cursor(mf, body, pre, end, first_access, back, live)) {
         return 1;
     }
@@ -8794,7 +8794,7 @@ static void forward_compared_word_to_return(MirFunc *mf)
         !is_private_word(reload) || reload->op != M65_LDA ||
         !publish || publish->next != ret || publish->op != M65_STA || publish->is_volatile ||
         publish->mode != AM_ABS || publish->width_req != MW_A16 || publish->src.kind != MOP_SYM ||
-        publish->src.sym[0] != '_' || (ret->op != M65_RTS && ret->op != M65_RTL)) {
+        !mir_user_symbol(publish->src.sym) || (ret->op != M65_RTS && ret->op != M65_RTL)) {
         return;
     }
 
@@ -14529,18 +14529,18 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
                 continue;
             }
 
-            // Turn tail calls to external noreturn functions (_exit/_abort) into direct jumps
+            // Turn tail calls to external noreturn functions (exit/abort) into direct jumps
             if (inst->op == MP_CALL) {
                 const char *target = inst->text ? inst->text : inst->src.sym;
 
                 if (target &&
-                    (strcmp(target, "_exit") == 0 || strcmp(target, "_abort") == 0 ||
-                     strcmp(target, "___builtin_abort") == 0 || strcmp(target, "__Exit") == 0)) {
+                    (strcmp(target, "exit") == 0 || strcmp(target, "abort") == 0 ||
+                     strcmp(target, "__builtin_abort") == 0 || strcmp(target, "_Exit") == 0)) {
                     int defined_in_tu = 0;
 
                     if (p) {
                         for (const Function *fn = p->functions; fn; fn = fn->next) {
-                            if (fn->symbol && strcmp(fn->symbol->asm_name, target + 1) == 0) {
+                            if (fn->symbol && strcmp(fn->symbol->asm_name, target) == 0) {
                                 defined_in_tu = 1;
                                 break;
                             }
@@ -14549,7 +14549,7 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
 
                     if (!defined_in_tu) {
                         MirInst *scan = inst->prev;
-                        int x_live = (strcmp(target, "_exit") == 0 || strcmp(target, "__Exit") == 0);
+                        int x_live = (strcmp(target, "exit") == 0 || strcmp(target, "_Exit") == 0);
 
                         while (inst->next) {
                             mir_block_remove(b, inst->next);
@@ -14626,9 +14626,9 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
                             if (oi->op == MP_CALL) {
                                 const char *ot = oi->text ? oi->text : oi->src.sym;
 
-                                if (!ot || (strcmp(ot, "_exit") != 0 && strcmp(ot, "_abort") != 0 &&
-                                            strcmp(ot, "___builtin_abort") != 0 &&
-                                            strcmp(ot, "__Exit") != 0)) {
+                                if (!ot || (strcmp(ot, "exit") != 0 && strcmp(ot, "abort") != 0 &&
+                                            strcmp(ot, "__builtin_abort") != 0 &&
+                                            strcmp(ot, "_Exit") != 0)) {
                                     has_calls = 1;
                                     break;
                                 }

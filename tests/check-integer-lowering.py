@@ -104,15 +104,15 @@ int main(void){{unsigned i;for(i=0;i<{len(values)};i++)if(check_vector())return 
             assert not re.search(r'\b__(?:u|s)(?:div|mod)(?:8|16|32)\b|\b__shl32\b|\b__sshr32\b|\b__ushr32\b', assembly), name
             if name == 'shifts':
                 for kernel in ('lookup_mod', 'lookup_mask', 'lookup_signed'):
-                    body = assembly.split('_' + kernel + ':\n', 1)[1].split('__size_' + kernel, 1)[0]
+                    body = assembly.split('\n'+kernel+':\n', 1)[1].split('__size_' + kernel, 1)[0]
                     assert re.search(r'lda f:[\w]+,x', body) and '    dex\n' not in body, body
 
                 for kernel in ('left', 'right', 'signed_right'):
-                    body = assembly.split('_' + kernel + ':\n', 1)[1].split('__size_' + kernel, 1)[0]
+                    body = assembly.split('\n'+kernel+':\n', 1)[1].split('__size_' + kernel, 1)[0]
                     assert '    dex\n' in body and '    bne ' in body, body
 
                 for kernel in ('shared_right', 'signed_shared_right'):
-                    body = assembly.split('_'+kernel+':\n', 1)[1].split('__size_'+kernel, 1)[0]
+                    body = assembly.split('\n'+kernel+':\n', 1)[1].split('__size_'+kernel, 1)[0]
                     assert '    cpx #$0010\n' in body, body
         c.run([c.CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', source.with_suffix('.o'), source.with_suffix('.s')])
         workspace = directory / 'workspace.s'
@@ -144,7 +144,7 @@ emu.addMemoryCallback(function()
 '''
         for row, count in zip(cases, call_counts):
             script += f"check(calls['{row['name']}']=={count},'{row['name']} execution count')\n"
-        script += f"emu.log('PASS integer lowering {name} {mode}');emu.breakExecution()end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})\n"
+        script += f"emu.log('PASS integer lowering {name} {mode}');emu.breakExecution()end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})\n"
         lua = directory / 'check.lua'
         lua.write_text(script, encoding='ascii')
         # Mesen's DLL lifecycle permits one Core instance in each process

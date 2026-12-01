@@ -17,8 +17,8 @@ bl = __arith_rhs
 bh = __arith_rhs+2
 
 .segment "CODE"
-.export unpack_checked, ieee32_invalid
-unpack_checked:
+.export __unpack_checked, __ieee32_invalid
+__unpack_checked:
     lda z:al
     sta z:ma
     lda z:bl
@@ -80,13 +80,13 @@ done:
     unpack_operand bh, bl, eb, mb, sb, 1
     rts
 nan_found:
-    pla                         ; discard unpack_checked return address
+    pla                         ; discard __unpack_checked return address
 .ifdef LIBC_RETURN_EXTRA
     tsc
     inc a                       ; discard its JSL return bank
     tcs
 .endif
-ieee32_invalid:
+__ieee32_invalid:
     lda #0
     ldx #$7fc0
     rts

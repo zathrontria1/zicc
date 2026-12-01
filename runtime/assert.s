@@ -1,9 +1,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export ___zicc_assert_fail
+.export __zicc_assert_fail
 .export __assert_expression, __assert_file, __assert_line
-.import _abort
+.import abort
 
 .segment "BSS"
 __assert_expression: .res 4
@@ -11,7 +11,7 @@ __assert_file:       .res 4
 __assert_line:       .res 4
 
 .segment "CODE"
-___zicc_assert_fail:
+__zicc_assert_fail:
     ; The debugger can read the diagnostic after the foreground halts
     lda 3,s
     sta a:.loword(__assert_expression)
@@ -25,4 +25,4 @@ ___zicc_assert_fail:
     sta a:.loword(__assert_line)
     lda 13,s
     sta a:.loword(__assert_line+2)
-    jml _abort
+    jml abort

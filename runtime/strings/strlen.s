@@ -1,11 +1,11 @@
 .setcpu "65816"
 .a16
 .i16
-.export _strlen
+.export strlen
 .include "common.inc"
 .segment "CODE"
 source = 7+LIBC_RETURN_EXTRA
-_strlen:
+strlen:
     phy
     phd
     tsc

@@ -170,7 +170,7 @@ emu.addMemoryCallback(function()
  result=emu.getState()['cpu.a']
  assert(emu.getState()['cpu.sp']=={labels['__STACK_TOP__']}, 'stack balance')
 {strict_check}{bus_checks}
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 emu.addEventCallback(function()
  if result==nil or done then return end
  if result~=0 then print('FAIL return',result); done=true; emu.stop(1); return end

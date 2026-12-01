@@ -8,10 +8,10 @@
 .macpack longbranch
 .a16
 .i16
-.export _decimal__render
-.import _decimal__exponent
+.export __decimal__render
+.import __decimal__exponent
 .segment "CODE"
-_decimal__render:
+__decimal__render:
     phy
     lda 5,s
     sta z:__dp_scratch                  ; Full far digit pointer, including bank carry
@@ -224,10 +224,10 @@ _decimal__render:
     lda z:__dp_scratch+12
     pha
     lda z:__dp_scratch+6
-    jsr .loword(_decimal__exponent)
+    jsr .loword(__decimal__exponent)
     tax
     pla
     txa
     ply
     rts
-__size_decimal__render = * - _decimal__render
+__size_decimal__render = * - __decimal__render

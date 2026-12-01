@@ -12,7 +12,7 @@ def collect(labels):
     source_names = {}
     called = set()
     def assembly_name(name):
-        return name if name.startswith('__') else name.removeprefix('_')
+        return name
     for filename in re.findall(r'^file\s+[^\n]*?name="([^"]+)"', debug, re.M):
         source = Path(filename)
         if not source.is_absolute():

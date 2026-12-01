@@ -10,7 +10,7 @@ bl = __arith_rhs
 bh = __arith_rhs+2
 
 .segment "CODE"
-.export ieee_fcmp32_core
+.export __ieee_fcmp32_core
 ; Return zero for equality, nonzero otherwise. Preserve the full comparator
 ; for cases that can contain signed zeros or NaNs
 .export __fcmp32_equal
@@ -20,7 +20,7 @@ __fcmp32_equal:
     bne unequal_high
     asl a                        ; unsigned magnitude with the sign shifted out
     cmp #$ff00
-    bcs ieee_fcmp32_core
+    bcs __ieee_fcmp32_core
     lda z:al
     eor z:bl
     ldx #0
@@ -39,7 +39,7 @@ unequal_return:
     ldx #0
     rts
 
-ieee_fcmp32_core:
+__ieee_fcmp32_core:
     ldx #0                       ; all result codes fit the low word
     ; NaNs return the unordered code before comparing signs or magnitude
     lda z:ah

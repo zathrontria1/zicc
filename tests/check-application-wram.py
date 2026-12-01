@@ -75,7 +75,7 @@ def reject(command, name, diagnostic):
 
 
 def labels(raw):
-    return {n.removeprefix('_'): int(a, 16) for a, n in
+    return {n.removeprefix('__id_'): int(a, 16) for a, n in
             re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
 
 
@@ -102,7 +102,7 @@ def disassemble(raw, label, address, size, mode):
 
 def checkpoint_address(sy, name):
     address = sy[name]
-    if name in ('reset_entry', '_vector_nmi') and address >> 16 == 0x80:
+    if name in ('__reset_entry', '__vector_nmi') and address >> 16 == 0x80:
         return address & 0xFFFF  # A LoROM hardware vector enters the bank-zero mirror
     return address
 
@@ -115,10 +115,10 @@ def target(raw, *, seed=True, interrupts=False, expected=0):
 local exit_seen=false
 emu.addMemoryCallback(function()
  if not exit_seen then exit_seen=true; print('EXIT',emu.getState()['cpu.a']) end
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     if interrupts:
-        nmi = checkpoint_address(sy, '_vector_nmi')
+        nmi = checkpoint_address(sy, '__vector_nmi')
         checks += f'''
 local filling=false
 local during_fill=0
@@ -388,8 +388,8 @@ end,emu.callbackType.exec,{address},{address})
 
 
 def console_clocks(raw, rom, sy):
-    points = ('reset_entry', 'ram_cleared', 'main', '_vector_nmi')
-    address = sy['console_flush_done']
+    points = ('__reset_entry', '__ram_cleared', 'main', '__vector_nmi')
+    address = sy['__console_flush_done']
     script = clock_callbacks(sy, points) + f'''
 local flush=0
 emu.addMemoryCallback(function()
@@ -450,7 +450,7 @@ int main(void) {
             c.run(command)
             pairs['legacy-' + mapping].append(raw)
     report = {}
-    checkpoints = ('reset_entry', 'ram_cleared', 'main', 'legacy_sum', '_vector_nmi', 'main_exit')
+    checkpoints = ('__reset_entry', '__ram_cleared', 'main', 'legacy_sum', '__vector_nmi', '__main_exit')
     for case, (old, new) in pairs.items():
         sy_old, sy_new = labels(old), labels(new)
         assert old.read_bytes() == new.read_bytes(), f'{case}: raw ROM changed'
@@ -463,7 +463,7 @@ int main(void) {
             c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
             images.append(rom.read_bytes())
             sy = labels(raw)
-            disassemble(raw, 'reset', sy['reset_entry'], sy['reset_native'] - sy['reset_entry'], 'MX')
+            disassemble(raw, 'reset', sy['__reset_entry'], sy['__reset_native'] - sy['__reset_entry'], 'MX')
             if case == 'console':
                 runs.extend(console_clocks(raw, rom, sy))
             if not case.startswith('legacy-'):

@@ -120,12 +120,12 @@ def run_worker(ROOT,OUT,mode,region,name,batch=None,batch_size=None):
     directory=OUT/mode;home=directory/region/name;
     if batch is not None:home=home/("batch-%03d"%batch)
     home.mkdir(parents=True,exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
     cases=make_cases(name,sy)
     if batch is not None:
         cases=cases[batch*batch_size:(batch+1)*batch_size]
         assert cases, "empty batch"
-    symbol={'ieee-decimal':'__ieee_decimal','ieee-decimal-compare':'__ieee_decimal_compare','hexparse':'decimal__hexparse','ieee-parse':'__ieee_parse'}[name]
+    symbol={'ieee-decimal':'__ieee_decimal','ieee-decimal-compare':'__ieee_decimal_compare','hexparse':'__decimal__hexparse','ieee-parse':'__ieee_parse'}[name]
     native=None
     if name in ('hexparse','ieee-parse'):
         native=ctypes.CDLL(str(OUT/'native.dll'));native.native_bits.argtypes=[ctypes.c_char_p];native.native_bits.restype=ctypes.c_uint32
@@ -142,7 +142,7 @@ def run_worker(ROOT,OUT,mode,region,name,batch=None,batch_size=None):
             if v.get(k) is not None:fields[k]=v[k]
         vectors.append('{'+','.join(k+'='+str(x) for k,x in fields.items())+',data='+lua_bytes(v['data'])+',raw='+lua_bytes(v['raw'])+
             ',expected_raw='+lua_bytes(v['expected_raw'] or b'')+',stack={'+','.join(map(str,v['stack']))+'}}')
-    base=sy['decimal__dec_digits']&0x1ffff;naddr=sy['decimal__dec_n'];scaleaddr=sy['decimal__dec_scale'];out=sy['decimal__dec_output']&0x1ffff
+    base=sy['__decimal__dec_digits']&0x1ffff;naddr=sy['__decimal__dec_n'];scaleaddr=sy['__decimal__dec_scale'];out=sy['__decimal__dec_output']&0x1ffff
     script='local function assert(ok,message)if not ok then emu.breakExecution();error(message or "assertion")end end\nlocal vectors={'+','.join(vectors)+'}\n'
     script+=f'''
 local index=0;local record=nil;local registered=false;local calls,returns=0,0;local timings={{}};local snapshots={{}}
@@ -205,7 +205,7 @@ emu.addMemoryCallback(function()
  local s=emu.getState();assert(s['cpu.a']==0 and s['cpu.sp']==1279,'driver result/stack')
  assert(calls==#vectors and returns==calls and not record,'coverage')
  emu.log('TIMINGS '..table.concat(timings,','));emu.log('SNAP '..table.concat(snapshots,','));emu.log('PASS {mode} {region} {name} cases='..calls);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     (home/'check.lua').write_text(script);core=Core(home)
     try:

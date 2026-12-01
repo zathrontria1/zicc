@@ -124,7 +124,7 @@ for(i=0;i<COUNT;i++){if(check())return i+1;}return 0;}
     _,rom,labels = support.compile_case('products',source,extra_objects=extra)
     assembly = (OUT/'products.s').read_text()
     def body(name):
-        return assembly.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+        return assembly.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
     for name in ('ss','uu','su','us','scaled','bits','effects','truncation','bytes','member_sum','array_sum','band','bor'):
         assert '__mul16wide' in body(name), name
     if os.environ.get('ZICC_IR') == '1':
@@ -138,7 +138,7 @@ for(i=0;i<COUNT;i++){if(check())return i+1;}return 0;}
                  'mixed_truncation','changed_sign','mixed_effects','reversed_effects','mixed_member','reversed_member'):
         assert '__mul16x32' in body(name),name
     assert body('scaled').index('__mul16wide') < re.search(r'    adc (?:a:|z:|\d+,s)',body('scaled')).start()
-    assert body('across_call').index('lda a:.loword(_changed)') < body('across_call').index('_mutate')
+    assert body('across_call').index('lda a:.loword(changed)') < body('across_call').index('mutate')
     def code_size(name):
         dump = support.run([support.CC65 / 'od65.exe', '--dump-segments', ROOT / f'build/integers-{name}.o']).stdout
         return int(re.search(r'Name:\s*"CODE"\s+Flags:\s+\d+\s+Size:\s+(\d+)', dump)[1])
@@ -173,23 +173,23 @@ local function hardware_count(name,first,last,count)
 end
 local function word_word_products()
  local wram=emu.memType.snesWorkRam
- local left=emu.read({labels['_arith_lhs']+1},wram,false)==0 and 1 or 2
- local right=emu.read({labels['_arith_rhs']+1},wram,false)==0 and 1 or 2
+ local left=emu.read({labels['__arith_lhs']+1},wram,false)==0 and 1 or 2
+ local right=emu.read({labels['__arith_rhs']+1},wram,false)==0 and 1 or 2
  return left*right
 end
 local function word_long_products()
  local wram=emu.memType.snesWorkRam
- local high_byte=emu.read({labels['_arith_lhs']+1},wram,false)
- local high_word=emu.read16({labels['_arith_rhs']+2},wram,false)
- local right_byte=emu.read({labels['_arith_rhs']+1},wram,false)==0
+ local high_byte=emu.read({labels['__arith_lhs']+1},wram,false)
+ local high_word=emu.read16({labels['__arith_rhs']+2},wram,false)
+ local right_byte=emu.read({labels['__arith_rhs']+1},wram,false)==0
  if high_word==0 and right_byte then return high_byte==0 and 1 or 2 end
  if high_byte==0 then return high_word==0 and 2 or 4 end
  return high_word==0 and 4 or 7
 end
-hardware_count('word_word',{labels['_mul16wide']},{labels['_mul16wide']+code_size('mul16wide')-1},word_word_products)
-hardware_count('word_long',{labels['_mul16x32']},{labels['_mul16x32']+code_size('mul16x32')-1},word_long_products)
-hardware_count('long_long',{labels['_mul32']},{labels['mul32_byte']-1},10)
-hardware_count('long_byte',{labels['mul32_byte']},{labels['_mul32']+code_size('mul32')-1},4)
+hardware_count('word_word',{labels['__mul16wide']},{labels['__mul16wide']+code_size('mul16wide')-1},word_word_products)
+hardware_count('word_long',{labels['__mul16x32']},{labels['__mul16x32']+code_size('mul16x32')-1},word_long_products)
+hardware_count('long_long',{labels['__mul32']},{labels['mul32_byte']-1},10)
+hardware_count('long_byte',{labels['mul32_byte']},{labels['__mul32']+code_size('mul32')-1},4)
 emu.addMemoryCallback(function()
  if not sampling() then return end
  local delta=emu.getState().masterClock-trigger
@@ -210,7 +210,7 @@ emu.addMemoryCallback(function()
  if not word_word_counts[1] or not word_word_counts[2] or not word_word_counts[4] then error('missing adaptive word multiply path') end
  if not word_long_counts[1] or not word_long_counts[2] or not word_long_counts[4] or not word_long_counts[7] then error('missing adaptive multiply path') end
  emu.log('PASS '..index..' vectors; minimum multiply delay '..minimum);emu.log('DONE');emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     lua = OUT/'products.lua'
     lua.write_text(script,encoding='ascii')

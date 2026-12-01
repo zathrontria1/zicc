@@ -26,7 +26,7 @@ STACK_ACCESS = re.compile(r'^    (?:lda|sta|cmp|adc|sbc|and|ora|eor) \d+,s$', re
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def abi_checks(labels):
@@ -81,9 +81,9 @@ def main():
         # The index lives in Y across the call, so nothing is saved to the stack around it
         assert not STACK_ACCESS.findall(marked), marked
         reuse_slot = body(assembly, 'tail_reuse_slot')
-        assert '    jmp .loword(_tail_receive)' in reuse_slot and '    sta 7,s' in reuse_slot, reuse_slot
+        assert '    jmp .loword(tail_receive)' in reuse_slot and '    sta 7,s' in reuse_slot, reuse_slot
         keep_slot = body(assembly, 'tail_keep_slot')
-        assert '    jsr .loword(_tail_receive)' in keep_slot, keep_slot
+        assert '    jsr .loword(tail_receive)' in keep_slot, keep_slot
 
     print('PASS: rare loop calls keep hot values in registers, callee ABI preserved, Mesen and MSVC agree')
 

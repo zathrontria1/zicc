@@ -3,10 +3,10 @@
 .setcpu "65816"
 .a16
 .i16
-.export _strchr
+.export strchr
 .include "common.inc"
 .segment "CODE"
-_strchr:
+strchr:
     phb
     and #$00ff
     pha

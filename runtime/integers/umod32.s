@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.import udiv16_hardware, udiv32_software
+.import __udiv16_hardware, __udiv32_software
 .export __umod32
 L=__arith_lhs
 R=__arith_rhs
@@ -18,7 +18,7 @@ __umod32:
     lda z:L+2
     bne @wide
     lda z:L
-    jsr .loword(udiv16_hardware)
+    jsr .loword(__udiv16_hardware)
     bra @done
 @wide:
     cmp z:R
@@ -29,7 +29,7 @@ __umod32:
     bra @feed_byte
 @divide_high:
 .a16
-    jsr .loword(udiv16_hardware)
+    jsr .loword(__udiv16_hardware)
     ldx #1
 @byte:
     sep #$20
@@ -40,7 +40,7 @@ __umod32:
     lda z:L,x
     rep #$20
 .a16
-    jsr .loword(udiv16_hardware)
+    jsr .loword(__udiv16_hardware)
     dex
     bpl @byte
 @done:
@@ -48,7 +48,7 @@ __umod32:
     ldx #0
     rts
 @software:
-    jsr .loword(udiv32_software)
+    jsr .loword(__udiv32_software)
     lda z:T
     ldx z:T+2
     rts

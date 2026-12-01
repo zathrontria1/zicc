@@ -2,7 +2,7 @@
 .a16
 .i16
 .macpack longbranch
-.export _far_heap_init, _far_malloc, _far_calloc, _far_realloc, _far_free
+.export far_heap_init, far_malloc, far_calloc, far_realloc, far_free
 .import __NEAR_START__, __NEAR_LAST__, __RUNTIME_RAM_BOTTOM__
 .importzp __arith_lhs
 
@@ -56,7 +56,7 @@ SAVED_LEN = __arith_lhs+28
 
 .segment "CODE"
 
-_far_heap_init:
+far_heap_init:
     lda ARG+6,s
     ora ARG+4,s
     bne @nonempty
@@ -143,7 +143,7 @@ _far_heap_init:
     lda #0
     return_to_c
 
-_far_malloc:
+far_malloc:
     lda ARG,s
     sta z:NEED
     lda ARG+2,s
@@ -153,7 +153,7 @@ _far_malloc:
     ply
     return_to_c
 
-_far_calloc:
+far_calloc:
     lda ARG+2,s
     cmp #2
     jcs return_null
@@ -242,7 +242,7 @@ _far_calloc:
     ply
     return_to_c
 
-_far_free:
+far_free:
     lda ARG,s
     sta z:SAVED_PTR
     lda ARG+2,s
@@ -252,7 +252,7 @@ _far_free:
     ply
     return_to_c
 
-_far_realloc:
+far_realloc:
     lda ARG,s
     sta z:SAVED_PTR
     lda ARG+2,s

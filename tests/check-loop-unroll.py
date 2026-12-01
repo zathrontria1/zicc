@@ -15,7 +15,7 @@ support=importlib.util.module_from_spec(spec);spec.loader.exec_module(support);s
 
 
 def block(text,name):
-    return re.search(r'^_'+name+r':\n.*?^__size_'+name+r' = .*?$',text,re.M|re.S).group(0)
+    return re.search(r'^'+name+r':\n.*?^__size_'+name+r' = .*?$',text,re.M|re.S).group(0)
 
 
 def semantics():
@@ -31,7 +31,7 @@ def semantics():
                      *[ROOT/'build'/(n+'.o') for n in ('arithmetic','integers','ieee_engine','tables','nmi','vectors','rom_header')],
                      ROOT/'build/libc.a'])
         support.run([ROOT/'build/romtool.exe',stem.with_suffix('.raw'),stem.with_suffix('.sfc'),ROOT/'tests/title.txt'])
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
         support.emulate(stem.with_suffix('.sfc'),labels,0)
         roms[mode]=hashlib.sha256(stem.with_suffix('.sfc').read_bytes()).hexdigest()
     host=OUT/'reference.exe';support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2',
@@ -55,10 +55,10 @@ def semantics():
             assert '; eliminated induction home:' not in block(text,name),name
         for name in ('negative_start',):
             assert '; visible final index: constant recovery' in block(text,name),name
-        assert block(text,'five_reloads').count('lda a:.loword(_global_value)')==5,'global value incorrectly hoisted'
+        assert block(text,'five_reloads').count('lda a:.loword(global_value)')==5,'global value incorrectly hoisted'
         assert '; cost unroll:' not in block(text,'reverse'),'negative displacement fallback'
         for body in re.findall(r'; cost unroll: [^\n]*bytes (\d+)',text):assert int(body)<=128
-    sizes={mode:{name:int(value,16) for name,value in re.findall(r'name="__size_([^"]+)"[^\n]*?val=0x([0-9A-Fa-f]+)',
+    sizes={mode:{name.removeprefix('__id_'):int(value,16) for name,value in re.findall(r'name="__size_([^"]+)"[^\n]*?val=0x([0-9A-Fa-f]+)',
         (OUT/('semantics_'+mode+'.dbg')).read_text())} for mode in ('disabled','enabled')}
     for name,size in sizes['enabled'].items():
         # The 128-byte budget applies to each selected region. A function
@@ -122,7 +122,7 @@ end,emu.callbackType.exec,{after},{after})
 
 
 def dynamic_measure(stem):
-    labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     script=f'''local active=nil
 local samples={{}}
 local targets={{}}
@@ -148,7 +148,7 @@ emu.addMemoryCallback(function()
  assert(emu.getState()['cpu.a']==0 and emu.getState()['cpu.sp']==1279,'dynamic result/stack')
  assert(#samples==66 and active==nil,'dynamic call count')
  print('SAMPLES '..table.concat(samples,','));print('PASS');emu.stop(0)
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     path=stem.with_name(stem.name+'_measure.lua');path.write_text(script);runs=[]
     for _ in range(3):

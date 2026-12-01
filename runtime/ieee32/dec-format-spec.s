@@ -5,10 +5,10 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _dec_format_spec
-.import _decimal__dec_format_raw_spec, _decimal__dec_output
+.export __dec_format_spec
+.import __decimal__dec_format_raw_spec, __decimal__dec_output
 .segment "CODE"
-_dec_format_spec:
+__dec_format_spec:
     sta z:__dp_scratch
     phy
     tsc
@@ -27,7 +27,7 @@ _dec_format_spec:
     tya
     inc a
     tax
-    jsr .loword(_decimal__dec_format_raw_spec)
+    jsr .loword(__decimal__dec_format_raw_spec)
     plx
     plx
     plx
@@ -37,7 +37,7 @@ _dec_format_spec:
 .a8
 @copy:
     lda a:1,y
-    sta f:_decimal__dec_output,x
+    sta f:__decimal__dec_output,x
     beq @copied
     iny
     inx
@@ -50,7 +50,7 @@ _dec_format_spec:
     adc #80
     tcs
     ply
-    lda #.loword(_decimal__dec_output)
-    ldx #.bankbyte(_decimal__dec_output)
+    lda #.loword(__decimal__dec_output)
+    ldx #.bankbyte(__decimal__dec_output)
     rts
-__size_dec_format_spec = * - _dec_format_spec
+__size_dec_format_spec = * - __dec_format_spec

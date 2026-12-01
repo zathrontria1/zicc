@@ -7,10 +7,10 @@
 .macpack longbranch
 .a16
 .i16
-.export _decimal__rounded
-.import _decimal__dec_digits, _decimal__dec_n, _decimal__dec_scale
+.export __decimal__rounded
+.import __decimal__dec_digits, __decimal__dec_n, __decimal__dec_scale
 .segment "CODE"
-_decimal__rounded:
+__decimal__rounded:
     sta z:__dp_scratch+2                  ; output
     stx z:__dp_scratch                  ; keep
     phy
@@ -18,10 +18,10 @@ _decimal__rounded:
     sta z:__dp_scratch+4                  ; length pointer
     lda 7,s
     sta z:__dp_scratch+6                  ; exponent pointer
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     sta z:__dp_scratch+8                  ; C caches n before writing through any pointer
     sec
-    sbc f:_decimal__dec_scale
+    sbc f:__decimal__dec_scale
     dec a
     ldx z:__dp_scratch+6
     sta a:$0000,x
@@ -45,7 +45,7 @@ _decimal__rounded:
 .a8
     phx
     tyx
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     plx
     cmp #0
     cmp #5
@@ -57,7 +57,7 @@ _decimal__rounded:
     beq @tie
     phx
     tyx
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     plx
     cmp #0
     bne @rounding              ; Remaining non-volatile reads cannot change it
@@ -76,7 +76,7 @@ _decimal__rounded:
 .a8
     phx
     tyx
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     plx
     cmp #0
     and #1
@@ -133,7 +133,7 @@ _decimal__rounded:
 @input:
     phx
     tyx
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     plx
     cmp #0
     clc
@@ -210,4 +210,4 @@ _decimal__rounded:
     ldx z:__dp_scratch+4
     sta a:$0000,x
     bra @done
-__size_decimal__rounded = * - _decimal__rounded
+__size_decimal__rounded = * - __decimal__rounded

@@ -158,11 +158,11 @@ int main(void)
 
 
 def function_body(assembly, name):
-    return assembly.split(f'_{name}:', 1)[1].split(f'__size_{name} =', 1)[0]
+    return assembly.split(f'{name}:', 1)[1].split(f'__size_{name} =', 1)[0]
 
 
 def worker(folder):
-    symbols = {name: int(address, 16) for address, name in re.findall(
+    symbols = {name.removeprefix('__id_'): int(address, 16) for address, name in re.findall(
         r'^al (\w+) \.(\S+)$', (folder / 'test.labels').read_text(), re.M)}
     code = f'''
 emu.addMemoryCallback(function()
@@ -171,7 +171,7 @@ emu.addMemoryCallback(function()
     assert(s['cpu.sp']==0x4ff and s['cpu.d']==0 and s['cpu.dbr']==0x7e and s['cpu.y']==0, 'ABI')
     emu.log('REDUCTIONS PASS')
     emu.breakExecution()
-end,emu.callbackType.exec,{symbols['main_exit']},{symbols['main_exit']})
+end,emu.callbackType.exec,{symbols['__main_exit']},{symbols['__main_exit']})
 '''
     script = folder / 'check.lua'
     script.write_text(code, encoding='ascii')

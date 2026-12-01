@@ -86,7 +86,7 @@ def main():
     _, with_archive, baseline_labels = c.compile_case('baseline-archive', plain, extra_objects=[archive])
     assert baseline.read_bytes() == with_archive.read_bytes(), 'unused archive changed baseline ROM'
     assert not any(name in baseline_labels for name in
-                   ('_shl64', '_mul64', '_udiv64', '_scmp64'))
+                   ('__shl64', '__mul64', '__udiv64', '__scmp64'))
     groups = {
         'shift': {'shl', 'ushr', 'sshr'}, 'mul': {'mul'},
         'div': {'udiv', 'umod', 'sdiv', 'smod'}, 'cmp': {'ucmp', 'scmp'},
@@ -96,8 +96,8 @@ def main():
         # A 24-byte record keeps a uniform format; shifts use R's low word
         assert len(rows) * 24 < 65536
         lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                 '.import __'+name+'64', '.export _int64_probe', '.segment "CODE"',
-                 '_int64_probe:', '    ldx #0', '@loop:']
+                 '.import __'+name+'64', '.export int64_probe', '.segment "CODE"',
+                 'int64_probe:', '    ldx #0', '@loop:']
         for offset in range(0, 16, 2):
             lines += [f'    lda f:table+{offset},x', f'    sta z:__arith_lhs+{offset}']
         lines += ['    phx', '    jsr .loword(__'+name+'64)', '    plx']
@@ -118,14 +118,14 @@ def main():
         _, rom, labels = c.compile_case(name, 'int int64_probe(void); int main(void){return int64_probe();}',
                                        extra_objects=[obj,c.OUT/'workspace.o',archive])
         selected = next(group for group in groups.values() if name in group)
-        assert {n for n in all_vectors if '_'+n+'64' in labels} == selected, name
-        helper = labels['_'+name+'64']
+        assert {n for n in all_vectors if '__'+n+'64' in labels} == selected, name
+        helper = labels['__'+name+'64']
         checks = f'''
 local helper_calls=0
 emu.addMemoryCallback(function() helper_calls=helper_calls+1 end,emu.callbackType.exec,{helper},{helper})
 emu.addMemoryCallback(function()
  require_value(helper_calls=={len(rows)},'helper call count: '..helper_calls)
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
         c.emulate(rom, labels, 0, extra_checks=checks)
         print(f'PASS {name}: {len(rows)} vectors', flush=True)
@@ -145,16 +145,16 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
         raw = c.OUT/f'banked-{stage}.raw'
         c.run([sys.executable, ROOT/'tools/build-rom.py', caller, '--assembly', driver,
                '--stage', str(stage), '-o', raw], timeout=120)
-        labels = {n.removeprefix('_'): int(a,16) for a,n in re.findall(
+        labels = {n.removeprefix('__id_'): int(a,16) for a,n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-        helper = labels['_sdiv64']
+        helper = labels['__sdiv64']
         count = len(all_vectors['sdiv'])
         checks = f'''
 local helper_calls=0
 emu.addMemoryCallback(function() helper_calls=helper_calls+1 end,emu.callbackType.exec,{helper},{helper})
-emu.addMemoryCallback(function() require_value(helper_calls=={count},'banked helper calls') end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+emu.addMemoryCallback(function() require_value(helper_calls=={count},'banked helper calls') end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
         c.emulate(rom, labels, 0, extra_checks=checks)
         print(f'PASS banked stage {stage}: {count} signed division vectors', flush=True)

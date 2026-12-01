@@ -88,7 +88,7 @@ def build_interrupts():
 
         text=asm.read_text()
         for name in interrupts.NAMES:
-            body=re.search(r'^_'+name+r':\n.*?^__size_'+name+r' = .*?$',text,re.M|re.S).group(0)
+            body=re.search(r'^'+name+r':\n.*?^__size_'+name+r' = .*?$',text,re.M|re.S).group(0)
             # The IRQ's volatile poll prevents it from borrowing $00
             borrows_counter = mode.endswith('enabled') and not (mode.startswith('nested-') and name == 'raster')
             assert body.count('    pei ($00)') == borrows_counter, name
@@ -132,7 +132,7 @@ end,emu.callbackType.exec,{sy['vblank']&65535},{sy['vblank']&65535})
  assert(events==32,'interrupt events')
  assert(nested=={1 if mode.startswith('nested-') else 0},'nested interrupt count')
  emu.log('PASS DP counters {region} {mode} events='..events);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     lua=home/'check.lua';lua.write_text(script);core=interrupts.Core(home)
     try:

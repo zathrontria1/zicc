@@ -5,8 +5,8 @@
 ma = __arith_lhs+14
 
 .segment "CODE"
-.export ieee32_right_a
-ieee32_right_a:
+.export __ieee32_right_a
+__ieee32_right_a:
     lsr z:ma+2
     ror z:ma
     bcc right_a_done

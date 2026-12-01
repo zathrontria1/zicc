@@ -6,19 +6,19 @@
 .macpack longbranch
 .a16
 .i16
-.export _decimal__dec_format_raw, _decimal__dec_format_raw_spec
-.import _decimal__dec_n, _decimal__dec_scale
-.import ___ieee_decimal, _decimal__rounded, _decimal__render, _decimal__dec_copy
+.export __decimal__dec_format_raw, __decimal__dec_format_raw_spec
+.import __decimal__dec_n, __decimal__dec_scale
+.import __ieee_decimal, __decimal__rounded, __decimal__render, __decimal__dec_copy
 .segment "CODE"
-_decimal__dec_format_raw:
+__decimal__dec_format_raw:
     lda #$0067
     sta z:__dp_scratch
     lda #6
     sta z:__dp_scratch+2
     bra format_raw_body
-__size_decimal__dec_format_raw = * - _decimal__dec_format_raw
+__size_decimal__dec_format_raw = * - __decimal__dec_format_raw
 ; Precision-aware entry: spec at 7,S and precision at 9,S
-_decimal__dec_format_raw_spec:
+__decimal__dec_format_raw_spec:
     lda 7,s
     sta z:__dp_scratch
     lda 9,s
@@ -77,7 +77,7 @@ format_raw_body:
     lda a:5,y
     pha
     lda a:11,y
-    jsr .loword(___ieee_decimal)
+    jsr .loword(__ieee_decimal)
     plx
     plx
     ; The converter's zero case already establishes the same zero state
@@ -99,9 +99,9 @@ format_raw_body:
     lda a:95,y
     bra @rounded_keep
 @fixed_keep:
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     sec
-    sbc f:_decimal__dec_scale
+    sbc f:__decimal__dec_scale
     clc
     adc a:95,y
     bra @rounded_keep
@@ -121,7 +121,7 @@ format_raw_body:
     tya
     clc
     adc #13
-    jsr .loword(_decimal__rounded)
+    jsr .loword(__decimal__rounded)
     plx
     plx
     pea $0000                 ; alt
@@ -139,7 +139,7 @@ format_raw_body:
     adc #13
     pha
     ldx a:1,y
-    jsr .loword(_decimal__render)
+    jsr .loword(__decimal__render)
     tax
     tsc
     clc
@@ -168,7 +168,7 @@ format_raw_body:
     pea .loword(nan_text)
 @copy:
     ldx a:1,y
-    jsr .loword(_decimal__dec_copy)
+    jsr .loword(__decimal__dec_copy)
     plx
     plx
     lda a:1,y
@@ -185,7 +185,7 @@ format_raw_body:
     txa
     ply
     rts
-__size_decimal__dec_format_raw_spec = * - _decimal__dec_format_raw_spec
+__size_decimal__dec_format_raw_spec = * - __decimal__dec_format_raw_spec
 .segment "RODATA"
 inf_text: .asciiz "inf"
 nan_text: .asciiz "nan"

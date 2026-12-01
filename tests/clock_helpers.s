@@ -2,13 +2,13 @@
 .setcpu "65816"
 .a16
 .i16
-.export _clock_probe, _nmi_probe, _enable_nmi
-.import _clock
+.export clock_probe, nmi_probe, enable_nmi
+.import clock
 .segment "BSS"
 clock_result: .res 4
 .segment "CODE"
 ; Explicit application action, separate from every time API call
-_enable_nmi:
+enable_nmi:
     sep #$20
     .a8
     lda f:$004210
@@ -18,8 +18,8 @@ _enable_nmi:
     .a16
     rts
 
-_clock_probe:
-    jsr .loword(_clock)
+clock_probe:
+    jsr .loword(clock)
     sta a:.loword(clock_result)
     stx a:.loword(clock_result+2)
     lda #0
@@ -33,7 +33,7 @@ clock_pause_resume:
     bra clock_pause_resume
 
 ; Preserve the caller, then interrupt deliberately non-ABI machine states
-_nmi_probe:
+nmi_probe:
     phb
     phd
     phy

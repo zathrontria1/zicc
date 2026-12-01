@@ -67,11 +67,11 @@ static void bank_symbol_name(Expr *e, char *name, size_t size)
 
     if (e->kind == EX_STRING) {
         e->string->used = 1;
-        snprintf(name, size, "str_%s_%u", cg.parser->unit, e->string->id);
+        snprintf(name, size, "__str_%s_%u", cg.parser->unit, e->string->id);
     } else {
         s = e->kind == EX_ADDRESS ? e->left->symbol : e->symbol;
         s->used = 1;
-        snprintf(name, size, "_%s", s->asm_name);
+        snprintf(name, size, "%s", s->asm_name);
     }
 }
 
@@ -343,12 +343,12 @@ static MirFunc *bank_select_loop(BankVariant *v, const char *rom_symbol)
         stores[i].cursor = loop->pointers[0] == expr->left->left->symbol ? 0 : 1;
     }
 
-    return mir_select_bank_loop(v->entry + 1, rom_symbol, &plan, cg.parser->long_return);
+    return mir_select_bank_loop(v->entry, rom_symbol, &plan, cg.parser->long_return);
 }
 
 static void bank_emit_variant(BankVariant *v, const IrEmitCallbacks *cb)
 {
-    const char *entry = v->entry + 1;
+    const char *entry = v->entry;
     const char *banks;
     const char *rom_symbol = NULL;
     char anchor[140];
@@ -357,7 +357,7 @@ static void bank_emit_variant(BankVariant *v, const IrEmitCallbacks *cb)
     if (v->mask) {
         bank_symbol_name(v->anchor, anchor, sizeof anchor);
         rom_symbol = anchor;
-        code("__bank_value_%s = .bankbyte(%s)\n.export __bank_value_%s\n", entry, anchor, entry);
+        code("__bank_value_%s = .bankbyte(%s)\n.export __bank_value_%s\n", entry + 1, anchor, entry + 1);
     }
 
     if (v->is_reduction) {

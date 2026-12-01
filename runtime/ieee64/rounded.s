@@ -9,7 +9,7 @@
 .i16
 .export __ieee64_rounded, __ieee64_rounded_signed
 .import __fp_round_mode
-.import _ieee64_dec_digits, _ieee64_dec_n, _ieee64_dec_scale
+.import __ieee64_dec_digits, __ieee64_dec_n, __ieee64_dec_scale
 .segment "CODE"
 __ieee64_rounded:
     stz z:__dp_scratch+16
@@ -21,10 +21,10 @@ __ieee64_rounded_signed:
     sta z:__dp_scratch+4                  ; length pointer
     lda 7,s
     sta z:__dp_scratch+6                  ; exponent pointer
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     sta z:__dp_scratch+8                  ; C caches n before writing through any pointer
     sec
-    sbc f:_ieee64_dec_scale
+    sbc f:__ieee64_dec_scale
     dec a
     ldx z:__dp_scratch+6
     sta a:$0000,x
@@ -54,7 +54,7 @@ __ieee64_rounded_signed:
 .a8
 @discarded:
     dex
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     bne @directed_increment
     cpx #0
     bne @discarded
@@ -105,7 +105,7 @@ __ieee64_rounded_signed:
 .a8
     phx
     tyx
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     plx
     cmp #0
     cmp #5
@@ -117,7 +117,7 @@ __ieee64_rounded_signed:
     beq @tie
     phx
     tyx
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     plx
     cmp #0
     bne @rounding              ; Remaining non-volatile reads cannot change it
@@ -136,7 +136,7 @@ __ieee64_rounded_signed:
 .a8
     phx
     tyx
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     plx
     cmp #0
     and #1
@@ -194,7 +194,7 @@ __ieee64_rounded_signed:
 @input:
     phx
     tyx
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     plx
     cmp #0
     clc

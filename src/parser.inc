@@ -836,7 +836,7 @@ static Symbol *library_builtin(Parser *p, const char *name, Symbol *declared, Lo
         merge_function(target, &candidate, at);
     } else {
         target = new_symbol(p, candidate.name, candidate.type, at);
-        strcpy(candidate.asm_name, candidate.name);
+        zicc_asm_name(candidate.asm_name, sizeof candidate.asm_name, candidate.name);
         *target = candidate;
         target->block_linkage = 1;
         target->implicit_library = 1;
@@ -2207,7 +2207,7 @@ static Symbol *new_symbol(Parser *p, const char *name, Type t, Location at)
 
     s = &p->symbols[p->symbol_count++];
     strcpy(s->name, name);
-    strcpy(s->asm_name, name);
+    zicc_asm_name(s->asm_name, sizeof s->asm_name, name);
     s->type = t;
     return s;
 }
@@ -2670,7 +2670,7 @@ static void block_function_declaration(Parser *p, Type t, const char *name, int 
         storage->always_inline |= candidate.always_inline;
     } else {
         storage = new_symbol(p, name, t, at);
-        strcpy(candidate.asm_name, name);
+        zicc_asm_name(candidate.asm_name, sizeof candidate.asm_name, name);
         *storage = candidate;
         storage->block_linkage = 1;
     }
@@ -2877,7 +2877,7 @@ static Statement *local_declaration(Parser *p)
             storage->internal = 1;
             storage->defined = 1;
             s->storage = storage;
-            snprintf(storage->asm_name, sizeof storage->asm_name, "%s__static_%u_%.40s", p->unit,
+            snprintf(storage->asm_name, sizeof storage->asm_name, "__%s__static_%u_%.40s", p->unit,
                      p->symbol_count, name);
             storage->wram = wram;
             storage->loram = loram;
@@ -3785,9 +3785,9 @@ static void parse_top_level(Parser *p, int *has_main)
             error_at(at, "always_inline conflicts with noinline for '%s'", name);
 
         if (s->internal)
-            snprintf(s->asm_name, sizeof s->asm_name, "%s__%s", p->unit, name);
+            snprintf(s->asm_name, sizeof s->asm_name, "__%s__%s", p->unit, name);
         else
-            strcpy(s->asm_name, name);
+            zicc_asm_name(s->asm_name, sizeof s->asm_name, name);
 
         if (p->token.kind == '{') {
             Function *f;

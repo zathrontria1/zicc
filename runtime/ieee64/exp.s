@@ -1,4 +1,4 @@
-; Binary64 exponential. _exp takes an eight-byte stack argument and returns
+; Binary64 exponential. exp takes an eight-byte stack argument and returns
 ; in __arith_lhs+0..7; __dexp uses that slot for input/output. Range reduction
 ; uses a split ln(2) and a binary64 polynomial. Subnormal scaling rounds to
 ; nearest, ties to even. The polynomial targets small-ULP accuracy rather than
@@ -10,7 +10,7 @@
 .i16
 .importzp __arith_lhs
 .import __dadd, __dsub, __dmul, __fix64_32, __sfloat64_32
-.export _exp, __dexp
+.export exp, __dexp
 L=__arith_lhs
 V=1
 P=9
@@ -45,7 +45,7 @@ FRAME=46
     .endrepeat
 .endmacro
 .segment "CODE"
-_exp:
+exp:
     phy
     lda 5,s
     sta z:L

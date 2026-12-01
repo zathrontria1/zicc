@@ -359,13 +359,13 @@ local function resume()
  script+=' active=nil\nend\n'
  # A callback at every foreground instruction handles inline-copy resumes too
  start = min(sy['main'], sy['inspect']) if mode == 'foreground-args' else sy['main']
- script+=f'emu.addMemoryCallback(resume,emu.callbackType.exec,{start},{sy["main_exit"]-1 if sy["main_exit"]>sy["main"] else 0x80ffbf})\n'
+ script+=f'emu.addMemoryCallback(resume,emu.callbackType.exec,{start},{sy["__main_exit"]-1 if sy["__main_exit"]>sy["main"] else 0x80ffbf})\n'
  script+=f'''emu.addMemoryCallback(function()
  assert(emu.getState()['cpu.a']==0 and emu.getState()['cpu.sp']==1279,'main result/stack')
  assert(resumed>0,'no foreground copy interruptions')
  assert(block>0 or {str(mode.endswith('1')).lower()},'no interruption inside MVN')
  emu.log('PASS {region} {mode} resumed='..resumed..' mvn='..block);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
  core=interrupts.Core(run_home)
  try:
@@ -380,7 +380,7 @@ end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
 
 def check_selected_copies(assembly, ir):
     def body(name):
-        return assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        return assembly.split('\n' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
 
     sender = body('send_large')
     used = body('used')
@@ -388,10 +388,10 @@ def check_selected_copies(assembly, ir):
     receiver = body('copy_arguments')
 
     if ir:
-        assert 'sta a:.loword(_b2)\n    sta a:.loword(_a2)' in body('main')
+        assert 'sta a:.loword(b2)\n    sta a:.loword(a2)' in body('main')
 
         # Small fixed copies may scalarize into faster word loads and stores
-        for source, dest, words in (('_b6', '_a6', 3), ('_b8', '_a8', 4)):
+        for source, dest, words in (('b6', 'a6', 3), ('b8', 'a8', 4)):
             direct = all(
                 f'lda a:.loword({source}{f"+$000{2 * word}" if word else ""})\n'
                 f'    sta a:.loword({dest}{f"+$000{2 * word}" if word else ""})' in body('main')
@@ -415,8 +415,8 @@ def check_selected_copies(assembly, ir):
         assert '    tay\n' not in receiver.split('; aggregate copy:', 1)[1], receiver
 
     covered = body('overwritten_member')
-    assert '$3039' not in covered and '#.loword(_pair' not in covered, covered
-    assert '_address_checks' not in body('make_small'), body('make_small')
+    assert '$3039' not in covered and '#.loword(pair' not in covered, covered
+    assert 'address_checks' not in body('make_small'), body('make_small')
 
     for name in ('copy_to_pointer', 'copy_from_pointer', 'copy_to_pointer_result', 'copy_from_pointer_result'):
         part = body(name)
@@ -432,20 +432,20 @@ def check_selected_copies(assembly, ir):
     call = body('copy_pair_call')
 
     if ir:
-        before, result = call.split('jsr .loword(_make_pair)', 1)
-        assert 'jsr .loword(_pair_address)' in before, call
+        before, result = call.split('jsr .loword(make_pair)', 1)
+        assert 'jsr .loword(pair_address)' in before, call
         assert len(re.findall(r'    sta (?:\(__arith_\w+(?:\+\d+)?\)|a:\$000[02],[xy])', result)) == 2, result
     else:
         assert '; aggregate copy: inline 4 bytes from a call result' in call, call
 
     sender = body('send_arguments')
-    assert re.search(r'lda a:\.loword\(_inputs\+\$0006\)\n    pha\n    lda a:\.loword\(_inputs\+\$0004\)\n    pha', sender), sender
+    assert re.search(r'lda a:\.loword\(inputs\+\$0006\)\n    pha\n    lda a:\.loword\(inputs\+\$0004\)\n    pha', sender), sender
     assert '[__arith_lhs]' not in sender, sender
     forwarded = body('forward_words')
-    assert '[__arith_lhs]' not in forwarded and 'lda f:_argument_image+$0006' in forwarded, forwarded
+    assert '[__arith_lhs]' not in forwarded and 'lda f:argument_image+$0006' in forwarded, forwarded
 
     for name in ('send_ten', 'send_ten_indirect'):
-        part = body(name).split('jsr .loword(_take_ten)', 1)[0]
+        part = body(name).split('jsr .loword(take_ten)', 1)[0]
         pushes = re.findall(r'^    (?:pha$|pea )', part, re.M)
         assert len(pushes) >= 5 and '[__arith_lhs]' not in part, part
 
@@ -453,25 +453,25 @@ def check_selected_copies(assembly, ir):
         part = body(name)
         assert '    sta 1,s' not in part, part
 
-    assert '.loword(_copy_next_argument)' not in body('copy_fixed_next'), body('copy_fixed_next')
-    assert '.loword(_copy_pointer_argument)' not in body('copy_fixed_exact'), body('copy_fixed_exact')
-    assert '.loword(_copy_pointer_argument)' in body('copy_fixed_overlap'), body('copy_fixed_overlap')
-    assert '.loword(_copy_next_argument)' in body('copy_effectful_pointer'), body('copy_effectful_pointer')
-    assert '.loword(_receive_permuted)' in body('send_permuted'), body('send_permuted')
-    assert '.loword(_forward_permuted)' not in body('send_permuted'), body('send_permuted')
+    assert '.loword(copy_next_argument)' not in body('copy_fixed_next'), body('copy_fixed_next')
+    assert '.loword(copy_pointer_argument)' not in body('copy_fixed_exact'), body('copy_fixed_exact')
+    assert '.loword(copy_pointer_argument)' in body('copy_fixed_overlap'), body('copy_fixed_overlap')
+    assert '.loword(copy_next_argument)' in body('copy_effectful_pointer'), body('copy_effectful_pointer')
+    assert '.loword(receive_permuted)' in body('send_permuted'), body('send_permuted')
+    assert '.loword(forward_permuted)' not in body('send_permuted'), body('send_permuted')
     projected = body('use_projection')
-    assert '.loword(_take_projected)' in projected and '.loword(_project_call)' not in projected, projected
+    assert '.loword(take_projected)' in projected and '.loword(project_call)' not in projected, projected
 
     effectful = body('send_effectful')
     projected_effect = body('use_effectful_projection')
     if ir:
-        assert effectful.count('jsr .loword(_effect_arg)') == 1, effectful
-        assert '.loword(_receive_permuted)' in effectful and '.loword(_forward_permuted)' not in effectful, effectful
-        assert projected_effect.count('jsr .loword(_effect_arg)') == 1, projected_effect
-        assert '.loword(_take_projected)' in projected_effect and '.loword(_project_call)' not in projected_effect, projected_effect
+        assert effectful.count('jsr .loword(effect_arg)') == 1, effectful
+        assert '.loword(receive_permuted)' in effectful and '.loword(forward_permuted)' not in effectful, effectful
+        assert projected_effect.count('jsr .loword(effect_arg)') == 1, projected_effect
+        assert '.loword(take_projected)' in projected_effect and '.loword(project_call)' not in projected_effect, projected_effect
     else:
-        assert '.loword(_forward_permuted)' in effectful, effectful
-        assert '.loword(_project_call)' in projected_effect, projected_effect
+        assert '.loword(forward_permuted)' in effectful, effectful
+        assert '.loword(project_call)' in projected_effect, projected_effect
 
     for name in ('discarded', 'discarded_step'):
         part = body(name)
@@ -510,7 +510,7 @@ def main():
             check_selected_copies(assembly, ir)
         elif ir:
             for function in ('discarded', 'send_large'):
-                part = assembly.split('\n_' + function + ':\n', 1)[1].split('__size_' + function, 1)[0]
+                part = assembly.split('\n' + function + ':\n', 1)[1].split('__size_' + function, 1)[0]
                 assert '    mvn ' not in part, part
         else:
             assert all(marker not in assembly for marker in ('aggregate copy: mvn', 'aggregate copy: loop',

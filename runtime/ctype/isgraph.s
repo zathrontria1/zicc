@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isgraph
-_isgraph:
+.export isgraph
+isgraph:
     txa
     cmp #33
     bcc :+

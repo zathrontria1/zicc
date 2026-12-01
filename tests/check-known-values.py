@@ -325,7 +325,7 @@ int main(void){
  return 0;
 }
 '''
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'known-host.c';host.write_text('#define __noinline __declspec(noinline)\n#define __far\n'+SOURCE)
@@ -335,15 +335,15 @@ def main():
  for mode,flags in [('selected',[]),('disabled',['--no-known-values']),('no-lines',['--no-line-passes']),('no-inline',['--no-inline'])]:
   _,rom,labels=c.compile_case('known_'+mode,SOURCE,extra_objects=[runtime,ROOT/'build/arithmetic.o',ROOT/'build/ieee_engine.o'],flags=['-I',ROOT/'include',*flags]);assembly=rom.with_suffix('.s').read_text();c.emulate(rom,labels,0)
   if mode=='selected' and os.environ.get('ZICC_IR') != '1':
-   startup=body(assembly,'main').split('_change_entry_word',1)[0]
-   assert not re.search(r'_entry_zero|_entry_wide|_entry_loop_seed|__fdiv32|__fsub32',startup),startup
-   assert '_strchr' not in body(assembly,'literal_string_search')
+   startup=body(assembly,'main').split('change_entry_word',1)[0]
+   assert not re.search(r'entry_zero|entry_wide|entry_loop_seed|__fdiv32|__fsub32',startup),startup
+   assert 'strchr' not in body(assembly,'literal_string_search')
    assert 'loop lowering:' not in body(assembly,'dead_counted_while')
    assert '#$1234' not in body(assembly,'fixed_store_read')
    for name in ('dynamic_counted_increment','dynamic_invariant_store','folded_record',
                 'strided_dead_guard','strided_signed_guard','match_index','store_known_indices'):
     assert 'loop lowering:' not in body(assembly,name),name
-   assert '_make_field' not in body(assembly,'folded_record')
+   assert 'make_field' not in body(assembly,'folded_record')
    assert body(assembly,'repeated_division').count('__sdiv16')==2
    for name in ('identical_rom_byte','embedded_rom_byte','known_far_pointer'):
     assert 'tcs' not in body(assembly,name) and '],y' not in body(assembly,name),name
@@ -359,7 +359,7 @@ def main():
    assert '__fdiv32' not in body(assembly,'literal_infinity')
    assert '__fcmp32' not in body(assembly,'literal_unordered')
    assert '__fmul32' not in body(assembly,'literal_readonly_float')
-   assert '_visible_float' in body(assembly,'literal_readonly_float')
+   assert 'visible_float' in body(assembly,'literal_readonly_float')
    assert body(assembly,'combined_mask').count('    eor ')==1
    assert 'eor #$30C0' in body(assembly,'combined_mask')
    assert 'eor #$8000' in body(assembly,'combine_high_bit') and 'sbc ' not in body(assembly,'combine_high_bit')
@@ -367,7 +367,7 @@ def main():
    assert 'eor #$5A5A' in body(assembly,'complement_mask')
    assert '; shift carry selects the XOR mask' in body(assembly,'conditional_shift')
    indexed=body(assembly,'indexed_shift')
-   assert '_shift_source+$0001' in indexed and indexed.count('eor a:$000')==2,indexed
+   assert 'shift_source+$0001' in indexed and indexed.count('eor a:$000')==2,indexed
    assert 'php' in body(assembly,'sign_subtract') and 'plp' in body(assembly,'sign_subtract')
    assert '; loop lowering: folded fixed update' in body(assembly,'fixed_update')
    assert '; loop lowering: folded fixed update' not in body(assembly,'volatile_update')

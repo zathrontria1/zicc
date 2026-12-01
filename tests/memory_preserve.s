@@ -3,8 +3,8 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _memory_preserve, __vector_nmi
-.import _memcpy, _memset, _memmove
+.export memory_preserve, __vector_nmi
+.import memcpy, memset, memmove
 .segment "BSS"
 saved_sp: .res 2
 nmi_count: .res 2
@@ -55,7 +55,7 @@ scratch:
     dex
     bpl scratch
 .endmacro
-_memory_preserve:
+memory_preserve:
     phy
     tsc
     sta a:.loword(saved_sp)
@@ -71,14 +71,14 @@ _memory_preserve:
         pea count
         lda #$12A5
         ldx #.loword(buffer)
-        jsr .loword(_memset)
+        jsr .loword(memset)
         plx
         check
         pea count
         pea .bankbyte(text)
         pea .loword(text)
         ldx #.loword(buffer)
-        jsr .loword(_memcpy)
+        jsr .loword(memcpy)
         plx
         plx
         plx
@@ -89,7 +89,7 @@ _memory_preserve:
         pea $007E
         pea $FFFE
         ldx #.loword(buffer)
-        jsr .loword(_memcpy)
+        jsr .loword(memcpy)
         plx
         plx
         plx
@@ -100,7 +100,7 @@ _memory_preserve:
         pea $007E
         pea .loword(buffer+direction)
         ldx #.loword(buffer+1-direction)
-        jsr .loword(_memmove)
+        jsr .loword(memmove)
         plx
         plx
         plx
@@ -121,7 +121,7 @@ _memory_preserve:
     pea $0080
     pea $0100
     ldx #$0101
-    jsr .loword(_memmove)
+    jsr .loword(memmove)
     plx
     plx
     plx
@@ -155,7 +155,7 @@ _memory_preserve:
     pea $007F
     pea $0000
     ldx #$3000
-    jsr .loword(_memcpy)
+    jsr .loword(memcpy)
     plx
     plx
     plx
@@ -223,13 +223,13 @@ nmi_body:
     pea 32
     lda #$AA
     ldx #.loword(nested)
-    jsr .loword(_memset)
+    jsr .loword(memset)
     plx
     pea 8
     pea .bankbyte(text)
     pea .loword(text)
     ldx #.loword(nested)
-    jsr .loword(_memcpy)
+    jsr .loword(memcpy)
     plx
     plx
     plx
@@ -237,7 +237,7 @@ nmi_body:
     pea $007E
     pea .loword(nested)
     ldx #.loword(nested+1)
-    jsr .loword(_memmove)
+    jsr .loword(memmove)
     plx
     plx
     plx

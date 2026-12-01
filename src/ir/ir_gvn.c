@@ -1131,7 +1131,7 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
             uint64_t tmask = type_mask_u64(inst->type);
 
             if (inst->op == IR_CALL && inst->u.call.is_helper &&
-                inst->u.call.callee_name && !strcmp(inst->u.call.callee_name, "_fp_raise")) {
+                inst->u.call.callee_name && !strcmp(inst->u.call.callee_name, "__fp_raise")) {
                 const IrInst *previous = inst->prev;
                 uint64_t mask, prior;
 
@@ -1141,7 +1141,7 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
 
                 // With no intervening instruction that can clear the sticky flag, one raise is enough
                 if (previous && previous->op == IR_CALL && previous->u.call.is_helper &&
-                    previous->u.call.callee_name && !strcmp(previous->u.call.callee_name, "_fp_raise") &&
+                    previous->u.call.callee_name && !strcmp(previous->u.call.callee_name, "__fp_raise") &&
                     is_const_val(f, previous->u.call.args.items[0], &prior) &&
                     is_const_val(f, inst->u.call.args.items[0], &mask) && (prior & mask) == mask) {
                     ir_block_remove(b, inst);

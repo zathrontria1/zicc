@@ -73,7 +73,7 @@ for stage in args.stage or (1, 4):
     c.run(['python', ROOT/'tools/build-rom.py', src, '-o', raw, '--stage', str(stage)], timeout=180)
     rom = raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-    labels = {n.removeprefix('_'): int(a, 16) for a, n in
+    labels = {n.removeprefix('__id_'): int(a, 16) for a, n in
               re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
     address = labels['result']
     lua = f'''emu.addMemoryCallback(function()
@@ -83,7 +83,7 @@ for i=0,{len(cases)-1} do
  for j=0,3 do v=v | (emu.read({address}+i*4+j,emu.memType.snesMemory,false) << (j*8)) end
  print(string.format('MATH %d %08x',i,v))
 end
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})\n'''
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})\n'''
     output = c.emulate(rom, labels, 0, extra_checks=lua, timeout_seconds=60)
     actual = {int(i): int(v, 16) for i, v in re.findall(r'MATH (\d+) ([0-9a-f]+)', output)}
     assert len(actual) == len(cases), (len(actual), len(cases), output)
@@ -121,7 +121,7 @@ def check_exact_rom(name, source, binary64):
               timeout=180, binary64=binary64)
         rom = raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
-        labels = {n.removeprefix('_'): int(a, 16) for a, n in
+        labels = {n.removeprefix('__id_'): int(a, 16) for a, n in
                   re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         c.emulate(rom, labels, 0)
         print(f'{name} stage {stage}: pass', flush=True)

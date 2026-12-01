@@ -21,9 +21,10 @@ def main():
     source = OUT/'names.c'
     source.write_text('''volatile int value;
 volatile int _value;
+volatile int inc;
 static volatile int hidden;
 static int _helper(int x) { hidden=x; return hidden; }
-__noinline int _function(int x) { return _helper(x)+_value; }
+__noinline int _function(int x) { return _helper(x)+_value+inc; }
 int main(void) { value=_function(3); value=value*_value; return value; }
 ''')
     native = OUT/'entries.s'
@@ -32,7 +33,7 @@ int main(void) { value=_function(3); value=value*_value; return value; }
 native_workspace: .res 4
 native_ram_entry = native_workspace+1
 .segment "CODE"
-.import __function
+.import _function
 .export native_entry, native_alias, metadata, entry_alias
 metadata = $c00000
 entry_alias := native_entry
@@ -40,7 +41,7 @@ native_entry:
 native_alias:
     jsr private_call
     jsr native_ram_entry
-    jsr .loword(__function)
+    jsr .loword(_function)
     rtl
 private_call:
     rts
@@ -57,8 +58,9 @@ private_branch:
             *(['--lto'] if lto else ['--no-inline']))
         labels = output.with_suffix('.labels')
         symbols = debug_symbols.collect(labels)
-        assert {'main', 'value', '_value'} <= symbols.keys(), symbols
-        assert {'reset_vector', 'nmi_vector', 'irq_vector', 'brk_vector', 'cop_vector'} <= symbols.keys(), symbols
+        assert {'main', 'value', '_value', 'inc'} <= symbols.keys(), symbols
+        assert '__id_inc' not in symbols, symbols
+        assert {'__reset_vector', '__nmi_vector', '__irq_vector', '__brk_vector', '__cop_vector'} <= symbols.keys(), symbols
         assert {'private_call', 'private_proc', 'native_ram_entry', '__initialize_extra_ram', '__mul16'} <= symbols.keys(), symbols
         assert 'mul16' not in symbols, symbols
         assert '_function' in symbols and '__function' not in symbols, symbols
@@ -67,11 +69,11 @@ private_branch:
         assert not {'metadata', 'entry_alias', 'private_branch'} & symbols.keys(), symbols
         if not lto:
             assert '_function' in symbols and 'names___helper' in symbols, symbols
-        assert all(not name.startswith(('__lto_', '_inlined_', '_zicc_'))
+        assert all(not name.startswith(('__lto_', '__inlined_', '__zicc_'))
                    for name in symbols), symbols
         raw = labels.read_text()
         assert '__zicc_object_size_' in raw
-        assert not any('object_size' in name or name.startswith(('cg_', 'return_'))
+        assert not any('object_size' in name or name.startswith(('__cg_', '__return_'))
                        for name in symbols), symbols
         debug_symbols.write(labels, output.with_suffix('.sym'))
         run('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
@@ -79,9 +81,10 @@ private_branch:
             '-OutputPath', output.with_suffix('.ps.sym'))
         assert output.with_suffix('.sym').read_bytes() == output.with_suffix('.ps.sym').read_bytes()
         assert ':_value' in output.with_suffix('.mlb').read_text()
+        assert ':inc' in output.with_suffix('.mlb').read_text()
         assert ':native_entry' in output.with_suffix('.mlb').read_text()
         assert ':native_alias' in output.with_suffix('.mlb').read_text()
-        assert 'SnesPrgRom:00ffa4:nmi_vector' in output.with_suffix('.mlb').read_text()
+        assert 'SnesPrgRom:00ffa4:__nmi_vector' in output.with_suffix('.mlb').read_text()
     print('PASS debugger symbols: linked normal/LTO, source underscores, private objects, metadata exclusion, SYM/MLB')
 
 

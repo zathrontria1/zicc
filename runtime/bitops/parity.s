@@ -3,23 +3,23 @@
 .setcpu "65816"
 .a16
 .i16
-.export _parity, _parityl, _parityll, ___builtin_parity, ___builtin_parityl, ___builtin_parityll
+.export parity, parityl, parityll, __builtin_parity, __builtin_parityl, __builtin_parityll
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
 .endif
 
 .segment "CODE"
-_parity:
-___builtin_parity:
+parity:
+__builtin_parity:
     txa
     bra parity_word
-_parityl:
-___builtin_parityl:
+parityl:
+__builtin_parityl:
     lda 3+LIBC_RETURN_EXTRA,s
     eor 5+LIBC_RETURN_EXTRA,s
     bra parity_word
-_parityll:
-___builtin_parityll:
+parityll:
+__builtin_parityll:
     lda 3+LIBC_RETURN_EXTRA,s
     eor 5+LIBC_RETURN_EXTRA,s
     eor 7+LIBC_RETURN_EXTRA,s

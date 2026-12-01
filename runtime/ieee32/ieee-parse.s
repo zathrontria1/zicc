@@ -5,9 +5,9 @@
 .macpack longbranch
 .a16
 .i16
-.export ___ieee_parse
-.import _decimal__hexparse, _decimal__match, ___ieee_decimal
-.import ___ieee_decimal_compare, _decade_floor, _errno
+.export __ieee_parse
+.import __decimal__hexparse, __decimal__match, __ieee_decimal
+.import __ieee_decimal_compare, __decade_floor, errno
 ORIG=1
 ENDPTR=5
 SAVED=7
@@ -111,7 +111,7 @@ K=__dp_scratch+28
     pha
     lda a:SAVED,y
     pha
-    jsr .loword(_decimal__match)
+    jsr .loword(__decimal__match)
     sta z:K
     tsc
     clc
@@ -121,7 +121,7 @@ K=__dp_scratch+28
     lda z:K
 .endmacro
 .segment "CODE"
-___ieee_parse:
+__ieee_parse:
     sta z:K
     phy
     tsc
@@ -189,7 +189,7 @@ ___ieee_parse:
     lda a:SAVED,y
     pha
     lda a:ENDPTR,y
-    jsr .loword(_decimal__hexparse)
+    jsr .loword(__decimal__hexparse)
     sta z:__dp_scratch
     stx z:__dp_scratch+2
     tsc
@@ -460,15 +460,15 @@ ___ieee_parse:
     asl a
     asl a
     tax
-    lda f:_decade_floor,x
+    lda f:__decade_floor,x
     sta a:LO,y
-    lda f:_decade_floor+2,x
+    lda f:__decade_floor+2,x
     sta a:LO+2,y
     clc
-    lda f:_decade_floor+4,x
+    lda f:__decade_floor+4,x
     adc #1
     sta a:HI,y
-    lda f:_decade_floor+6,x
+    lda f:__decade_floor+6,x
     adc #0
     sta a:HI+2,y
 @search:
@@ -527,7 +527,7 @@ ___ieee_parse:
     lda a:BE,y
     sec
     sbc #151
-    jsr .loword(___ieee_decimal)
+    jsr .loword(__ieee_decimal)
     plx
     plx
     lda a:EXP+2,y
@@ -542,7 +542,7 @@ ___ieee_parse:
     pha
     lda a:FIRST,y
     pha
-    jsr .loword(___ieee_decimal_compare)
+    jsr .loword(__ieee_decimal_compare)
     tax
     tsc
     clc
@@ -579,7 +579,7 @@ ___ieee_parse:
     bne @finite
 @small_result:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
 @finite:
     lda a:LO,y
     sta z:__dp_scratch
@@ -588,14 +588,14 @@ ___ieee_parse:
     bra @signed_result
 @overflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     stz z:__dp_scratch
     lda #$7F80
     sta z:__dp_scratch+2
     bra @signed_result
 @underflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
 @zero:
     stz z:__dp_scratch
     stz z:__dp_scratch+2
@@ -614,7 +614,7 @@ ___ieee_parse:
     ldx z:__dp_scratch+2
     ply
     rts
-__size___ieee_parse = * - ___ieee_parse
+__size___ieee_parse = * - __ieee_parse
 .segment "RODATA"
 parse_inf: .asciiz "inf"
 parse_inity: .asciiz "inity"

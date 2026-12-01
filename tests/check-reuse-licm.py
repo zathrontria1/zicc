@@ -253,7 +253,7 @@ int main(void) {
 
 
 def section(asm_text, name):
-    return asm_text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    return asm_text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
 
 
 def main():
@@ -284,11 +284,11 @@ def check_legacy_assembly(asm):
     assert lsq.count('__mul16') == 1, lsq
     mul_pos = lsq.index('__mul16')
     # The hoisted multiply must appear before the loop body backward-branch label
-    loop_labels = re.findall(r'^(cg_[A-Za-z0-9_]+)\s*=\s*\*$', lsq, re.M)
+    loop_labels = re.findall(r'^(__cg_[A-Za-z0-9_]+)\s*=\s*\*$', lsq, re.M)
     assert any(lsq.index(lbl + ' = *') > mul_pos for lbl in loop_labels), lsq
 
     ibg = section(asm, 'inc_byte_global')
-    assert 'inc a:.loword(_spawn_group)' in ibg, ibg
+    assert 'inc a:.loword(spawn_group)' in ibg, ibg
 
     wac = section(asm, 'writer_advance_const')
     assert 'adc #$0008' in wac and 'ldx ' not in wac, wac
@@ -306,7 +306,7 @@ def check_legacy_assembly(asm):
     assert tzc.count('beq ') + tzc.count('bne ') == 1, tzc
 
     cor = section(asm, 'carry_only_reuse')
-    assert cor.count('adc #.loword(_rom_bytes)') == 1, cor
+    assert cor.count('adc #.loword(rom_bytes)') == 1, cor
 
     bsb = section(asm, 'bool_slot_branch')
     assert 'sep #$20' not in bsb, bsb
@@ -315,7 +315,7 @@ def check_legacy_assembly(asm):
         sec = section(asm, fn)
         assert sec.count('__mul16') == 1, sec
         fn_mul = sec.index('__mul16')
-        fn_labels = re.findall(r'^(cg_[A-Za-z0-9_]+)\s*=\s*\*$', sec, re.M)
+        fn_labels = re.findall(r'^(__cg_[A-Za-z0-9_]+)\s*=\s*\*$', sec, re.M)
         assert any(sec.index(lbl + ' = *') > fn_mul for lbl in fn_labels), sec
 
 

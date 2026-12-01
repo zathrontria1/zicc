@@ -8,7 +8,7 @@
 .a16
 .i16
 .export __ieee64_decimal_compare
-.import _ieee64_dec_digits, _ieee64_dec_n, _ieee64_dec_scale
+.import __ieee64_dec_digits, __ieee64_dec_n, __ieee64_dec_scale
 .macro p_before yes,no
     lda z:__dp_scratch+2
     cmp z:__dp_scratch+6
@@ -44,10 +44,10 @@ __ieee64_decimal_compare:
     sta z:__dp_scratch+16
     lda 15,s
     sta z:__dp_scratch+18
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     sta z:__dp_scratch+8
     sec
-    sbc f:_ieee64_dec_scale
+    sbc f:__ieee64_dec_scale
     sta z:__dp_scratch+12
     lda #0
     bit z:__dp_scratch+12
@@ -112,7 +112,7 @@ __ieee64_decimal_compare:
     tax
     sep #$20
 .a8
-    lda f:_ieee64_dec_digits,x
+    lda f:__ieee64_dec_digits,x
     rep #$20
 .a16
     and #$00FF

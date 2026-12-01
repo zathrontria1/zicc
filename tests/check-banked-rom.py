@@ -20,8 +20,8 @@ builder=importlib.util.module_from_spec(spec);sys.modules[spec.name]=builder;spe
 SOURCE=r'''
 #include <string.h>
 #include <stdlib.h>
-char * __far dec_format(unsigned long);
-char * __far dec_format_spec(unsigned long,int,int);
+char * __far __dec_format(unsigned long);
+char * __far __dec_format_spec(unsigned long,int,int);
 const unsigned char asset[]={
 #embed "resource.bin"
 };
@@ -507,9 +507,9 @@ int main(void){
  p=malloc(8);if(!p)return 7;*p=23;if(*p!=23)return 8;free(p);
  if(strtod("12.5x",&end)!=12.5||*end!=120)return 9;
  if(strtod("-0x1.8p2",&end)!=-6.0||*end)return 15;
- if(strcmp(dec_format(0x7f800000UL),"inf"))return 16;
- if(strcmp(dec_format_spec(0x3fa00000UL,'e',8),"1.25000000e+00"))return 17;
- if(strcmp(dec_format_spec(0x3fa00000UL,'f',32),"1.25000000000000000000000000000000"))return 18;
+ if(strcmp(__dec_format(0x7f800000UL),"inf"))return 16;
+ if(strcmp(__dec_format_spec(0x3fa00000UL,'e',8),"1.25000000e+00"))return 17;
+ if(strcmp(__dec_format_spec(0x3fa00000UL,'f',32),"1.25000000000000000000000000000000"))return 18;
  read_pair(initialized[0]+1);
  if(destination[0]!=0x0504||destination[1]!=0x0706||read_signed(-2)!=0x0302)return 19;
  entries[0].x=30;entries[0].y=50;entries[1].x=32;entries[1].y=17;
@@ -825,7 +825,7 @@ void tail_read_published(void) {
 
 
 def labels(path):
-    return {n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',path.read_text(),re.M)}
+    return {n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',path.read_text(),re.M)}
 
 
 def compile_rom(name,source,*flags):
@@ -851,7 +851,7 @@ def compile_rom(name,source,*flags):
         assert found,(name,unit['name'])
         address=int(found[1],16)
         if unit['name'] in {'DATA','LORAM_DATA'} or unit['name'].startswith('NEAR_DATA_'):
-            address=sy[f"_{unit['name']}_LOAD__"]
+            address=sy[f"__{unit['name']}_LOAD__"]
         assert address==unit['address'],(name,unit,found[0])
         assert int(found[3],16)==unit['size']
         assert (unit['address']&65535)+unit['size']<=65536
@@ -875,15 +875,15 @@ def check_intermediate_retention():
             return raw, Path(manifest['evidence'])
 
         _, cold = build('cold', 'int main(void) { return 0; }')
-        assert not list(cold.rglob('*.o')) and not list(cold.rglob('*_abs.s'))
+        assert not list(cold.rglob('*.o')) and not list(cold.rglob('*abs.s'))
         code = 'int abs(int); volatile int value = -7; int main(void) { return abs(value) != 7; }'
         _, seed = build('seed', code)
         warm_raw, warm = build('warm', code)
-        chosen, = warm.rglob('*_abs.s')
+        chosen, = warm.rglob('*abs.s')
         assert not list(warm.rglob('*.o'))
         debug = warm_raw.with_suffix('.dbg').read_text()
         assert str(chosen) in debug and str(seed) not in debug and str(cold) not in debug
-        assert re.search(r'Runtime object cache hit: .*_abs\.o <- .*_abs\.s', (warm/'build.log').read_text())
+        assert re.search(r'Runtime object cache hit: .*abs\.o <- .*abs\.s', (warm/'build.log').read_text())
         full_raw, full = build('full', code, '--keep-intermediates')
         assert warm_raw.read_bytes() == full_raw.read_bytes()
         manifest = json.loads(warm_raw.with_suffix('.allocation.json').read_text())
@@ -980,8 +980,8 @@ int main(void) {
             assert checksum == (sum(data) + (sum(data[0x400000:]) if kib == 6144 else 0)) & 0xFFFF
             sy = labels(raw.with_suffix('.labels'))
             reset = int.from_bytes(data[0x40FFFC:0x40FFFE], 'little')
-            assert reset == sy['reset_vector'] == 0xFFA0
-            assert data[0x40FFA0:0x40FFA4] == b'\x5C' + sy['reset_entry'].to_bytes(3, 'little')
+            assert reset == sy['__reset_vector'] == 0xFFA0
+            assert data[0x40FFA0:0x40FFA4] == b'\x5C' + sy['__reset_entry'].to_bytes(3, 'little')
             manifest = json.loads(raw.with_suffix('.allocation.json').read_text())
             assert manifest['mapping'] == 'exhirom' and manifest['capacity'] == len(data)
             placements = {unit['address']: unit for unit in manifest['units']}
@@ -1017,7 +1017,7 @@ int main(void) {
             support.emulate(rom, sy, 0)
 
         overflow = folder/'overflow.s'
-        overflow.write_text('.segment "CODE"\n.export unused_interrupt\nunused_interrupt: rti\n'
+        overflow.write_text('.segment "CODE"\n.export __unused_interrupt\n__unused_interrupt: rti\n'
                             '.segment "RODATA"\n.res $8000, 0\n')
         obj = overflow.with_suffix('.o')
         support.run([support.CC65/'ca65.exe', '--cpu', '65816', '-o', obj, overflow])
@@ -1059,10 +1059,10 @@ int main(void) {
 }
 ''')
     table=OUT/'rom-copy-table.s'
-    table.write_text('.segment "EMBED"\n.export _contained,_crossed\n'
-                     '_contained: .byte '+','.join(str(i+17) for i in range(32))+'\n'
+    table.write_text('.segment "EMBED"\n.export contained,crossed\n'
+                     'contained: .byte '+','.join(str(i+17) for i in range(32))+'\n'
                      '.res $FFD0, 0\n'
-                     '_crossed: .byte '+','.join(str(i+117) for i in range(32))+'\n')
+                     'crossed: .byte '+','.join(str(i+117) for i in range(32))+'\n')
     raw=source.with_suffix('.raw')
     support.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',table,
                  '--keep-intermediates','-o',raw],timeout=120)
@@ -1070,9 +1070,9 @@ int main(void) {
     generated='\n'.join(p.read_text() for p in (Path(m['evidence'])/f"stage{m['stage']}").glob('*rom_copy.s'))
     for table_name in ('contained', 'crossed'):
         function = 'copy_' + table_name
-        body = generated.split('_' + function + ':\n', 1)[1].split('__size_' + function, 1)[0]
-        assert re.search(rf'mvn #\.bankbyte\(_{table_name}\), #(?:\$7E|\.bankbyte\(_output\))', body), body
-    observed = generated.split('_copy_observed:\n', 1)[1].split('__size_copy_observed', 1)[0]
+        body = generated.split('\n'+function+':\n', 1)[1].split('__size_' + function, 1)[0]
+        assert re.search(rf'mvn #\.bankbyte\({table_name}\), #(?:\$7E|\.bankbyte\(output\))', body), body
+    observed = generated.split('copy_observed:\n', 1)[1].split('__size_copy_observed', 1)[0]
     assert 'mvn ' not in observed, observed
     sy=labels(raw.with_suffix('.labels'))
     assert sy['contained']>>16==(sy['contained']+31)>>16
@@ -1113,7 +1113,7 @@ emu.addMemoryCallback(function()
  for call in pairs(expected) do
   require_value(contained_moves[call], 'missing contained MVN')
  end
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     return support.emulate(rom,sy,0,extra_checks=checks)
 
@@ -1161,10 +1161,10 @@ def main():
         callee.write_text(FRAME_CALLEE)
         rom,sy,m=compile_rom('abi-stage'+str(stage),SOURCE,callee,'--stage',str(stage))
         assert m['stage']==stage
-        assert sy['reset_entry']>>16==sy['main_exit']>>16
+        assert sy['__reset_entry']>>16==sy['__main_exit']>>16
         report['abi-stage'+str(stage)]=support.emulate(rom,sy,0,seed=True)
         assemblies='\n'.join(p.read_text() for p in (Path(m['evidence'])/f'stage{stage}').glob('*.s'))
-        packed=assemblies.split('_packed_guard:',1)[1].split('__size_packed_guard',1)[0]
+        packed=assemblies.split('packed_guard:',1)[1].split('__size_packed_guard',1)[0]
         byte_pair = ('    sep #$20\n.a8\n    lda f:$7FFF10\n    xba\n    lda f:$7FFF11\n'
                      '    and #$01\n    xba\n    rep #$20\n.a16\n    cmp #$00D0\n')
         assert 'ordered packed byte comparison' in packed or byte_pair in packed, packed
@@ -1173,14 +1173,14 @@ def main():
             assert all((u['address']>>16)==(0xc1 if u['owner']=='application' else 0xc2) for u in m['units'] if u['kind']=='code')
         if stage==4:
             assert not re.search(r'^\s*(?:rts|jsr)\b',assemblies,re.M)
-            assert 'jsl _strcpy' in assemblies
-            assert 'jsl _sum' in assemblies
+            assert 'jsl strcpy' in assemblies
+            assert 'jsl sum' in assemblies
 
         if os.environ.get('ZICC_IR') == '1':
             continue
 
         if stage==1:
-            ring=assemblies.split('_ring_walk:',1)[1].split('__size_ring_walk',1)[0]
+            ring=assemblies.split('ring_walk:',1)[1].split('__size_ring_walk',1)[0]
             assert 'scaled ring indices within loop' in ring and 'and #$000E' in ring
             assert 'borrow Y across near byte guard loop' in ring
             assert 'retained byte step and biased guard cursor' in ring and 'cmp #$FFF7' in ring
@@ -1188,68 +1188,68 @@ def main():
             assert 'keep scaled ring tail in X across loop' in ring
             assert ring.count('    inx')>=8
             assert 'cpy #$FFF7' not in ring
-            cursors=assemblies.split('_branched_cursors:',1)[1].split('__size_branched_cursors',1)[0]
+            cursors=assemblies.split('branched_cursors:',1)[1].split('__size_branched_cursors',1)[0]
             assert re.search(r'sta a:\.loword\(_\w+__cursor_out\+\$0004\),x',cursors)
             assert re.search(r'sta a:\.loword\(_\w+__cursor_out\+\$0006\),x',cursors)
-            far=assemblies.split('_far_pair:',1)[1].split('__size_far_pair',1)[0]
+            far=assemblies.split('far_pair:',1)[1].split('__size_far_pair',1)[0]
             assert 'scaled far address directly into pointer home' in far
             assert far.count('    rol z:')==2
             assert re.search(r'lda \[([^\]]+)\]\n.*\n(?:.*\n)*?    lda \[\1\],y',far)
-            guarded_result=assemblies.split('_guarded_word_result:',1)[1].split('__size_guarded_word_result',1)[0]
+            guarded_result=assemblies.split('guarded_word_result:',1)[1].split('__size_guarded_word_result',1)[0]
             assert 'direct-page homes for early return guards' in guarded_result
-            assert '    tcs' not in guarded_result and 'jsr .loword(_gate_probe)' in guarded_result
-            near_copy=assemblies.split('_near_origin_copy:',1)[1].split('__size_near_origin_copy',1)[0]
-            assert 'mvn #$7E, #$7E' in near_copy and 'jsr .loword(_memcpy)' in near_copy
-            draw=assemblies.split('_place_sprite:',1)[1].split('__size_place_sprite',1)[0]
+            assert '    tcs' not in guarded_result and 'jsr .loword(gate_probe)' in guarded_result
+            near_copy=assemblies.split('near_origin_copy:',1)[1].split('__size_near_origin_copy',1)[0]
+            assert 'mvn #$7E, #$7E' in near_copy and 'jsr .loword(memcpy)' in near_copy
+            draw=assemblies.split('place_sprite:',1)[1].split('__size_place_sprite',1)[0]
             early,visible=draw.split('; allocate frame after entry guards',1)
             assert '    tcs' not in early and '    tcs' in visible
             assert visible.count('; reused frame word in direct-page scratch')==2
-            collision=assemblies.split('_shifted_collision:',1)[1].split('__size_shifted_collision',1)[0]
+            collision=assemblies.split('shifted_collision:',1)[1].split('__size_shifted_collision',1)[0]
             assert '; calculate with incoming A before X' in collision
-            search=assemblies.split('_search_index:',1)[1].split('__size_search_index',1)[0]
+            search=assemblies.split('search_index:',1)[1].split('__size_search_index',1)[0]
             assert search.count('reuse field address before probing reservation')==2
             assert 'byte load, lower-bound guard and decrement' in search
             assert '    phy' not in search and '    ply' not in search
-            search=assemblies.split('_search_code:',1)[1].split('__size_search_code',1)[0]
+            search=assemblies.split('search_code:',1)[1].split('__size_search_code',1)[0]
             assert search.count('    phy')==search.count('    ply')==1
             assert search.index('lda #$FFFF')<search.index('    phy')<search.index('    ply')
         for function in ('tail_wrapper','switch_pointer'):
-            wrapper=assemblies.split(f'_{function}:',1)[1].split(f'__size_{function}',1)[0]
-            for target in ('_tail_a','_tail_b'):
+            wrapper=assemblies.split(f'{function}:',1)[1].split(f'__size_{function}',1)[0]
+            for target in ('tail_a','tail_b'):
                 jump=f'jml {target}' if stage==4 else f'jmp .loword({target})'
                 assert jump in wrapper,(stage,function,jump,wrapper)
         for function,target in (
             ('tail_local_array','tail_read_byte'),('tail_local_member','tail_read_byte'),
             ('tail_local_scalar','tail_read_word'),('tail_publish_local','tail_read_published'),
         ):
-            body=assemblies.split(f'_{function}:',1)[1].split(f'__size_{function}',1)[0]
-            call=f'jsl _{target}' if stage==4 else f'jsr .loword(_{target})'
+            body=assemblies.split(f'{function}:',1)[1].split(f'__size_{function}',1)[0]
+            call=f'jsl _{target}' if stage==4 else f'jsr .loword({target})'
             assert call in body,(stage,function,body)
-        forward=assemblies.split('_tail_forward_pointer:',1)[1].split('__size_tail_forward_pointer',1)[0]
-        jump='jml _tail_read_byte' if stage==4 else 'jmp .loword(_tail_read_byte)'
+        forward=assemblies.split('tail_forward_pointer:',1)[1].split('__size_tail_forward_pointer',1)[0]
+        jump='jml tail_read_byte' if stage==4 else 'jmp .loword(tail_read_byte)'
         assert jump in forward,(stage,forward)
-        finish=assemblies.split('_finish_bits:',1)[1].split('__size_finish_bits',1)[0]
+        finish=assemblies.split('finish_bits:',1)[1].split('__size_finish_bits',1)[0]
         register_loop = re.search(
             r'^(\w+) = \*\n    lsr a\n    lsr a\n    inx\n    cpx #\$0004\n    bne \1$',
             finish, re.M)
         assert ('register-resident fixed word shift loop' in finish or register_loop) and 'cpx #$0004' in finish, finish
         assert re.search(r'\binc a:\.loword\(_\w+__render\+\$0004\)',finish)
-        order=assemblies.split('_count_rises:',1)[1].split('__size_count_rises',1)[0]
+        order=assemblies.split('count_rises:',1)[1].split('__size_count_rises',1)[0]
         assert 'eor #$8000' in order and 'bvc' not in order
-        near=assemblies.split('_near_entry:',1)[1].split('__size_near_entry',1)[0]
+        near=assemblies.split('near_entry:',1)[1].split('__size_near_entry',1)[0]
         assert 'lda a:$0002,x' in near and 'lda [' not in near
-        masked=assemblies.split('_masked_flag:',1)[1].split('__size_masked_flag',1)[0]
-        checked = assemblies.split('_checked_mask:', 1)[1].split('__size_checked_mask', 1)[0]
+        masked=assemblies.split('masked_flag:',1)[1].split('__size_masked_flag',1)[0]
+        checked = assemblies.split('checked_mask:', 1)[1].split('__size_checked_mask', 1)[0]
         indexed_mask = r'lda a:\.loword\(_\w+__masks(?:\+\$0000)?\),x'
         wrapped_mask = (r'adc #\.loword\(_\w+__masks\)\n    tax\n    sep #\$20\n\.a8\n'
                         r'    lda a:\$0000,x\n    and #\$04\n')
         assert re.search(indexed_mask, checked) and '    asl a\n' in checked, checked
         assert re.search(indexed_mask, masked) or re.search(wrapped_mask, masked), masked
-        step=assemblies.split('_step_byte:',1)[1].split('__size_step_byte',1)[0]
+        step=assemblies.split('step_byte:',1)[1].split('__size_step_byte',1)[0]
         assert step.count('sep #$20')==1 and 'dec a:$0001,x' in step
-        scan=assemblies.split('_scan_range:',1)[1].split('__size_scan_range',1)[0]
-        short=assemblies.split('_short_range:',1)[1].split('__size_short_range',1)[0]
-        extent=assemblies.split('_checked_extent:',1)[1].split('__size_checked_extent',1)[0]
+        scan=assemblies.split('scan_range:',1)[1].split('__size_scan_range',1)[0]
+        short=assemblies.split('short_range:',1)[1].split('__size_short_range',1)[0]
+        extent=assemblies.split('checked_extent:',1)[1].split('__size_checked_extent',1)[0]
         if os.environ.get('ZICC_IR') == '1':
             fields = re.findall(r'lda a:\$(000[0246]),x', scan)
             assert fields == ['0000', '0002', '0004', '0006', '0000', '0002'], scan
@@ -1265,11 +1265,11 @@ def main():
             assert 'frameless unsigned range scan' in short and 'two candidates' not in short
             assert 'adc z:__arith_lhs+8' in scan and '    phy' not in scan
             assert 'carry-guarded word sum' in extent and 'cmp z:__arith_rhs' in extent
-        candidate=assemblies.split('_frame_candidate:',1)[1].split('__size_frame_candidate',1)[0]
-        two_live=assemblies.split('_frame_two_live:',1)[1].split('__size_frame_two_live',1)[0]
+        candidate=assemblies.split('frame_candidate:',1)[1].split('__size_frame_candidate',1)[0]
+        two_live=assemblies.split('frame_two_live:',1)[1].split('__size_frame_two_live',1)[0]
         assert candidate.count('    phx')==1 and '    phy' not in candidate and '    tyx' not in candidate, (stage,candidate)
         guard=candidate.rindex('carry-guarded word sum')
-        call=candidate.index('jsl _frame_bool_probe' if stage==4 else 'jsr .loword(_frame_bool_probe)')
+        call=candidate.index('jsl frame_bool_probe' if stage==4 else 'jsr .loword(frame_bool_probe)')
         assert guard<candidate.index('    phx')<call and candidate[call:].count('    plx')==3, (stage,candidate)
         assert 'adc a:$0000,x' in candidate and candidate.count('    dec a\n')==2, (stage,candidate)
         height_use=re.search(r'adc a:\.loword\(_\w+__frame_height\)',candidate)
@@ -1279,9 +1279,9 @@ def main():
         assert not re.search(r'\b(?:sta|lda) z:__arith_',candidate[call:]), (stage,candidate)
         assert '    tcs' not in candidate and '    tcs' in two_live, (stage,candidate,two_live)
         if stage==1:
-            guarded=assemblies.split('_guarded_input:',1)[1].split('__size_guarded_input',1)[0]
-            flags=assemblies.split('_collision_flags:',1)[1].split('__size_collision_flags',1)[0]
-            velocity=assemblies.split('_selected_velocity:',1)[1].split('__size_selected_velocity',1)[0]
+            guarded=assemblies.split('guarded_input:',1)[1].split('__size_guarded_input',1)[0]
+            flags=assemblies.split('collision_flags:',1)[1].split('__size_collision_flags',1)[0]
+            velocity=assemblies.split('selected_velocity:',1)[1].split('__size_selected_velocity',1)[0]
             assert 'masked input has a zero return before frame allocation' in guarded
             assert flags.count('    rol z:')==3 and 'lda 3,s' in flags
             assert flags.count('    cmp #$30')==2 and flags.count('    sep #$20')==1
@@ -1290,21 +1290,21 @@ def main():
         if stage==1:
             compact=OUT/'compact-scan.s'
             support.run([ROOT/'build/zicc.exe',OUT/'abi-stage1.c','-o',compact,'-I',ROOT/'include','--no-loop-unroll'])
-            disabled=compact.read_text().split('_scan_range:',1)[1].split('__size_scan_range',1)[0]
+            disabled=compact.read_text().split('scan_range:',1)[1].split('__size_scan_range',1)[0]
             assert 'frameless unsigned range scan' in disabled and 'two candidates' not in disabled
         if stage==4:
-            pair=assemblies.split('_read_pair:',1)[1].split('__size_read_pair',1)[0]
-            assert 'lda f:_asset+$0002,x' in pair and 'lda f:_asset+$0004,x' in pair
-            assert 'sta a:.loword(_destination+$0002)' in pair
-            assert '; register pointer scan' in assemblies.split('_scan:',1)[1].split('__size_scan',1)[0]
-            assert 'cmp f:_fixed_end' in assemblies.split('_scan_fixed:',1)[1].split('__size_scan_fixed',1)[0]
-            address=assemblies.split('_record_address:',1)[1].split('__size_record_address',1)[0]
+            pair=assemblies.split('read_pair:',1)[1].split('__size_read_pair',1)[0]
+            assert 'lda f:asset+$0002,x' in pair and 'lda f:asset+$0004,x' in pair
+            assert 'sta a:.loword(destination+$0002)' in pair
+            assert '; register pointer scan' in assemblies.split('scan:',1)[1].split('__size_scan',1)[0]
+            assert 'cmp f:fixed_end' in assemblies.split('scan_fixed:',1)[1].split('__size_scan_fixed',1)[0]
+            address=assemblies.split('record_address:',1)[1].split('__size_record_address',1)[0]
             assert 'indexed ROM address with bank carry' in address and '__shl32' not in address
-            nonnull=assemblies.split('_nonnull:',1)[1].split('__size_nonnull',1)[0]
+            nonnull=assemblies.split('nonnull:',1)[1].split('__size_nonnull',1)[0]
             assert '__ucmp32' not in nonnull
-            assert 'zero arguments leave fields unchanged' in assemblies.split('_move_entry:',1)[1].split('__size_move_entry',1)[0]
-            assert 'zero arguments leave fields unchanged' not in assemblies.split('_observe_zero_move:',1)[1].split('__size_observe_zero_move',1)[0]
-            dispatch=assemblies.split('_switch_pointer:',1)[1].split('__size_switch_pointer',1)[0]
+            assert 'zero arguments leave fields unchanged' in assemblies.split('move_entry:',1)[1].split('__size_move_entry',1)[0]
+            assert 'zero arguments leave fields unchanged' not in assemblies.split('observe_zero_move:',1)[1].split('__size_observe_zero_move',1)[0]
+            dispatch=assemblies.split('switch_pointer:',1)[1].split('__size_switch_pointer',1)[0]
             assert not re.search(r'^    ph[axy]\b',dispatch,re.M)
     if args.part is None or args.part=='assets':
         # Flexible assets force 64 -> 128 -> 256 KiB without forcing long code calls
@@ -1391,14 +1391,14 @@ def main():
         assert m['stage']==4 and m['capacity']==262144
         assert any((u['address']&65535)<0x8000<(u['address']&65535)+u['size'] for u in m['units'] if u['kind']=='code')
         report['code-growth']=support.emulate(rom,sy,0)
-        # Leave room for startup in C0, but force console_init to C1:0000
+        # Leave room for startup in C0, but force __console_init to C1:0000
         # independently of the code size produced for main
         padding=OUT/'zero-console-padding.s'
         padding.write_text('.segment "CODE"\n.res $FA00, $EA\n')
         source='#include <stdio.h>\nint main(void){printf("ZERO");fflush(stdout);return 0;}\n'
         rom,sy,m=compile_rom('zero-console',source,'--console','--stage','4','--assembly',padding)
-        assert sy['console_init']&65535==0 and sy['console_init']>>16!=sy['reset_entry']>>16
-        assert sy['reset_entry']>>16==sy['main_exit']>>16
+        assert sy['__console_init']&65535==0 and sy['__console_init']>>16!=sy['__reset_entry']>>16
+        assert sy['__reset_entry']>>16==sy['__main_exit']>>16
         report['zero-console']=support.emulate(rom,sy,0)
         # A function cannot be made bank-contained by adding more banks
         oversize=OUT/'oversize.c';oversize.write_text('volatile unsigned sink;\nint huge(int n){\n'+body.replace('sink+=n;', 'sink+=n;\nsink+=n;')+'\nreturn sink;}\nint main(void){return 0;}\n')
@@ -1413,11 +1413,11 @@ def main():
 emu.addMemoryCallback(function()
  if done then return end
  local text=''
- for i=0,31 do local c=emu.read(({sy['console_map']}+(i//2)*2+(i%2)*2048)&0x1ffff,emu.memType.snesWorkRam,false);text=text..(c==0 and '.' or string.char(c//2)) end
+ for i=0,31 do local c=emu.read(({sy['__console_map']}+(i//2)*2+(i%2)*2048)&0x1ffff,emu.memType.snesWorkRam,false);text=text..(c==0 and '.' or string.char(c//2)) end
  if not string.find(text,'BANK 123456 12.5',1,true) then error(text) end
  print('PASS '..text);done=true
-end,emu.callbackType.exec,{sy['console_flush_done']},{sy['console_flush_done']})
-emu.addMemoryCallback(function() if not done or emu.getState()['cpu.sp']~=0x04ff or emu.getState()['cpu.a']~=0 then error('console return') end;emu.stop(0) end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__console_flush_done']},{sy['__console_flush_done']})
+emu.addMemoryCallback(function() if not done or emu.getState()['cpu.sp']~=0x04ff or emu.getState()['cpu.a']~=0 then error('console return') end;emu.stop(0) end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 ''')
         result=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=60',rom,lua],timeout=70)
         assert 'PASS' in result.stdout,result.stdout

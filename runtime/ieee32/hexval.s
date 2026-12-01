@@ -3,9 +3,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _decimal__hexval
+.export __decimal__hexval
 .segment "CODE"
-_decimal__hexval:
+__decimal__hexval:
     txa
     sec
     sbc #$0030
@@ -24,4 +24,4 @@ _decimal__hexval:
 @invalid:
     lda #$FFFF
     rts
-__size_decimal__hexval = * - _decimal__hexval
+__size_decimal__hexval = * - __decimal__hexval

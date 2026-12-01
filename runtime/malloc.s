@@ -3,13 +3,13 @@
 .setcpu "65816"
 .a16
 .i16
-.export _malloc, __heap_ready
+.export malloc, __heap_ready
 .import __NEAR_LAST__
 HEAP_BEGIN = .loword((__NEAR_LAST__ + 1) & $FFFFFE)
 .segment "BSS"
 __heap_ready: .res 2
 .segment "CODE"
-_malloc:
+malloc:
     txa                         ; First word argument is in X
     beq @null
     cmp #$FFFD

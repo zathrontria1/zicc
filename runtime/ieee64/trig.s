@@ -8,7 +8,7 @@
 .i16
 .importzp __arith_lhs
 .import __dadd, __dmul
-.export _sin, _cos, __dsin, __dcos
+.export sin, cos, __dsin, __dcos
 L=__arith_lhs
 V=1
 Z=9
@@ -62,11 +62,11 @@ FRAME=124
     ply
 .endmacro
 .segment "CODE"
-_sin:
+sin:
     argument
     jsr .loword(__dsin)
     rts
-_cos:
+cos:
     argument
     jsr .loword(__dcos)
     rts

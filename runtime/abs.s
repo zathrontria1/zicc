@@ -1,9 +1,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _abs
+.export abs
 .segment "CODE"
-_abs:
+abs:
     txa
     bpl abs_done
     eor #$ffff

@@ -2,9 +2,9 @@
 .a16
 .i16
 .importzp __arith_lhs
-.export _sqrtf
+.export sqrtf
 .ifndef ZICC_BINARY64
-.export _sqrt
+.export sqrt
 .endif
 .include "common.inc"
 SQ_ROOT = __arith_lhs
@@ -14,9 +14,9 @@ SQ_TRIAL = __arith_lhs+14
 
 .segment "CODE"
 .ifndef ZICC_BINARY64
-_sqrt:
+sqrt:
 .endif
-_sqrtf:
+sqrtf:
     ; Classify using the caller's input. Only finite positive values need
     ; exponent and iteration storage; X retains the raw high word
     lda 5+MATH_RETURN_EXTRA,s

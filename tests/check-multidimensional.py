@@ -24,7 +24,7 @@ def main():
     assembly=(OUT/'semantics.s').read_text()
     loops=[]
     for name in ('across_row','down_column','nested_rows','nested_columns'):
-        match=re.search(r'^_'+name+r':\n.*?^__size_'+name+r' = .*?$',assembly,re.M|re.S)
+        match=re.search(r'^'+name+r':\n.*?^__size_'+name+r' = .*?$',assembly,re.M|re.S)
         assert match, name
         loops.append('## '+name+'\n\n```asm\n'+match.group(0)+'\n```\n')
     (OUT/'loop-assembly.md').write_text(

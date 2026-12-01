@@ -4,20 +4,19 @@
 .a16
 .i16
 .ifndef STRING_FORMAT
-.export console_init, console_map, console_cursor, console_error
-.export _printf, _fflush, _console_putc, ___stdout
-.export console_flush_dma, console_flush_done
-.export __console_init := console_init
+.export __console_init, __console_map, __console_cursor, __console_error
+.export printf, fflush, __console_putc, __stdout
+.export __console_flush_dma, __console_flush_done
 .import __nmi_entry                  ; Pull a valid wrapper unless user-defined
 .import __nmi_library_bank          ; One bank switch shared by linked services
 .assert __nmi_library_bank <> 0, lderror, "console requires the library NMI bank scope"
 .assert __nmi_entry <> 0, lderror, "console requires an NMI entry"
 
 .segment "BSS"
-___stdout:     .res 2
+__stdout:     .res 2
 .segment "RUNTIME_CONSOLE"
 .align 2
-console_cursor: .res 2          ; Byte offset of the next cell, 64x28 visible area
+__console_cursor: .res 2          ; Byte offset of the next cell, 64x28 visible area
 console_origin: .res 2          ; Physical top row, in tilemap bytes (modulo $1000)
 console_display_origin: .res 2  ; Top row last presented to the PPU
 console_busy: .res 2            ; Foreground update nesting; NMI skips while nonzero
@@ -31,12 +30,12 @@ console_run_start: .res 2
 console_present_line: .res 2
 console_work_row: .res 2        ; Foreground-private scrolling state
 console_row_changed: .res 2
-console_error:  .res 2          ; 1 = unsupported format, 2 = invalid stream
-.export __runtime_runtime_console_size := * - console_cursor
+__console_error:  .res 2          ; 1 = unsupported format, 2 = invalid stream
+.export __runtime_runtime_console_size := * - __console_cursor
 .segment "CONSOLE_MAP"
 .align 2
-console_map: .res $1000 ; BG1 even columns, then BG2 odd columns
-.export __runtime_console_map_size := * - console_map
+__console_map: .res $1000 ; BG1 even columns, then BG2 odd columns
+.export __runtime_console_map_size := * - __console_map
 
 .segment "RODATA"
 CONSOLE_FIRST_GLYPH = '!'
@@ -51,7 +50,7 @@ console_palette:
     .incbin "assets/console/palette.bgr555"
 
 .segment "CODE"
-console_init:
+__console_init:
     phy
     phb
     pea $7F7F
@@ -209,13 +208,13 @@ console_upload_map:
     sta f:$002116
     lda #$1801
     sta f:$004300
-    lda #.loword(console_map)
+    lda #.loword(__console_map)
     sta f:$004302
     lda #$1000
     sta f:$004305
     sep #$20
     .a8
-    lda #.bankbyte(console_map)
+    lda #.bankbyte(__console_map)
     sta f:$004304
     lda #$01
     sta f:$00420B
@@ -223,24 +222,24 @@ console_upload_map:
     .a16
     rts
 
-_fflush:
+fflush:
     phb
     pea $7F7F
     plb
     plb
     cpx #$0000                 ; NULL flushes the sole output stream too
     beq @flush
-    cpx #.loword(___stdout)
+    cpx #.loword(__stdout)
     beq @flush
     lda #$0002
-    sta a:.loword(console_error)
+    sta a:.loword(__console_error)
     lda #$FFFF
     plb
     rts
 @flush:
     lda a:.loword(console_pending)
     bne @flush                 ; The library NMI owns presentation
-console_flush_done:
+__console_flush_done:
     lda #$0000
     plb
     rts
@@ -294,7 +293,7 @@ console_present_ready:
 .a8
     lda #$80
     sta f:$002115
-    lda #.bankbyte(console_map)
+    lda #.bankbyte(__console_map)
     sta f:$004304
     rep #$20
 .a16
@@ -348,14 +347,14 @@ console_present_layer:
     adc a:.loword(console_layer)
     pha
     clc
-    adc #.loword(console_map)
+    adc #.loword(__console_map)
     sta f:$004302
     pla
     lsr a
     clc
     adc #$3000
     sta f:$002116
-console_flush_dma = *
+__console_flush_dma = *
     sep #$20
 .a8
     lda #$01
@@ -405,13 +404,13 @@ console_present_done:
 console_format_pointer: .res 4
 .segment "CODE"
 .ifdef STRING_FORMAT
-.export _sprintf, _snprintf
+.export sprintf, snprintf
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA=0
 .endif
-_sprintf:
+sprintf:
     lda #$FFFF
-_snprintf:
+snprintf:
     phy
     pei (__dp_scratch)
     pei (__dp_scratch+2)
@@ -441,7 +440,7 @@ _snprintf:
     clc
     adc #93+LIBC_RETURN_EXTRA
 .else
-_printf:
+printf:
     phy
     lda z:console_format_pointer+2
     pha
@@ -1065,7 +1064,7 @@ _printf:
     lda a:25,y
     pha
     lda a:15,y               ; Parameter 1: specifier in A
-    jsr .loword(_dec_format_spec)
+    jsr .loword(__dec_format_spec)
     sta a:21,y
     txa
     sta a:23,y               ; Far result bank; cleanup must preserve X's result
@@ -1086,13 +1085,13 @@ _printf:
     lda #$FFFF
     sta a:11,y
     jmp .loword(@string_length)
-.import _dec_format_spec
+.import __dec_format_spec
 .endif
 .endif
 @unsupported:
 .ifndef STRING_FORMAT
     lda #1
-    sta f:console_error
+    sta f:__console_error
 .endif
     lda #'?'
     jsr .loword(format_emit)
@@ -1227,7 +1226,7 @@ format_emit:
 :
 .else
     tax
-    jsr .loword(_console_putc)
+    jsr .loword(__console_putc)
     lda a:1,y
 .endif
     inc a
@@ -1240,7 +1239,7 @@ format_powers:
 
 ; X = character. Updates WRAM only; never touches VRAM or display registers
 .ifndef STRING_FORMAT
-_console_putc:
+__console_putc:
     phb
     pea $7F7F
     plb
@@ -1260,7 +1259,7 @@ _console_putc:
 @character:
     asl a                    ; Glyph/transparent tile pair
     pha
-    lda a:.loword(console_cursor)
+    lda a:.loword(__console_cursor)
     clc
     adc a:.loword(console_origin)
     and #$0FFF
@@ -1274,30 +1273,30 @@ _console_putc:
     tax
 :
     pla
-    cmp a:.loword(console_map),x
+    cmp a:.loword(__console_map),x
     beq @advance
-    sta a:.loword(console_map),x
+    sta a:.loword(__console_map),x
     txa
     jsr .loword(console_mark_row)
 @advance:
-    lda a:.loword(console_cursor)
+    lda a:.loword(__console_cursor)
     clc
     adc #2
-    sta a:.loword(console_cursor)
+    sta a:.loword(__console_cursor)
     cmp #$0E00
     bcc @done
     bra @scroll
 @carriage:
-    lda a:.loword(console_cursor)
+    lda a:.loword(__console_cursor)
     and #$FF80
-    sta a:.loword(console_cursor)
+    sta a:.loword(__console_cursor)
     bra @done
 @newline:
-    lda a:.loword(console_cursor)
+    lda a:.loword(__console_cursor)
     and #$FF80
     clc
     adc #$0080
-    sta a:.loword(console_cursor)
+    sta a:.loword(__console_cursor)
     cmp #$0E00
     bcc @done
 @scroll:
@@ -1316,11 +1315,11 @@ _console_putc:
     phy
     ldy #32
 @clear:
-    lda a:.loword(console_map),x
-    ora a:.loword(console_map+$0800),x
+    lda a:.loword(__console_map),x
+    ora a:.loword(__console_map+$0800),x
     beq @clear_next
-    stz a:.loword(console_map),x
-    stz a:.loword(console_map+$0800),x
+    stz a:.loword(__console_map),x
+    stz a:.loword(__console_map+$0800),x
     lda #1
     sta a:.loword(console_row_changed)
 @clear_next:
@@ -1337,7 +1336,7 @@ _console_putc:
     lda #1
     sta a:.loword(console_pending)
     lda #$0D80
-    sta a:.loword(console_cursor)
+    sta a:.loword(__console_cursor)
 @done:
     dec a:.loword(console_busy)
     plb

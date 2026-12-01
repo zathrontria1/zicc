@@ -27,7 +27,7 @@ SOURCE = (ROOT / 'tests/shared_steps_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -52,8 +52,8 @@ def main():
         assert all(re.match(r'\s*ply\n\s*rts', rest) for rest in step.split('lda #$0001\n')[1:]), step
 
         # The scan starts straight in the pair loop, which ends exactly at slot 13
-        assert re.match(r'\s*ldx #\.loword\(_frames\+\$0004\)\n[a-z_0-9]+ = \*\n', prepare), prepare
-        assert prepare.count('cpx #.loword(_frames+$0034)') == 1, prepare
+        assert re.match(r'\s*ldx #\.loword\(frames\+\$0004\)\n[a-z_0-9]+ = \*\n', prepare), prepare
+        assert prepare.count('cpx #.loword(frames+$0034)') == 1, prepare
         assert 'sbc #' not in prepare and 'z:__arith' not in prepare, prepare
         assert prepare.count('adc #$0004') == 0, prepare
 

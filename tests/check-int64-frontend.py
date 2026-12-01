@@ -127,7 +127,7 @@ def main():
         address=labels[name]&0x1ffff
         for i,byte in enumerate(image):
             checks.append(f" require_value(emu.read({address+i},emu.memType.snesWorkRam,false)=={byte},'{name} byte {i}')")
-    checks.append(f"end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})")
+    checks.append(f"end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})")
     c.emulate(rom,labels,0,extra_checks='\n'.join(checks))
     rng=random.Random(0x64656e)
     mask=(1<<64)-1

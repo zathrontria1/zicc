@@ -3,10 +3,10 @@
 .macpack longbranch
 .a16
 .i16
-.export _strncmp
+.export strncmp
 .include "common.inc"
 .segment "CODE"
-_strncmp:
+strncmp:
     enter
     argument __dp_scratch,21
     argument __dp_scratch+4,25

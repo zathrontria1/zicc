@@ -378,7 +378,7 @@ Startup clears both 64 KiB WRAM banks before using the stack, sets S=$1FFF,
 copies the linked DATA image into RAM, initializes the console, clears A/X/Y
 and uses **JSL main**. Thus main sees S=$1FFC.
 This explicit root call helps Mesen profiling. Main's epilogue uses RTL; startup
-then enters `main_exit`, an infinite loop. Main cannot be called from C. Ordinary
+then enters `__main_exit`, an infinite loop. Main cannot be called from C. Ordinary
 functions use the selected stage's call convention. Console initialization enables NMI; timer IRQ and
 HDMA remain disabled unless explicitly configured by the application.
 
@@ -930,7 +930,7 @@ enabling. BRK/COP return through the processor's saved PC, already past their
 signature operand. Emulation-mode vector slots remain unused RTI entries.
 
 `runtime/vectors.s` uses weak `__vector_nmi/irq/brk/cop` defaults from
-`linker/lorom32.cfg`, pointing unused native vectors at `unused_interrupt`.
+`linker/lorom32.cfg`, pointing unused native vectors at `__unused_interrupt`.
 Attributed definitions override the corresponding vector alias. `build/nmi.o`
 is now an ar65 archive at the existing link path, so existing ld65 commands can
 keep their object list. It contains separate clock, rate-query and default-NMI

@@ -90,7 +90,7 @@ def main():
   exe=OUT/(name+'-host.exe');support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/O2','/Fo'+str(OUT/(name+'-host.obj')),'/Fe'+str(exe),cfile]);assert subprocess.run([str(exe)]).returncode==0,name
   result[name]=support.emulate(rom,labels,0)
   if name in GUARDED_SELECTED:
-   assembly=(OUT/(name+'.s')).read_text();part=assembly.split('_update:\n',1)[1].split('__size_update',1)[0]
+   assembly=(OUT/(name+'.s')).read_text();part=assembly.split('update:\n',1)[1].split('__size_update',1)[0]
    if GUARDED_SELECTED[name]:
     offset=4 if name=='guarded_nested' else 2
     ops=[line for line in part.splitlines() if line.startswith('    ')]
@@ -109,15 +109,15 @@ def main():
    finally:support.run=original
  _,rom,labels=support.compile_case('mixed-conversion','int main(void){long x=1L;x+=1.0f;return x==2L?0:1;}',extra_objects=[*extra,ROOT/'build/libc.a'])
  result['mixed-conversion']=support.emulate(rom,labels,0)
- assembly=(OUT/'shape.s').read_text();part=assembly.split('_discarded:\n')[1].split('__size_discarded')[0]
+ assembly=(OUT/'shape.s').read_text();part=assembly.split('discarded:\n')[1].split('__size_discarded')[0]
  # Frame homes may be Y-relative or, without a Y frame, stack-relative
  home=r'(?:a:\$[0-9A-F]+,y|\d+,s|z:__arith_lhs(?:\+\d+)?)'
  # Either half's constant can be forwarded while preserving the carry between ADCs
  low=r'(?:'+home+r'|#\$[0-9A-F]{4})'
  high=r'(?:'+home+r'|#\$0000)'
  staged = r'adc '+low+r'\n    sta '+home+r'\n    txa\n    adc '+high
- direct = (r'clc\n    lda 3,s\n    adc #\$FFFF\n    sta a:\.loword\(_g\)\n'
-           r'    lda 5,s\n    adc #\$0000\n    sta a:\.loword\(_g\+\$0002\)')
+ direct = (r'clc\n    lda 3,s\n    adc #\$FFFF\n    sta a:\.loword\(g\)\n'
+           r'    lda 5,s\n    adc #\$0000\n    sta a:\.loword\(g\+\$0002\)')
  assert re.search(staged, part) or re.search(direct, part), part
  (OUT/'results.json').write_text(json.dumps(dict(cases=result,baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest() if args.baseline else None,compiler_sha256=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest()),indent=2))
  print(f'PASS: {len(CASES)} MSVC/Mesen cases; optional baseline; scalar homes and {len(GUARDED_SELECTED)} guarded-update shape/boundary/fallback cases')

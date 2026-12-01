@@ -140,7 +140,7 @@ int main(void) {
 
 
 def section(asm_text, name):
-    return asm_text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    return asm_text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
 
 
 def main():
@@ -202,7 +202,7 @@ def main():
     assert 'adc #' not in alg and 'sbc #' not in alg and 'eor #' not in alg, alg
 
     vadd = section(asm, 'volatile_add_zero')
-    assert 'lda a:.loword(_vword)' in vadd and 'adc #' not in vadd, vadd
+    assert 'lda a:.loword(vword)' in vadd and 'adc #' not in vadd, vadd
 
     cas = section(asm, 'combine_add_sub')
     assert 'adc #$000D' in cas and 'sbc #' not in cas, cas

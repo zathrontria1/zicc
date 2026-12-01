@@ -75,7 +75,7 @@ def main():
         off = checks.build(name + '_off', source, True, compiler=COMPILER, extra_flags=[*flags, '--no-region-homes'])
         if legacy:
             assert MARK not in off['assembly'], name
-            body = on['assembly'].split(f'\n_{function}:\n', 1)[1].split(f'\nreturn_{function} = *', 1)[0]
+            body = on['assembly'].split(f'\n{function}:\n', 1)[1].split(f'\n__return_{function} = *', 1)[0]
             assert (MARK in body) == promoted, (name, promoted)
         report[name] = dict(on=on['master_clocks'], off=off['master_clocks'])
         print(f"PASS region homes {name}: "

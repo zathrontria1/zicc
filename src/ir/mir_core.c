@@ -663,7 +663,8 @@ static uint32_t helper_call_inputs(const char *name)
         return 0x00ffu << MR_DP_SHIFT;
     }
 
-    if (name[0] != '_' || name[1] != '_') {
+    // Only compiler-owned helpers have known inputs, user functions never start with two underscores
+    if (mir_user_symbol(name)) {
         return 0;
     }
 
@@ -1364,4 +1365,119 @@ void mir_func_rebuild_cfg(MirFunc *mf)
     free(pred_counts);
     free(pred_pos);
     free(tmp_succ);
+}
+
+/* Registry of user-owned symbol names, a small open-addressing hash set */
+static char **user_symbol_table;
+static size_t user_symbol_capacity;
+static size_t user_symbol_count;
+
+static size_t user_symbol_hash(const char *name)
+{
+    size_t hash = 5381;
+
+    while (*name) {
+        hash = hash * 33 + (unsigned char)*name;
+        ++name;
+    }
+
+    return hash;
+}
+
+void mir_clear_user_symbols(void)
+{
+    for (size_t i = 0; i < user_symbol_capacity; ++i) {
+        free(user_symbol_table[i]);
+    }
+
+    free(user_symbol_table);
+    user_symbol_table = NULL;
+    user_symbol_capacity = 0;
+    user_symbol_count = 0;
+}
+
+int mir_user_symbol(const char *sym)
+{
+    size_t slot;
+
+    if (!sym || !sym[0]) {
+        return 0;
+    }
+
+    // Everything the compiler owns starts with two underscores, so only those names need a lookup
+    if (sym[0] != '_' || sym[1] != '_') {
+        // Absolute address spellings such as $0000 are not named objects
+        return sym[0] != '$' && !(sym[0] >= '0' && sym[0] <= '9');
+    }
+
+    if (!user_symbol_capacity) {
+        return 0;
+    }
+
+    slot = user_symbol_hash(sym) & (user_symbol_capacity - 1);
+
+    while (user_symbol_table[slot]) {
+        if (!strcmp(user_symbol_table[slot], sym)) {
+            return 1;
+        }
+
+        slot = (slot + 1) & (user_symbol_capacity - 1);
+    }
+
+    return 0;
+}
+
+void mir_register_user_symbol(const char *name)
+{
+    size_t slot;
+
+    if (!name || !name[0] || mir_user_symbol(name)) {
+        return;
+    }
+
+    // Keep the table at most half full so probes stay short
+    if ((user_symbol_count + 1) * 2 > user_symbol_capacity) {
+        char **old = user_symbol_table;
+        size_t old_capacity = user_symbol_capacity;
+
+        user_symbol_capacity = old_capacity ? old_capacity * 2 : 256;
+        user_symbol_table = calloc(user_symbol_capacity, sizeof *user_symbol_table);
+
+        if (!user_symbol_table) {
+            fputs("zicc: out of memory in mir_register_user_symbol\n", stderr);
+            exit(EXIT_FAILURE);
+        }
+
+        for (size_t i = 0; i < old_capacity; ++i) {
+            if (!old[i]) {
+                continue;
+            }
+
+            slot = user_symbol_hash(old[i]) & (user_symbol_capacity - 1);
+
+            while (user_symbol_table[slot]) {
+                slot = (slot + 1) & (user_symbol_capacity - 1);
+            }
+
+            user_symbol_table[slot] = old[i];
+        }
+
+        free(old);
+    }
+
+    slot = user_symbol_hash(name) & (user_symbol_capacity - 1);
+
+    while (user_symbol_table[slot]) {
+        slot = (slot + 1) & (user_symbol_capacity - 1);
+    }
+
+    user_symbol_table[slot] = malloc(strlen(name) + 1);
+
+    if (!user_symbol_table[slot]) {
+        fputs("zicc: out of memory in mir_register_user_symbol\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    strcpy(user_symbol_table[slot], name);
+    ++user_symbol_count;
 }

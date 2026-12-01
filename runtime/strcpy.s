@@ -4,9 +4,9 @@
 .importzp __dp_scratch
 .a16
 .i16
-.export _strcpy
+.export strcpy
 .segment "CODE"
-_strcpy:
+strcpy:
     phy
     phx                         ; Original destination
     pei (__dp_scratch)

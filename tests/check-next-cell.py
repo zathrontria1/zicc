@@ -20,7 +20,7 @@ SOURCE = (ROOT / 'tests/next_cell_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -36,8 +36,8 @@ def main():
     if os.environ.get('ZICC_IR') == '1':
         step = body((OUT / 'next_cell.s').read_text(), 'next_cell')
         # Each held-cell test indexes the array by the moved position, which is also the result
-        assert len(re.findall(r'^    lda a:\.loword\(_taken\),[xy]$', step, re.M)) == 4, step
-        assert not re.search(r'#\.loword\(_taken\)', step), step
+        assert len(re.findall(r'^    lda a:\.loword\(taken\),[xy]$', step, re.M)) == 4, step
+        assert not re.search(r'#\.loword\(taken\)', step), step
         assert not re.search(r'eor #\$FFFF', step), step
 
     print('PASS: neighbour steps match a plain indexed version, held cells read by the shared position, Mesen and MSVC agree')

@@ -27,7 +27,7 @@ SOURCE = (ROOT / 'tests/memory_steps_cases.c').read_text()
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def main():
@@ -49,19 +49,19 @@ def main():
         run = body(assembly, 'run')
 
         # The old count goes straight to X and the global steps in place
-        assert re.search(r'^    ldx a:\.loword\(_count\)\n    inc a:\.loword\(_count\)$', add_slot, re.M), add_slot
+        assert re.search(r'^    ldx a:\.loword\(count\)\n    inc a:\.loword\(count\)$', add_slot, re.M), add_slot
         assert 'inc a\n' not in add_slot, add_slot
 
         # The byte toggle keeps its old value in A for the mask
-        assert re.search(r'^    lda a:\.loword\(_group\)\n    inc a:\.loword\(_group\)\n    and #\$01$',
+        assert re.search(r'^    lda a:\.loword\(group\)\n    inc a:\.loword\(group\)\n    and #\$01$',
                          mark_group, re.M), mark_group
 
         # The old sprite count is read twice, so its copy stays while the global steps in place
-        assert re.search(r'^    sta z:__arith_lhs\+2\n    inc a:\.loword\(_sprite_count\)$', add_sprite, re.M), add_sprite
+        assert re.search(r'^    sta z:__arith_lhs\+2\n    inc a:\.loword\(sprite_count\)$', add_sprite, re.M), add_sprite
         assert 'inc a\n' not in add_sprite, add_sprite
 
         # The copy is read back into X and again later, while the global steps in place
-        assert re.search(r'^    sta z:__arith_lhs\n    inc a:\.loword\(_log_count\)\n    ldx z:__arith_lhs$',
+        assert re.search(r'^    sta z:__arith_lhs\n    inc a:\.loword\(log_count\)\n    ldx z:__arith_lhs$',
                          log_pair, re.M), log_pair
         assert 'inc a\n' not in log_pair, log_pair
 

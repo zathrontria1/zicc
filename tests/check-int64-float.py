@@ -28,7 +28,7 @@ c.run([c.CC65/'ar65.exe','a',archive,obj])
 _, baseline, _ = c.compile_case('baseline','int main(void){return 0;}')
 _, linked, labels = c.compile_case('baseline-archive','int main(void){return 0;}',extra_objects=[archive])
 assert baseline.read_bytes() == linked.read_bytes()
-assert '_sfloat32_64' not in labels and '_ufloat32_64' not in labels
+assert '__sfloat32_64' not in labels and '__ufloat32_64' not in labels
 
 def reference(raw, signed):
     negative = signed and bool(raw & (1<<63))
@@ -59,19 +59,19 @@ for stage in (1, 2, 3, 4):
         for batch in range((len(VALUES)+63)//64):
             rows = VALUES[batch*64:(batch+1)*64]
             lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                     f'.import {name}', '.export _conversion_probe, _conversion_after',
-                     '.segment "CODE"', '_conversion_probe:', 'phy']
+                     f'.import {name}', '.export conversion_probe, conversion_after',
+                     '.segment "CODE"', 'conversion_probe:', 'phy']
             for value in rows:
                 for off in (0,2,4,6):
                     lines += [f'lda #${(value>>(8*off))&65535:04x}', f'sta z:__arith_lhs+{off}']
-                lines += ['ldy #$5aa5', 'ldx #$a55a', call, 'jsr .loword(_conversion_after)']
-            lines += ['lda #0', 'ply', ret, '_conversion_after:', 'rts']
+                lines += ['ldy #$5aa5', 'ldx #$a55a', call, 'jsr .loword(conversion_after)']
+            lines += ['lda #0', 'ply', ret, 'conversion_after:', 'rts']
             driver = c.OUT/f'driver-{stage}-{signed}-{batch}.s'
             driver.write_text('\n'.join(lines)+'\n')
             raw = c.OUT/f'convert-{stage}-{signed}-{batch}.raw'
             c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,
                    '--stage',str(stage),'-o',raw],timeout=300)
-            sy = {n.removeprefix('_'):int(a,16) for a,n in
+            sy = {n.removeprefix('__id_'):int(a,16) for a,n in
                   re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
             rom = raw.with_suffix('.sfc')
             c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
@@ -83,7 +83,7 @@ emu.addMemoryCallback(function()
  local got=emu.read16(0x02,emu.memType.snesWorkRam,false)|(emu.read16(0x04,emu.memType.snesWorkRam,false)<<16)
  require_value(got==expected[calls] and s['cpu.x']==0xa55a and s['cpu.y']==0x5aa5,'integer-to-float case '..calls)
 end,emu.callbackType.exec,{sy['conversion_after']},{sy['conversion_after']})
-emu.addMemoryCallback(function()require_value(calls=={len(rows)},'conversion count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()require_value(calls=={len(rows)},'conversion count')end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 """
             c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=60)
 
@@ -154,7 +154,7 @@ int main(void){
 for stage in (1,2,3,4):
     raw=c.OUT/f'public-{stage}.raw'
     c.run([sys.executable,ROOT/'tools/build-rom.py',public,'--stage',str(stage),'-o',raw],timeout=300)
-    sy={n.removeprefix('_'):int(a,16) for a,n in
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in
         re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
     rom=raw.with_suffix('.sfc')
     c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])

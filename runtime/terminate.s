@@ -2,18 +2,18 @@
 .setcpu "65816"
 .a16
 .i16
-.export ___builtin_abort, _abort, _exit, _quick_exit, __Exit
-.import main_exit, __STACK_TOP__
+.export __builtin_abort, abort, exit, quick_exit, _Exit
+.import __main_exit, __STACK_TOP__
 .segment "CODE"
-___builtin_abort:
-_abort:
+__builtin_abort:
+abort:
     lda #0
     bra terminate
-_exit:
-_quick_exit:
-__Exit:
+exit:
+quick_exit:
+_Exit:
     txa
 terminate:
     ldx #.loword(__STACK_TOP__)
     txs
-    jml main_exit
+    jml __main_exit

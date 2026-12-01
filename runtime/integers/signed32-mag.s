@@ -2,12 +2,12 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.export signed32_magnitudes
+.export __signed32_magnitudes
 L=__arith_lhs
 R=__arith_rhs
 SIGN=__arith_lhs+12
 .segment "CODE"
-signed32_magnitudes:
+__signed32_magnitudes:
     lda z:L+2
     eor z:R+2
     sta z:SIGN

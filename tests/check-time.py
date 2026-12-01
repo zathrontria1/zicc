@@ -51,7 +51,7 @@ int main(void) {
 
 
 def labels(stem):
-    return {n.removeprefix('_'): int(a, 16) for a, n in re.findall(
+    return {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(
         r'^al ([0-9a-fA-F]+) \.(\S+)$', stem.with_suffix('.labels').read_text(), re.M)}
 
 
@@ -196,7 +196,7 @@ emu.addMemoryCallback(function()
         script += f" require_value(long({sy['clock_result']})=={(seed+1)&0xffffffff},'carry/wrap snapshot')\n require_value(nmis==1,'one rollover NMI')\n"
         if race:
             script += " require_value(retries==2,'torn snapshot did not retry exactly once')\n"
-    script += " emu.log('PASS nmis='..nmis..' frames='..frames..' samples='..samples..' retries='..retries..' period='..min_period..'..'..max_period);emu.breakExecution()\nend,emu.callbackType.exec," + str(sy['main_exit']) + ',' + str(sy['main_exit']) + ')\n'
+    script += " emu.log('PASS nmis='..nmis..' frames='..frames..' samples='..samples..' retries='..retries..' period='..min_period..'..'..max_period);emu.breakExecution()\nend,emu.callbackType.exec," + str(sy['__main_exit']) + ',' + str(sy['__main_exit']) + ')\n'
     lua = home / 'check.lua'; lua.write_text(script)
     core = Core(home)
     try:

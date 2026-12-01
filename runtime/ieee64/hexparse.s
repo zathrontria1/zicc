@@ -9,7 +9,7 @@
 .a16
 .i16
 .importzp __arith_lhs
-.import _errno
+.import errno
 .export __ieee64_hexparse
 ORIG=1
 ENDPTR=5
@@ -421,7 +421,7 @@ __ieee64_hexparse:
     cmp #$0010
     bcs @normal
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     lda a:STICKY,y
     beq @signed_result
     lda #$0018
@@ -448,13 +448,13 @@ __ieee64_hexparse:
     bra @signed_result
 @overflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     jsr .loword(@result_sign)
     jsr .loword(__fp_overflow)
     bra @return
 @underflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     jsr .loword(@result_sign)
     jsr .loword(__fp_tiny)
     bra @return

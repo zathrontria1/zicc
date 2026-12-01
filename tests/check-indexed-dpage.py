@@ -45,14 +45,14 @@ int main(void) {
 }
 """
     top = OUT / "top.s"
-    top.write_text(".export _top\n_top = $7eff00\n", encoding="ascii")
+    top.write_text(".export top\ntop = $7eff00\n", encoding="ascii")
     obj = top.with_suffix(".o")
     checks.support.run([checks.support.CC65 / "ca65.exe", "-o", obj, top])
 
     for mode in ("absolute", "dp"):
         result = checks.build("symbol_edges_" + mode, source, True, indexed_dpage=mode == "dp",
                               extra_objects=[obj], extra_flags=["--ir", "--ir-verify"])
-        assert "z:_base,x" not in result["assembly"]
+        assert "z:base,x" not in result["assembly"]
 
 
 def check_guarded_near_displacement():
@@ -84,8 +84,8 @@ int main(void) {
     result = checks.build("guarded_near_displacement", source, True,
                           extra_flags=["--ir", "--ir-verify"])
     assembly = result["assembly"]
-    guarded = assembly.split("_guarded_byte:", 1)[1].split("__size_guarded_byte", 1)[0]
-    wrapped = assembly.split("_wrapped_byte:", 1)[1].split("__size_wrapped_byte", 1)[0]
+    guarded = assembly.split("guarded_byte:", 1)[1].split("__size_guarded_byte", 1)[0]
+    wrapped = assembly.split("wrapped_byte:", 1)[1].split("__size_wrapped_byte", 1)[0]
     assert "lda a:$0320,x" in guarded, guarded
     assert "adc #$0320" in wrapped and "lda a:$0000,x" in wrapped, wrapped
 
@@ -146,7 +146,7 @@ int main(void) {
     result = checks.build("near_neighbor_guards", source, True,
                           extra_flags=["--ir", "--ir-verify"])
     assembly = result["assembly"]
-    neighbors = assembly.split("_neighbors:", 1)[1].split("__size_neighbors", 1)[0]
+    neighbors = assembly.split("neighbors:", 1)[1].split("__size_neighbors", 1)[0]
     assert "cpy #$FFA0" in neighbors, neighbors
     assert "lda a:$0060,y" in neighbors and "sta a:$0060,y" in neighbors, neighbors
 
@@ -154,7 +154,7 @@ int main(void) {
 def main():
  OUT.mkdir(parents=True, exist_ok=True);checks.OUT=OUT;report={}
  strict_ir=os.environ.get('ZICC_IR')=='1'
- table=OUT/'table.s';table.write_text('.export _table\n.segment "RODATA"\n_table: .dword 1,2,3,4\n',encoding='ascii')
+ table=OUT/'table.s';table.write_text('.export table\n.segment "RODATA"\ntable: .dword 1,2,3,4\n',encoding='ascii')
  checks.support.run([checks.support.CC65/'ca65.exe','--cpu','65816','-g','-o',OUT/'table.o',table])
  for name,source in CASES.items():
   host=OUT/(name+'-host.c');host.write_text(source+('\nconst unsigned long table[4]={1,2,3,4};' if name=='rom_readonly' else ''),encoding='ascii');exe=OUT/(name+'-host.exe')

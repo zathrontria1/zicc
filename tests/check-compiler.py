@@ -349,7 +349,7 @@ def run(command, expected=0, cwd=ROOT, timeout=60, *, binary64=True):
 
 
 def symbols(path):
-    return {name: int(address, 16) for address, name in (line.split() for line in path.read_text().splitlines())}
+    return {name.removeprefix('__id_'): int(address, 16) for address, name in (line.split() for line in path.read_text().splitlines())}
 
 
 _MESEN_EXECUTABLES = {}
@@ -397,7 +397,7 @@ def emulate_embedded_worker(rom, lua, timeout_seconds):
 
 
 def emulate(rom, labels, expected_return=None, seed=False, extra_checks='', timeout_seconds=60, *, embedded=False, expected_abort=False):
-    stack_top = labels.get('_STACK_TOP__', 0x04ff)
+    stack_top = labels.get('__STACK_TOP__', 0x04ff)
     checks = '''
 local done,bad,entered,cleared=false,false,false,false
 local visits=0
@@ -412,7 +412,7 @@ end
 for i=0,0x1ffff do emu.write(((i)&0x1ffff),0xa5,emu.memType.snesWorkRam) end
 '''
         checks += f'''
-local imported=emu.getLabelAddress('_main') or emu.getLabelAddress('main')
+local imported=emu.getLabelAddress('main') or emu.getLabelAddress('main')
 require_value(imported~=nil and imported.address=={(labels['main'] - 0xc00000) if labels['main'] >= 0xc00000 else (labels['main'] & 0x7fff)},'Mesen debug-symbol import')
 '''
     if seed:
@@ -420,16 +420,16 @@ require_value(imported~=nil and imported.address=={(labels['main'] - 0xc00000) i
                        'CONSOLE_MAP', 'RUNTIME_BSS', 'RUNTIME_CLOCK', 'RUNTIME_CONSOLE'}
         checks += 'local cleared_bytes, unchecked_bytes = {}, {}\n'
         for symbol, address in labels.items():
-            if not symbol.startswith('_') or not symbol.endswith('_RUN__'):
+            if not symbol.startswith('__') or not symbol.endswith('_RUN__'):
                 continue
-            name = symbol[1:-6]
+            name = symbol[2:-6]
             if name in clear_spans or name.startswith(('NEAR_BSS_', 'NEAR_DATA_', 'ZWRAM_B_', 'ZWRAM_D_')):
-                size = labels[f'_{name}_SIZE__']
+                size = labels[f'__{name}_SIZE__']
                 start = address & 0x1ffff
                 table = 'unchecked_bytes' if name.startswith(('NEAR_DATA_', 'ZWRAM_D_')) else 'cleared_bytes'
                 checks += f'for i={start},{start+size-1} do {table}[i]=true end\n'
-        scratch = labels['_SCRATCH_START__']
-        checks += f'for i={scratch},{scratch+labels["_SCRATCH_SIZE__"]-1} do cleared_bytes[i]=true end\n'
+        scratch = labels['__SCRATCH_START__']
+        checks += f'for i={scratch},{scratch+labels["__SCRATCH_SIZE__"]-1} do cleared_bytes[i]=true end\n'
         checks += f'''
 emu.addMemoryCallback(function()
     cleared=true
@@ -444,11 +444,11 @@ emu.addMemoryCallback(function()
             end
         end
     end
-end,emu.callbackType.exec,{labels['ram_cleared']},{labels['ram_cleared']})
+end,emu.callbackType.exec,{labels['__ram_cleared']},{labels['__ram_cleared']})
 '''
     else:
         checks += f'''
-emu.addMemoryCallback(function() cleared=true end,emu.callbackType.exec,{labels['ram_cleared']},{labels['ram_cleared']})
+emu.addMemoryCallback(function() cleared=true end,emu.callbackType.exec,{labels['__ram_cleared']},{labels['__ram_cleared']})
 '''
     checks += f'''
 emu.addMemoryCallback(function()
@@ -471,7 +471,7 @@ emu.addMemoryCallback(function()
 '''
     checks += f'end,emu.callbackType.exec,{labels["main"]},{labels["main"]})\n'
     if expected_return is not None:
-        # The runtime's abort entry shares main_exit and clears A. A normal
+        # The runtime's abort entry shares __main_exit and clears A. A normal
         # return check must reject that path before checking A and the stack
         abort_entries = {labels[name] for name in ('abort', '__builtin_abort') if name in labels}
         if expected_abort:
@@ -492,7 +492,7 @@ emu.addMemoryCallback(function()
     require_value(actual_return=={expected_return & 0xffff},'return value '..actual_return..', expected {expected_return & 0xffff}')
     require_value(emu.getState()['cpu.sp']==0x{stack_top:04x},'stack balance at main exit')
     done=true
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     checks += '''
 emu.addEventCallback(function()
@@ -572,7 +572,7 @@ def compile_case(name, source, console=False, extra_objects=(), console_object='
          obj, *([ROOT / f'build/{console_object}.o'] if console else []), *extra_objects,
          ROOT / 'build/nmi.o', ROOT / 'build/vectors.o', ROOT / 'build/rom_header.o'])
     run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    label_map = {name.removeprefix('_'): int(address, 16)
+    label_map = {name.removeprefix('__id_'): int(address, 16)
                  for address, name in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', label_file.read_text(), re.M)}
     return cfile, rom, label_map
 
@@ -585,6 +585,7 @@ PARTS = [
     ('math', 600),
     ('conversions', 600),
     ('main-entry', 120),
+    ('symbol-names', 120),
     ('typedef-char', 120),
     ('bitops', 180),
     ('indexed-operands', 120),
@@ -729,11 +730,11 @@ def main():
     report = {}
     minimal = ROOT / 'build/minimal.sfc'
     debug = symbols(ROOT / 'build/minimal.sym')
-    assert 'main' in debug and 'ram_cleared' in debug and 'reset_entry' in debug
+    assert 'main' in debug and '__ram_cleared' in debug and '__reset_entry' in debug
     data = minimal.read_bytes()
     assert len(data) == 65536 and data[0xffd5] == 0x31
     assert data[debug['main']-0xc00000] == 0x80
-    startup_labels = {name.removeprefix('_'): int(address, 16)
+    startup_labels = {name.removeprefix('__id_'): int(address, 16)
                       for address, name in re.findall(r'^al (\w+) \.(\S+)$',
                                                       minimal.with_suffix('.labels').read_text(), re.M)}
     report['minimal'] = emulate(minimal, debug | startup_labels, seed=True)

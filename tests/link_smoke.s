@@ -2,8 +2,8 @@
 .setcpu "65816"
 .import __STACK_SIZE__
 .assert __STACK_SIZE__ >= 256 .and __STACK_SIZE__ <= 7936, lderror, "stack size must be between 256 and 7936 bytes"
-.export reset_entry, nmi_entry
-.export __vector_nmi := nmi_entry
+.export __reset_entry, __nmi_entry
+.export __vector_nmi := __nmi_entry
 .exportzp smoke_s
 .import __STACK_TOP__
 
@@ -20,7 +20,7 @@ smoke_s: .res 2
 .segment "STARTUP"
 .a8
 .i8
-reset_entry:
+__reset_entry:
     sei
     stz a:$4200
     clc
@@ -55,7 +55,7 @@ smoke_main:
     jmp .loword(smoke_main)
 
 ; Native NMI starts in bank $00, so redirect into the compiled-code bank
-nmi_entry:
+__nmi_entry:
     jml smoke_nmi
 smoke_nmi:
     rep #$30

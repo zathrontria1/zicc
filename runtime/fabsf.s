@@ -2,9 +2,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _fabsf
+.export fabsf
 .ifndef ZICC_BINARY64
-.export _fabs
+.export fabs
 .endif
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
@@ -12,9 +12,9 @@ LIBC_RETURN_EXTRA = 0
 
 .segment "CODE"
 .ifndef ZICC_BINARY64
-_fabs:
+fabs:
 .endif
-_fabsf:
+fabsf:
     lda 5+LIBC_RETURN_EXTRA,s
     and #$7fff
     tax

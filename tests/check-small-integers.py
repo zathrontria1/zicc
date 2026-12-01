@@ -145,7 +145,7 @@ def worker(args, rom_cache=None):
 
     if args.expect_widths:
         # Narrow helpers must not depend on zero-filled unused upper words
-        assignments += f'word({labels["_arith_lhs"]+2},0xa55a~index);word({labels["_arith_rhs"]+2},0x5aa5~index);word({labels["_arith_lhs"]+10},0xc33c~index);'
+        assignments += f'word({labels["__arith_lhs"]+2},0xa55a~index);word({labels["__arith_rhs"]+2},0x5aa5~index);word({labels["__arith_lhs"]+10},0xc33c~index);'
 
     if not args.expect_widths:
         byte_limit = 127 if args.worker == 'signed-byte' else 255
@@ -209,7 +209,7 @@ emu.addMemoryCallback(function()
  if muls~={expected_mul} or divs~={expected_div} then error('ALU counts '..muls..' '..divs) end
  emu.log('PASS '..index..' '..muls..' '..divs..' '..minmul..' '..mindiv..' '..(s.masterClock-start))
  emu.log('DONE');emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     scriptfile = out / 'measure.lua'
     scriptfile.write_text(script)

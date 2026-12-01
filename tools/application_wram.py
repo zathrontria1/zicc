@@ -8,7 +8,7 @@ from runtime_ram import LOW as BOUNDARY
 PART = re.compile(r'ZWRAM_([BD])_([HX])_(\d+)_(\w+)')
 UNQUALIFIED = 'ZICC_WRAM_UNQUAL_'
 TAIL = 'ZWRAM_NEAR_TAIL'
-HEAP_EXPORTS = {'_malloc', '_calloc', '_realloc', '_free'}
+HEAP_EXPORTS = {'malloc', 'calloc', 'realloc', 'free'}
 
 
 @dataclass(frozen=True)
@@ -205,7 +205,7 @@ def init_lines(layout):
         name, size = p['name'], p['size']
         dest = f'__{name}_RUN__'
         yield f'.import {dest}'
-        source = 'startup_zero'
+        source = '__startup_zero'
         if not p['clear']:
             source = f'__{name}_LOAD__'
             yield f'.import {source}'

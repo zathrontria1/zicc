@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __dp_scratch
-.import _strlen
+.import strlen
 .export __zicc_strlen_near
 .include "common.inc"
 .segment "CODE"
@@ -30,7 +30,7 @@ __zicc_strlen_near:
 @null:
     push_near_string_arg __dp_scratch
 @call_far:
-    jsr .loword(_strlen)
+    jsr .loword(strlen)
     plx
     plx
     bra @done

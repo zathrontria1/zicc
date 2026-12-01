@@ -12,7 +12,7 @@
 .i16
 .importzp __arith_lhs
 .import __ieee64_decimal, __ieee64_rounded_signed
-.import _ieee64_dec_n, _ieee64_dec_scale, _decimal__render
+.import __ieee64_dec_n, __ieee64_dec_scale, __decimal__render
 .export __ieee64_format
 .export __format_float_hook := __ieee64_format
 .export __require_float_format := __ieee64_format
@@ -80,9 +80,9 @@ __ieee64_format:
     lda a:9,y
     bra @round
 @fixed_keep:
-    lda f:_ieee64_dec_n
+    lda f:__ieee64_dec_n
     sec
-    sbc f:_ieee64_dec_scale
+    sbc f:__ieee64_dec_scale
     clc
     adc a:9,y
     bra @round
@@ -122,7 +122,7 @@ __ieee64_format:
     adc #15
     pha                       ; far pointer to digits
     ldx a:1,y
-    jsr .loword(_decimal__render)
+    jsr .loword(__decimal__render)
     tax
     tsc
     clc

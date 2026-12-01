@@ -245,8 +245,8 @@ def worker(region):
 
 
 def check_dispatch_assembly(assembly):
-    dispatch = assembly.split('_dispatch:\n', 1)[1].split('__size_dispatch', 1)[0]
-    fixed = assembly.split('_dispatch_fixed:\n', 1)[1].split('__size_dispatch_fixed', 1)[0]
+    dispatch = assembly.split('dispatch:\n', 1)[1].split('__size_dispatch', 1)[0]
+    fixed = assembly.split('dispatch_fixed:\n', 1)[1].split('__size_dispatch_fixed', 1)[0]
 
     # The kind test comes before any calculation of the argument pointer
     assert 'z:' not in dispatch and 'dec a' not in dispatch, dispatch
@@ -260,8 +260,8 @@ def check_dispatch_assembly(assembly):
     for kind, callee in [('2', 'ground'), ('3', 'bat'), ('5', 'boss')]:
         assert kind in targets, dispatch
         assert re.search(rf'^{targets[kind]} = \*\n\.a8\n    rep #\$21\n\.a16\n'
-                         r'    txa\n    adc #\.loword\(_disp_items\)\n    tax\n'
-                         rf'    jmp \.loword\(_disp_{callee}\)$', dispatch, re.M), dispatch
+                         r'    txa\n    adc #\.loword\(disp_items\)\n    tax\n'
+                         rf'    jmp \.loword\(disp_{callee}\)$', dispatch, re.M), dispatch
 
 
 def main():
@@ -273,21 +273,21 @@ def main():
  if os.environ.get('ZICC_IR') != '1':
   assembly=kernel.with_suffix('.s').read_text()
   assert '; split dense word switch' in assembly
-  big=assembly.split('_big:\n',1)[1].split('__size_big',1)[0]
+  big=assembly.split('big:\n',1)[1].split('__size_big',1)[0]
   assert '; constant dense switch lookup table (64 entries)' in big,big
-  big_negated=assembly.split('_big_negated:\n',1)[1].split('__size_big_negated',1)[0]
+  big_negated=assembly.split('big_negated:\n',1)[1].split('__size_big_negated',1)[0]
   assert '; bounded dense word switch' in big_negated and 'eor #$FFFF' not in big_negated,big_negated
-  string_switch=assembly.split('_string_switch:\n',1)[1].split('__size_string_switch',1)[0]
+  string_switch=assembly.split('string_switch:\n',1)[1].split('__size_string_switch',1)[0]
   assert '; constant dense switch lookup table (4 entries)' in string_switch,string_switch
-  literal_switch=assembly.split('_literal_selected_switch:\n',1)[1].split('__size_literal_selected_switch',1)[0]
+  literal_switch=assembly.split('literal_selected_switch:\n',1)[1].split('__size_literal_selected_switch',1)[0]
   assert 'jsr' not in literal_switch and '#$0004' in literal_switch,literal_switch
   for name,offset in [('post_dead',0),('post_dead_offset',2)]:
-   body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-   assert f'lda a:.loword(_selectors+${offset:04X})' in body,body
-  literal=assembly.split('_literal_load:\n',1)[1].split('__size_literal_load',1)[0]
-  assert 'lda a:.loword(_selectors+$0002)' in literal and 'jsr' not in literal,literal
+   body=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   assert f'lda a:.loword(selectors+${offset:04X})' in body,body
+  literal=assembly.split('literal_load:\n',1)[1].split('__size_literal_load',1)[0]
+  assert 'lda a:.loword(selectors+$0002)' in literal and 'jsr' not in literal,literal
   for name in ('literal_break','literal_nested_case'):
-   body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   body=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    assert '; linear switch dispatch:' not in body,body
  if os.environ.get('ZICC_IR') == '1':
   check_dispatch_assembly(kernel.with_suffix('.s').read_text())

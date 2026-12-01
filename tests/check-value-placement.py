@@ -110,7 +110,7 @@ int main(void){uint16_t n,k;int16_t expected[16],oy[16],v;int8_t ev[16];uint8_t 
   for(k=0;k<12;k++)if(packet.bytes[k*4]!=(uint8_t)expected[k]||packet.bytes[k*4+1]!=(uint8_t)oy[k])return 31;
  }return 0;}
 '''
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 
 
 def check_ir_placement(assemblies):
@@ -134,9 +134,9 @@ def check_ir_placement(assemblies):
     assert 'and #$00FF\n    clc\n    adc #$002A' in flags, flags
 
     pending = body(selected, 'pending')
-    loads = list(re.finditer(r'(?m)^    lda a:(?:\$0000|\.loword\(_data\)),[xy]$', pending))
+    loads = list(re.finditer(r'(?m)^    lda a:(?:\$0000|\.loword\(data\)),[xy]$', pending))
     assert len(loads) == 1, pending
-    assert pending.index('sta a:.loword(_pulse)') < loads[0].start(), pending
+    assert pending.index('sta a:.loword(pulse)') < loads[0].start(), pending
 
 
 def main():
@@ -165,7 +165,7 @@ def check_legacy_placement(selected):
  assert 'fused selection subtraction' in body(selected,'span')
  assert 'and #$00FF' not in body(selected,'masked')
  assert 'and #$00F0' in body(selected,'holes')
- assert body(selected,'pending').count('lda a:.loword(_data+')==1
+ assert body(selected,'pending').count('lda a:.loword(data+')==1
  assert '; exact modular value recurrence' in selected
  assert '; coalesced recurrence home: low-byte observations' in selected
  assert 'inc z:__arith_' in body(selected,'masked_recurrence')

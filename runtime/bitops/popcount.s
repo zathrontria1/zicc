@@ -3,14 +3,14 @@
 .setcpu "65816"
 .a16
 .i16
-.export _popcount, _popcountl, _popcountll, ___builtin_popcount, ___builtin_popcountl, ___builtin_popcountll
+.export popcount, popcountl, popcountll, __builtin_popcount, __builtin_popcountl, __builtin_popcountll
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
 .endif
 
 .segment "CODE"
-_popcount:
-___builtin_popcount:
+popcount:
+__builtin_popcount:
     txa
     ldx #0
     jsr .loword(count_word)
@@ -25,11 +25,11 @@ ___builtin_popcount:
     txa
     rts
 .endmacro
-_popcountl:
-___builtin_popcountl:
+popcountl:
+__builtin_popcountl:
     pop_words 2
-_popcountll:
-___builtin_popcountll:
+popcountll:
+__builtin_popcountll:
     pop_words 4
 count_word:
     cmp #0

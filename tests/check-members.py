@@ -331,40 +331,40 @@ def main():
     # Scalar arrow accesses retain a fixed displacement from X. A named object's
     # field uses its fixed address directly. These inspect useful codegen shapes
     assembly = (OUT/'addressing.s').read_text()
-    quantity = assembly.split('_quantity:\n',1)[1].split('__size_quantity',1)[0]
-    price = assembly.split('_price:\n',1)[1].split('__size_price',1)[0]
-    setter = assembly.split('_set_quantity:\n',1)[1].split('__size_set_quantity',1)[0]
+    quantity = assembly.split('quantity:\n',1)[1].split('__size_quantity',1)[0]
+    price = assembly.split('price:\n',1)[1].split('__size_price',1)[0]
+    setter = assembly.split('set_quantity:\n',1)[1].split('__size_set_quantity',1)[0]
     assert 'lda a:$0002,x' in quantity and 'adc #$0002' not in quantity
     assert 'lda a:$0004,x' in price and 'lda a:$0006,x' in price
     assert 'sta a:$0002,x' in setter
-    assert 'sta a:.loword(_global+$0002)' in assembly
-    copy = assembly.split('_copy_price:\n',1)[1].split('__size_copy_price',1)[0]
-    reset = assembly.split('_reset_price:\n',1)[1].split('__size_reset_price',1)[0]
-    compare = assembly.split('_matches_price:\n',1)[1].split('__size_matches_price',1)[0]
+    assert 'sta a:.loword(global+$0002)' in assembly
+    copy = assembly.split('copy_price:\n',1)[1].split('__size_copy_price',1)[0]
+    reset = assembly.split('reset_price:\n',1)[1].split('__size_reset_price',1)[0]
+    compare = assembly.split('matches_price:\n',1)[1].split('__size_matches_price',1)[0]
     assert 'sta a:$0004,x' in copy and 'sta a:$0006,x' in copy and '__arith_lhs' not in copy,copy
     assert 'stz a:$0004,x' in reset and 'sta a:$0006,x' in reset,reset
     assert 'lda a:$0004,x' in compare and 'lda a:$0006,x' in compare and 'pha' not in compare,compare
     known = (OUT/'known_backing.s').read_text()
-    branch = known.split('\n_matches_packet:\n',1)[1].split('__size_matches_packet',1)[0]
-    assert 'lda a:.loword(_packet+$0005)' in branch and 'pha' not in branch,branch
-    setter = known.split('\n_set_payload:\n',1)[1].split('__size_set_payload',1)[0]
-    assert 'sta a:.loword(_packet+$0005)' in setter,setter
+    branch = known.split('\nmatches_packet:\n',1)[1].split('__size_matches_packet',1)[0]
+    assert 'lda a:.loword(packet+$0005)' in branch and 'pha' not in branch,branch
+    setter = known.split('\nset_payload:\n',1)[1].split('__size_set_payload',1)[0]
+    assert 'sta a:.loword(packet+$0005)' in setter,setter
     members = (OUT/'private_members.s').read_text()
     for name,visible in (('only_members',False),('publish_member',True)):
-        entry = members.split('\n_'+name+':\n',1)[0].rsplit('; allocation function ',1)[1]
+        entry = members.split('\n'+name+':\n',1)[0].rsplit('; allocation function ',1)[1]
         assert ('; caller frame address visible' in entry)==visible,entry
     returned = (OUT/'returned_members.s').read_text()
     def body(name):
-        return returned.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+        return returned.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert '    pha\n' not in body('rebuild_pair'),body('rebuild_pair')
     assert 'lda #$7F80' in body('literal_record') and 'lda #$FB2E' in body('literal_record')
     assert 'lda #$ABCD' in body('literal_slice'), body('literal_slice')
 
     if os.environ.get('ZICC_IR') == '1':
-        private = body('private_result').split('jsr .loword(_rebuild_pair)', 1)[1]
-        visible = body('addressable_result').split('jsr .loword(_change_pair)', 1)[1]
+        private = body('private_result').split('jsr .loword(rebuild_pair)', 1)[1]
+        visible = body('addressable_result').split('jsr .loword(change_pair)', 1)[1]
         assert not re.search(r'^    sta \d+,s$', private, re.M), private
-        stores = re.findall(r'^    sta (\d+),s$', visible.split('lda a:.loword(_published_pair)', 1)[0], re.M)
+        stores = re.findall(r'^    sta (\d+),s$', visible.split('lda a:.loword(published_pair)', 1)[0], re.M)
         assert len(set(stores)) == 2, visible
 
         for name, words in (('literal_record', 2), ('literal_slice', 3)):
@@ -372,7 +372,7 @@ def main():
             assert '    tcs\n' not in part and '__arith_' not in part, part
             assert len(re.findall(r'^    st[az] a:\$[0-9A-F]{4},x$', part, re.M)) == words, part
 
-        assert 'lda a:.loword(_number)' in body('dynamic_record'), body('dynamic_record')
+        assert 'lda a:.loword(number)' in body('dynamic_record'), body('dynamic_record')
     else:
         assert 'from a call result' not in body('private_result'), body('private_result')
         assert 'from a call result' in body('addressable_result'), body('addressable_result')
@@ -380,7 +380,7 @@ def main():
         assert '; literal aggregate return' in body('literal_slice'), body('literal_slice')
         assert '; literal aggregate return' not in body('dynamic_record'), body('dynamic_record')
 
-    normalize = (OUT/'member_parameter.s').read_text().split('_normalize:\n',1)[1].split('__size_normalize',1)[0]
+    normalize = (OUT/'member_parameter.s').read_text().split('normalize:\n',1)[1].split('__size_normalize',1)[0]
     assert '    phx\n' not in normalize and normalize.count(',x')>=4,normalize
     # Alias/evaluation checks also run with optional codegen passes disabled
     original_run = support.run

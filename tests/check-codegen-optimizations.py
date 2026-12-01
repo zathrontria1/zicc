@@ -151,7 +151,7 @@ int main(void) {
 
 
 def fn_body(asm_text, name):
-    m = re.search(rf'^{re.escape(name)}:\s*\n(.*?)(?=^_[A-Za-z0-9_]+:|^\.segment|\Z)',
+    m = re.search(rf'^{re.escape(name)}:\s*\n(.*?)(?=^(?!__)[A-Za-z_][A-Za-z0-9_]*:|^\.segment|\Z)',
                   asm_text, re.M | re.S)
     assert m, f'missing function {name}'
     return m.group(1)
@@ -166,28 +166,28 @@ def main():
     support.emulate(rom, labels, 0)
 
     # Reuse the borrow flag from the subtraction
-    for name in ('_sat8_assign', '_sat16_0', '_sat16_1'):
+    for name in ('sat8_assign', 'sat16_0', 'sat16_1'):
         body = fn_body(asm, name)
         assert 'sbc ' in body and 'bcs ' in body, f'{name} did not use saturating sbc/bcs:\n{body}'
 
     # Constant + choose folds to immediate loads
-    choose_add = fn_body(asm, '_choose_const_add')
+    choose_add = fn_body(asm, 'choose_const_add')
     assert '#$0182' in choose_add and '#$0180' in choose_add, f'choose_const_add not folded:\n{choose_add}'
 
     # Incomplete extern array cast uses indexed addressing
-    ext = fn_body(asm, '_ext_cast_index')
-    direct = r'lda a:\.loword\(_ext_words(?:\+\$0000)?\),x'
-    bounded = fn_body(asm, '_bounded_cast_index')
+    ext = fn_body(asm, 'ext_cast_index')
+    direct = r'lda a:\.loword\(ext_words(?:\+\$0000)?\),x'
+    bounded = fn_body(asm, 'bounded_cast_index')
     assert re.search(direct, bounded), bounded
-    wrapped = r'adc #\.loword\(_ext_words\)\n    tax\n(?:    sep #\$20\n\.a8\n)?    lda a:\$0000,x'
+    wrapped = r'adc #\.loword\(ext_words\)\n    tax\n(?:    sep #\$20\n\.a8\n)?    lda a:\$0000,x'
     assert re.search(direct, ext) or re.search(wrapped, ext), ext
 
     # RMW step uses inc on memory
-    rmw = fn_body(asm, '_rmw_step_old')
-    assert 'inc a:.loword(_global_step_word)' in rmw, f'rmw_step_old did not use inc mem:\n{rmw}'
+    rmw = fn_body(asm, 'rmw_step_old')
+    assert 'inc a:.loword(global_step_word)' in rmw, f'rmw_step_old did not use inc mem:\n{rmw}'
 
     # Local bool test omits and #$00FF
-    lbool = fn_body(asm, '_local_bool_test')
+    lbool = fn_body(asm, 'local_bool_test')
     assert '#$00FF' not in lbool, f'local_bool_test emitted redundant mask:\n{lbool}'
 
     print('PASS codegen-optimizations')

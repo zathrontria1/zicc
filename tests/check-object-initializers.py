@@ -299,13 +299,13 @@ def main():
         _,rom,labels=support.compile_case(name,SOURCE,extra_objects=objects,flags=flags)
         report[name]=dict(execution=support.emulate(rom,labels,0),rom_sha256=hashlib.sha256(rom.read_bytes()).hexdigest())
         assembly=(OUT/(name+'.s')).read_text()
-        fixed_slice=assembly.split('_init_fixed_slice:\n',1)[1].split('__size_init_fixed_slice',1)[0]
+        fixed_slice=assembly.split('init_fixed_slice:\n',1)[1].split('__size_init_fixed_slice',1)[0]
         assert ('#$4567' in fixed_slice)==bool(flags),fixed_slice
-        rom_fixed=assembly.split('_rom_fixed:\n',1)[1].split('__size_rom_fixed',1)[0]
-        assert ('_rom_pointer' in rom_fixed)==bool(flags),rom_fixed
+        rom_fixed=assembly.split('rom_fixed:\n',1)[1].split('__size_rom_fixed',1)[0]
+        assert ('rom_pointer' in rom_fixed)==bool(flags),rom_fixed
         image=rom.read_bytes()
         def initial_bytes(symbol,size):
-            address=labels['_DATA_LOAD__']+labels[symbol]-labels['_DATA_RUN__']
+            address=labels['__DATA_LOAD__']+labels[symbol]-labels['__DATA_RUN__']
             return image[address&0x7fff:(address&0x7fff)+size]
         assert initial_bytes('cursor',2)==struct.pack('<H',(labels['merged']+2)&0xffff)
         assert initial_bytes('far_ram',4)==struct.pack('<I',labels['merged']+4)
@@ -343,8 +343,8 @@ def main():
         }
     ''')
     report['tentative']=support.emulate(rom,labels,0)
-    assert labels['_zicc_object_size_single']==2
-    assert labels['_zicc_object_size_row']==6
+    assert labels['__zicc_object_size_single']==2
+    assert labels['__zicc_object_size_row']==6
     # Crossing the old 512 boundary exercises expansion suppression at high IDs
     macros=''.join(f'#define M{i} {i}\n' for i in range(1100))
     macros+='#define AGAIN AGAIN\n#define ADD(x) ((x)+M1099)\n#undef M800\n#define M800 17\n'
@@ -371,7 +371,7 @@ def main():
         name=('linked-lto' if lto else 'linked')+str(stage)
         raw=OUT/(name+'.raw')
         support.run([sys.executable,ROOT/'tools/build-rom.py',driver,defs,'-o',raw,'--stage',str(stage),*(['--lto'] if lto else [])],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc');support.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         report[name]=support.emulate(rom,labels,0)
     report['rejected']=list(BAD)

@@ -2,7 +2,7 @@
 
 Build each example in the table as a separate program. Each has its own
 `main` and checks its own answers. You can run these checks without a console
-or input device. On the SNES, pause at `main_exit` and look at register A.
+or input device. On the SNES, pause at `__main_exit` and look at register A.
 Zero means every check passed. For any other value, find the matching return
 code in the source to see what failed.
 

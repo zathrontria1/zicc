@@ -29,7 +29,7 @@ IRQ_START=len(CASES)
 add([1]*200,32767);add([],16000,n=-1)
 
 SOURCE=f'''
-void decimal__rounded(int,char *,int *,int *);
+void __decimal__rounded(int,char *,int *,int *);
 void loop_interrupt_enable(void);void loop_interrupt_disable(void);
 unsigned case_id,irq_status;
 volatile unsigned nmis,irqs;
@@ -42,7 +42,7 @@ __interrupt(irq) void rounded_irq(void){{unsigned before=nmis;irq_status=*(volat
 __noinline void case_ready(void){{}}
 int main(void){{for(case_id=0;case_id<{len(CASES)};++case_id){{case_ready();
  if(case_id>={IRQ_START})loop_interrupt_enable();
- decimal__rounded(keep,out,length_ptr,exp_ptr);
+ __decimal__rounded(keep,out,length_ptr,exp_ptr);
  if(case_id>={IRQ_START})loop_interrupt_disable();
  }}if(irqs!={len(CASES)-IRQ_START}||!nmis)return 1;return 0;}}
 '''
@@ -119,7 +119,7 @@ def build():
     source=ref/'decimal.c';source.write_text('#define ZICC_ALL_C_REFERENCE 1\n' + (ROOT / 'runtime/ieee32/decimal.c').read_text())
     c.run([ROOT/'build/zicc.exe',source,'-o',source.with_suffix('.s'),'-I',ROOT/'include','--runtime-objects','dec_digits,dec_n,dec_scale,dec_output'])
     c.run([c.CC65/'ca65.exe','--cpu','65816','-g','-o',source.with_suffix('.o'),source.with_suffix('.s')])
-    assert '_decimal__rounded:' in source.with_suffix('.s').read_text()
+    assert '__decimal__rounded:' in source.with_suffix('.s').read_text()
     # Arm from scanline zero so IRQ100 cannot occur in the caller's setup
     # Retain both required live interrupts, including the NMI nested in IRQ
     enable_source=OUT/'enable.s'
@@ -146,8 +146,8 @@ def build():
 
 def worker(mode,region):
     directory=OUT/mode;home=directory/region;home.mkdir(exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
-    base,naddr,scaleaddr=[sy['decimal__'+name]&0x1ffff for name in ('dec_digits','dec_n','dec_scale')]
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    base,naddr,scaleaddr=[sy['__decimal__'+name]&0x1ffff for name in ('dec_digits','dec_n','dec_scale')]
     vectors=[]
     legacy_reference = mode == 'reference' and os.environ.get('ZICC_IR') != '1'
     ir_reference = mode == 'reference' and os.environ.get('ZICC_IR') == '1'
@@ -191,7 +191,7 @@ emu.addMemoryCallback(function()
    returns=returns+1;record=nil
   end,emu.callbackType.exec,target,target)
  end
-end,emu.callbackType.exec,{sy['decimal__rounded']},{sy['decimal__rounded']})
+end,emu.callbackType.exec,{sy['__decimal__rounded']},{sy['__decimal__rounded']})
 emu.addMemoryCallback(function(a)
  if record and depth==0 then local r=record;r.reads=r.reads+1
   assert(vectors[r.id].reads[r.reads]==a,'digit read case '..r.id..' #'..r.reads..' got '..a..' expected '..tostring(vectors[r.id].reads[r.reads]))
@@ -225,7 +225,7 @@ end,emu.callbackType.exec,{sy[name]&65535},{sy[name]&65535})
  for i={IRQ_START+1},{len(CASES)} do assert((live[i] or 0)>=2,'live interrupt case '..i..' entries '..(live[i] or 0))end
  emu.log('TIMINGS '..table.concat(timings,','))
  emu.log('PASS {mode} {region} cases='..calls..' interrupts='..entries..' nested='..nested);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     (home/'check.lua').write_text(script);core=Core(home)
     try:

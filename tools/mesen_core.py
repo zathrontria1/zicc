@@ -96,6 +96,7 @@ class Core:
         self.cache = cache and run_cache.enabled()
         self._dll_path = Path(dll).resolve()
         self._home = Path(home)
+        self._home.mkdir(parents=True, exist_ok=True)
         self.dll_sha256 = run_cache.file_sha256(self._dll_path)
         self._pending = None  # (rom, script_path, script) of a deferred load
         self._cached_log = None

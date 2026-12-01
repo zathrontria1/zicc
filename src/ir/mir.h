@@ -368,6 +368,12 @@ MirOpnd mop_imm_sym(const char *sym, int32_t offset, MirSymMod mod);
 MirOpnd mop_dp(uint8_t dp_addr);
 MirOpnd mop_stack(uint32_t slot_id, int32_t offset);
 MirOpnd mop_sym(const char *name, int32_t offset, uint8_t is_zp, uint8_t is_far);
+
+/* A user symbol is any C or ca65 name the program defines or declares, including file-local statics
+   Compiler-owned names (scratch words, labels, tables) are never registered */
+void mir_register_user_symbol(const char *name);
+void mir_clear_user_symbols(void);
+int mir_user_symbol(const char *sym);
 MirOpnd mop_label(uint32_t block_id);
 
 // Opcode metadata queries

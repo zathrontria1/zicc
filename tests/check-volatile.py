@@ -16,7 +16,7 @@ WORKER_RESULT = 'ZICC_VOLATILE_RESULT '
 def check_accumulator_width():
     body = '''; allocation function 1 begin
 .segment "CODE"
-_ordinary:
+ordinary:
     sep #$20
 .a8
     lda #$12
@@ -29,7 +29,7 @@ _ordinary:
     sep #$20
 .a8
     sta a:$420B
-    lda a:.loword(_flag)
+    lda a:.loword(flag)
     rep #$20
 .a16
     bne byte_work
@@ -55,8 +55,8 @@ byte_work = *
 def check_interrupt_word_register():
     body = """; allocation function 1 begin
 .segment "CODE"
-_vector:
-.export __vector_nmi := _vector
+vector:
+.export __vector_nmi := vector
     rep #$30
     pha
     phx
@@ -90,7 +90,7 @@ _vector:
     assert '    tax' in optimized and '    lda a:$1000,x' in optimized
     assert optimized.count('sep #$20') == 1 and optimized.count('rep #$20') == 1
 
-    for replacement in ('lda a:$1000,y', 'tya', 'tyx', 'phy', 'jsr _callee', '.byte $98', 'sep #$30'):
+    for replacement in ('lda a:$1000,y', 'tya', 'tyx', 'phy', 'jsr callee', '.byte $98', 'sep #$30'):
         occupied = body.replace('lda a:$1000,x', replacement)
         assert '    sty z:$05' not in accumulator_width.select(occupied)
 
@@ -156,7 +156,7 @@ emu.addMemoryCallback(function()
  verify()
  emu.log('PASS reads='..reads..' writes='..writes..' nmis='..nmis)
  emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 """
     for region in ('ntsc','pal'):
         if worker and worker[1]!=region:continue
@@ -288,8 +288,8 @@ int main(void){
 """
     _,rom,labels=c.compile_case('transfers',source,extra_objects=extra)
     asm=rom.with_suffix('.s').read_text()
-    cursor=asm.split('_cursor_math:\n',1)[1].split('__size_cursor_math',1)[0]
-    assert '_cursor_input+$0008' in cursor and '_cursor_output+$0004' in cursor,cursor
+    cursor=asm.split('cursor_math:\n',1)[1].split('__size_cursor_math',1)[0]
+    assert 'cursor_input+$0008' in cursor and 'cursor_output+$0004' in cursor,cursor
     # Byte-granular bus trace proves no widened byte reads, extra reads,
     # merged/discarded operations, or high-word-first long transfers
     expected=[('r',0,0),('r',0,0),('w',0,17),('r',0,17),('w',0,19),
@@ -459,12 +459,12 @@ int main(void){
 """
     _,rom,labels=c.compile_case('qualification',source,extra_objects=extra)
     asm=rom.with_suffix('.s').read_text()
-    clipped=asm.split('_clipped_window:\n',1)[1].split('__size_clipped_window',1)[0]
+    clipped=asm.split('clipped_window:\n',1)[1].split('__size_clipped_window',1)[0]
     assert re.search(r'^    (?:cmp|cpx|cpy) #\$0006$', clipped, re.M) and '#$FFFD' not in clipped, clipped
     for function, op, symbol in [('give', 'lda', 'returned_src'), ('copy_result', 'sta', 'returned_dst')]:
-        body = asm.split(f'_{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
+        body = asm.split(f'{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
         byte_region = body.split('\n.a8\n', 1)[1].split('\n.a16\n', 1)[0]
-        offsets = re.findall(rf'{op} a:\.loword\(_{symbol}(?:\+\$([0-9A-F]+))?\)', byte_region)
+        offsets = re.findall(rf'{op} a:\.loword\({symbol}(?:\+\$([0-9A-F]+))?\)', byte_region)
         assert [int(offset or '0', 16) for offset in offsets] == list(range(4)), body
     lua=f"""
 local near_reads,near_writes=0,0
@@ -597,19 +597,19 @@ int main(void){clock_t start;printf("ok");start=clock();while(clock()-start<3UL)
     # must initialize video and NMI without the old CONSOLE assembly define
     _,rom,labels=c.compile_case('console',source,extra_objects=[ROOT/'build/console.o',*extra])
     lua=f"""
-emu.addMemoryCallback(function() nmis=nmis+1 end,emu.callbackType.exec,{labels['interrupt_body_vblank']},{labels['interrupt_body_vblank']})
+emu.addMemoryCallback(function() nmis=nmis+1 end,emu.callbackType.exec,{labels['__interrupt_body_vblank']},{labels['__interrupt_body_vblank']})
 function verify()
  check(nmis>=3,'no delivered NMI')
  check(word({labels['interrupts']})==nmis,'user NMI count')
  check(word({labels['clock_frames']})==nmis,'library tick count')
- check(word({labels['console_map']})==222 and word({labels['console_map']+2048})==214,'console text')
+ check(word({labels['__console_map']})==222 and word({labels['__console_map']+2048})==214,'console text')
 end
 """
     report['console']=execute('console',rom,labels,lua,console=True)
     source=source.replace('printf("ok");','(void)*(const volatile unsigned char * __far)0x4210UL;*(volatile unsigned char * __far)0x4200UL=0x80;')
     _,rom,labels=c.compile_case('mmio',source,extra_objects=extra)
     lua=f"""
-emu.addMemoryCallback(function() nmis=nmis+1 end,emu.callbackType.exec,{labels['interrupt_body_vblank']},{labels['interrupt_body_vblank']})
+emu.addMemoryCallback(function() nmis=nmis+1 end,emu.callbackType.exec,{labels['__interrupt_body_vblank']},{labels['__interrupt_body_vblank']})
 function verify()
  check(nmis>=3,'no delivered NMI')
  check(word({labels['interrupts']})==nmis,'user NMI count')
@@ -633,7 +633,7 @@ int main(void){
 }
 """
     path,rom,labels=c.compile_case('byte-region',source)
-    body=path.with_suffix('.s').read_text().split('_copy_bytes:\n',1)[1].split('__size_copy_bytes',1)[0]
+    body=path.with_suffix('.s').read_text().split('copy_bytes:\n',1)[1].split('__size_copy_bytes',1)[0]
     assert body.count('sep #$20')==body.count('rep #$20')==1, body
     assert 'xba' not in body, body
     stores=[line.strip() for line in body.splitlines() if line.strip().startswith('sta ')]
@@ -661,7 +661,7 @@ int main(void)
 """
     path, rom, labels = c.compile_case('fixed-port-burst', source)
     if os.environ.get('ZICC_IR') == '1':
-        body = path.with_suffix('.s').read_text().split('_write_ports:\n', 1)[1].split('__size_write_ports', 1)[0]
+        body = path.with_suffix('.s').read_text().split('write_ports:\n', 1)[1].split('__size_write_ports', 1)[0]
         stores = re.findall(r'^    sta (f:\$7E600[024])$', body, re.M)
         assert stores == ['f:$7E6000', 'f:$7E6002', 'f:$7E6004'] * 4, body
     lua = f"""
@@ -677,7 +677,7 @@ emu.addMemoryCallback(function(address, value)
 end, emu.callbackType.write, 0x7e6000, 0x7e6004)
 emu.addMemoryCallback(function()
     require_value(count == 20, 'fixed port burst count')
-end, emu.callbackType.exec, {labels['main_exit']}, {labels['main_exit']})
+end, emu.callbackType.exec, {labels['__main_exit']}, {labels['__main_exit']})
 """
     report['fixed-port-burst'] = c.emulate(rom, labels, 0, extra_checks=lua)
 
@@ -697,14 +697,14 @@ int main(void){
 }
 """
     path,rom,labels=c.compile_case('bank-byte',source)
-    body=path.with_suffix('.s').read_text().split('_write_banks:\n',1)[1].split('__size_write_banks',1)[0]
+    body=path.with_suffix('.s').read_text().split('write_banks:\n',1)[1].split('__size_write_banks',1)[0]
     assert body.count('sep #$20')==body.count('rep #$20')==1, body
-    assert 'lda #$7E\n' in body and 'lda #.bankbyte(_far_data)\n' in body, body
-    assert 'txa' not in body and '.loword(_near_data)' not in body, body
+    assert 'lda #$7E\n' in body and 'lda #.bankbyte(far_data)\n' in body, body
+    assert 'txa' not in body and '.loword(near_data)' not in body, body
     report['bank-byte']=c.emulate(rom,labels,0,extra_checks=f"""
 emu.addMemoryCallback(function()
     require_value(emu.read(0x6002,emu.memType.snesWorkRam,false)=={labels['far_data']>>16},'linked bank byte')
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 """)
     source=r"""
 volatile unsigned counter=0x12feU;
@@ -721,7 +721,7 @@ int main(void){
 }
 """
     path,rom,labels=c.compile_case('register-countdown',source)
-    body=path.with_suffix('.s').read_text().split('_count_updates:\n',1)[1].split('__size_count_updates',1)[0]
+    body=path.with_suffix('.s').read_text().split('count_updates:\n',1)[1].split('__size_count_updates',1)[0]
     assert re.search(r'^    de[xy]\n    bne ', body, re.M), body
     expected=[]
     for before,after in zip(range(0x12fe,0x1301),range(0x12ff,0x1302)):
@@ -762,7 +762,7 @@ int main(void){
     for mode,flags in [('register',[]),('memory',['--no-loop-index-retention'])]:
         name='byte-countdown-'+mode
         path,rom,labels=c.compile_case(name,source,flags=flags)
-        body=path.with_suffix('.s').read_text().split('_count_byte_updates:\n',1)[1].split('__size_count_byte_updates',1)[0]
+        body=path.with_suffix('.s').read_text().split('count_byte_updates:\n',1)[1].split('__size_count_byte_updates',1)[0]
         assert bool(re.search(r'^    de[xy]\n    bne ', body, re.M)) == (mode == 'register'), body
         report[name]=c.emulate(rom,labels,0)
     source=r"""
@@ -790,11 +790,11 @@ int main(void){
         path,rom,labels=c.compile_case(name,source,flags=flags)
         asm=path.with_suffix('.s').read_text()
         for function in ('batch','odd_batch','long_batch'):
-            body=asm.split('_'+function+':\n',1)[1].split('__size_'+function,1)[0]
+            body=asm.split('\n'+function+':\n',1)[1].split('__size_'+function,1)[0]
             factor = {'batch': 4, 'long_batch': 16}.get(function, 1) if mode == 'unrolled' else 1
-            loads = re.findall(r'^    ld[axy] a:\.loword\(_counter\)$', body, re.M)
+            loads = re.findall(r'^    ld[axy] a:\.loword\(counter\)$', body, re.M)
             assert len(loads) == factor, body
-            assert body.count('sta a:.loword(_counter)') == factor, body
+            assert body.count('sta a:.loword(counter)') == factor, body
         lua = f"""
 local expected = {{}}
 local counter = {labels['counter']}
@@ -818,7 +818,7 @@ end
 emu.addMemoryCallback(function(a, v) access(false, a, v) end, emu.callbackType.read, counter, counter + 1)
 emu.addMemoryCallback(function(a, v) access(true, a, v) end, emu.callbackType.write, counter, counter + 1)
 emu.addMemoryCallback(function() require_value(index == #expected, 'countdown transfer count') end,
-                      emu.callbackType.exec, {labels['main_exit']}, {labels['main_exit']})
+                      emu.callbackType.exec, {labels['__main_exit']}, {labels['__main_exit']})
 """
         report[name] = c.emulate(rom, labels, 0, extra_checks=lua)
     negatives=[

@@ -24,7 +24,7 @@ def build(name, source, stage=1, extra_source=None, lto=False):
         sources.append(kernel)
     support.run([sys.executable, ROOT / 'tools/build-rom.py', *sources,
                  '--stage', str(stage), '-o', raw, *(['--lto'] if lto else [])], timeout=120)
-    labels = {name.removeprefix('_'): int(address, 16)
+    labels = {name.removeprefix('__id_'): int(address, 16)
               for address, name in re.findall(r'^al (\w+) \.(\S+)$',
                                                raw.with_suffix('.labels').read_text(), re.M)}
     rom = raw.with_suffix('.sfc')
@@ -69,10 +69,10 @@ local function text(a)
 end
 emu.addMemoryCallback(function()
     require_value(word({labels['evaluations']})==2,'assert operand evaluated once')
-    require_value(word({labels['_assert_line']})==75,'assert line')
-    require_value(text({labels['_assert_file']})=='assert-fixture.c','assert filename')
-    require_value(text({labels['_assert_expression']})=='++evaluations == 3','assert spelling')
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+    require_value(word({labels['__assert_line']})==75,'assert line')
+    require_value(text({labels['__assert_file']})=='assert-fixture.c','assert filename')
+    require_value(text({labels['__assert_expression']})=='++evaluations == 3','assert spelling')
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
         support.emulate(rom, labels, 0, extra_checks=checks, expected_abort=True)
 
@@ -452,24 +452,24 @@ int main(void){
         asm = path.with_suffix('.s')
         support.run([ROOT / 'build/zicc.exe', path, '-o', asm, '-I', ROOT / 'include'])
         text = asm.read_text()
-        named = text.split('_update_named:\n', 1)[1].split('__size_update_named', 1)[0]
-        assert '[__arith_lhs]' not in named and 'sta a:.loword(_indexed+$0006)' in named, named
-        packed_body = text.split('_pack_named:\n', 1)[1].split('__size_pack_named', 1)[0]
+        named = text.split('update_named:\n', 1)[1].split('__size_update_named', 1)[0]
+        assert '[__arith_lhs]' not in named and 'sta a:.loword(indexed+$0006)' in named, named
+        packed_body = text.split('pack_named:\n', 1)[1].split('__size_pack_named', 1)[0]
         assert 'fused adjacent bit-field stores' in packed_body, packed_body
         for name in ('pack_pair','pack_pair_initializers'):
-            body = text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+            body = text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
             assert body.count('shared packed bit-field payload') == 1, body
-        upper_body = text.split('_update_upper:\n', 1)[1].split('__size_update_upper', 1)[0]
+        upper_body = text.split('update_upper:\n', 1)[1].split('__size_update_upper', 1)[0]
         assert upper_body.count('    xba\n')==2 and '    pha\n' not in upper_body, upper_body
-        add = text.split('_add_upper:\n', 1)[1].split('__size_add_upper', 1)[0]
-        assert 'adc a:.loword(_packed_upper+$0000)' in add and 'cmp #$8000' in add, add
+        add = text.split('add_upper:\n', 1)[1].split('__size_add_upper', 1)[0]
+        assert 'adc a:.loword(packed_upper+$0000)' in add and 'cmp #$8000' in add, add
         assert 'lsr a' not in add, add
-        alias_body = text.split('_update_alias:\n', 1)[1].split('__size_update_alias', 1)[0]
+        alias_body = text.split('update_alias:\n', 1)[1].split('__size_update_alias', 1)[0]
         assert '[__arith_lhs]' not in alias_body, alias_body
         for name in ('multiply_bits','multiply_bits_reverse'):
-            body = text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+            body = text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
             assert 'two-bit word multiply' in body and '__mul16' not in body, body
-        signed = text.split('_multiply_signed_bits:\n', 1)[1].split('__size_multiply_signed_bits', 1)[0]
+        signed = text.split('multiply_signed_bits:\n', 1)[1].split('__size_multiply_signed_bits', 1)[0]
         assert '__mul16' in signed and 'two-bit word multiply' not in signed, signed
     invalid = {
         'bitfield-address': ('struct S{int a:1;} s;void f(void){&s.a;}', 'address of a bit-field'),

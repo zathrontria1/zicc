@@ -3,19 +3,19 @@
 .macpack longbranch
 .a16
 .i16
-.export _strspn, _strcspn, _strpbrk
+.export strspn, strcspn, strpbrk
 .include "common.inc"
 .segment "CODE"
 ; Membership loop shared by span and search functions. No external calls
-_strspn:
+strspn:
     enter
     lda #0
     bra span_setup
-_strcspn:
+strcspn:
     enter
     lda #1
     bra span_setup
-_strpbrk:
+strpbrk:
     enter
     lda #2
 span_setup:

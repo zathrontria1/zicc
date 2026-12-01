@@ -40,7 +40,7 @@ def emulate(name, rom, labels, text, returns, flushes, return_value=None, error=
     vram_font = b''.join(font[i:i + 16] + bytes(padding)
                          for padding in (48, 16) for i in range(0, len(font), 16))
     palette = (ROOT / 'assets/console/palette.bgr555').read_bytes()
-    nmi_entry = int.from_bytes(rom.read_bytes()[0xffea:0xffec] if len(rom.read_bytes()) >= 65536 and rom.read_bytes()[0xffd5] == 0x31 else rom.read_bytes()[0x7fea:0x7fec], 'little')
+    __nmi_entry = int.from_bytes(rom.read_bytes()[0xffea:0xffec] if len(rom.read_bytes()) >= 65536 and rom.read_bytes()[0xffd5] == 0x31 else rom.read_bytes()[0x7fea:0x7fec], 'little')
     # The sample waits forever after its final flush
     on_flush = f'if flush_returns=={flushes} then verify_completion() end' if return_value is None else ''
     lua = f'''
@@ -51,7 +51,7 @@ emu.addMemoryCallback(function(a,v) bgmode=v end,emu.callbackType.write,0x002105
 emu.addMemoryCallback(function(a,v) setini=v end,emu.callbackType.write,0x002133)
 emu.addMemoryCallback(function()
  output=output..string.char(emu.getState()['cpu.x']&255)
-end,emu.callbackType.exec,{labels['console_putc']},{labels['console_putc']})
+end,emu.callbackType.exec,{labels['__console_putc']},{labels['__console_putc']})
 local frames,printf_returns,flush_returns,flush_dmas,nmis=0,0,0,0,0
 local enables,acks=0,0
 local vaddr=0
@@ -69,14 +69,14 @@ end
 local function byte(address,kind) return emu.read(kind==emu.memType.snesWorkRam and (address&0x1ffff) or address,kind,false) end
 emu.addMemoryCallback(function()
  for i=0,12287 do emu.write(i,0xff,emu.memType.snesVideoRam,false) end
-end,emu.callbackType.exec,{labels['console_init']},{labels['console_init']})
+end,emu.callbackType.exec,{labels['__console_init']},{labels['__console_init']})
 local function verify_abi(s,message,y)
  check((y==false or s['cpu.y']==(y or 0x5a3c)) and s['cpu.d']==0 and s['cpu.dbr']==0x7e,message..' preserved registers')
  check((s['cpu.ps'] & 0x3c)==4,message..' width/interrupt flags')
 end
 emu.addMemoryCallback(function()
  nmis=nmis+1
-end,emu.callbackType.exec,{nmi_entry},{nmi_entry})
+end,emu.callbackType.exec,{__nmi_entry},{__nmi_entry})
 emu.addMemoryCallback(function()
  if entered then return end
  entered=true
@@ -84,7 +84,7 @@ emu.addMemoryCallback(function()
  local s=emu.getState()
  check(s['cpu.a']==0 and s['cpu.x']==0 and s['cpu.y']==0,'startup registers')
  check(s['cpu.sp']==0x04fc and s['cpu.d']==0 and s['cpu.dbr']==0x7e,'startup environment')
- for i=0,4095 do check(byte({labels['console_map']}+i,emu.memType.snesWorkRam)==0,'initial map') end
+ for i=0,4095 do check(byte({labels['__console_map']}+i,emu.memType.snesWorkRam)==0,'initial map') end
  s['cpu.y']=0x5a3c
  emu.setState(s)
 end,emu.callbackType.exec,{labels['main']},{labels['main']})
@@ -133,7 +133,7 @@ emu.addMemoryCallback(function(address,value)
   check(value==1,'DMA channel selection')
   check((byte(0x4212,emu.memType.snesMemory)&0x80)~=0,'DMA outside VBlank')
   local size=emu.read16(0x4305,emu.memType.snesMemory,false)
-  local source=emu.read16(0x4302,emu.memType.snesMemory,false)-{labels['console_map']&65535}
+  local source=emu.read16(0x4302,emu.memType.snesMemory,false)-{labels['__console_map']&65535}
   check(size>0 and size%64==0 and source>=0 and source%64==0 and source+size<=4096,'dirty row DMA range')
   check(byte(0x4304,emu.memType.snesMemory)==0x7f,'DMA source bank')
   check(vaddr==0x3000+source//2,'DMA VRAM destination')
@@ -150,10 +150,10 @@ verify_completion=function()
  check(s['cpu.sp']=={1279 if return_value is not None else 1276},'caller stack cleanup')
  check(enables==1 and acks==1,'console NMI enablement')
  check(printf_returns==#printf_expected,'printf return callbacks')
- check(emu.read16((({labels['console_error']})&0x1ffff),emu.memType.snesWorkRam,false)=={error},'console error')
- check(emu.read16((({labels['console_cursor']})&0x1ffff),emu.memType.snesWorkRam,false)=={cursor},'cursor')
+ check(emu.read16((({labels['__console_error']})&0x1ffff),emu.memType.snesWorkRam,false)=={error},'console error')
+ check(emu.read16((({labels['__console_cursor']})&0x1ffff),emu.memType.snesWorkRam,false)=={cursor},'cursor')
  for i=0,4095 do
-  check(byte({labels['console_map']}+i,emu.memType.snesWorkRam)==expected[i+1],'WRAM tilemap byte '..i)
+  check(byte({labels['__console_map']}+i,emu.memType.snesWorkRam)==expected[i+1],'WRAM tilemap byte '..i)
  end
  local font={lua_array(vram_font)}
  for i=0,12287 do check(byte(i,emu.memType.snesVideoRam)==font[i+1],'font byte '..i) end
@@ -163,13 +163,13 @@ verify_completion=function()
     if return_value is not None:
         lua += f"check(s['cpu.a']=={return_value & 0xffff},'main result')\n"
     lua += 'end\n'
-    main_exit = labels['main_exit']
+    __main_exit = labels['__main_exit']
     if return_value is not None:
-        lua += f'emu.addMemoryCallback(verify_completion,emu.callbackType.exec,{main_exit},{main_exit})\n'
+        lua += f'emu.addMemoryCallback(verify_completion,emu.callbackType.exec,{__main_exit},{__main_exit})\n'
     else:
         lua += f'''emu.addMemoryCallback(function()
  check(false,'prompt returned from main')
-end,emu.callbackType.exec,{main_exit},{main_exit})
+end,emu.callbackType.exec,{__main_exit},{__main_exit})
 '''
     lua += f'''
 emu.addEventCallback(function()
@@ -221,7 +221,7 @@ def main():
     report = {}
     labels = support.symbols(ROOT / 'build/prompt.sym')
     # Execution probes use raw linker labels, including internal DMA markers
-    labels.update({name.removeprefix('_'): int(address, 16)
+    labels.update({name.removeprefix('__id_'): int(address, 16)
                    for address, name in re.findall(r'^al (\w+) \.(\S+)$',
                        (ROOT/'build/prompt.labels').read_text(), re.M)})
     report['prompt'] = emulate('prompt',ROOT / 'build/prompt.sfc',labels,'> ',[2],1,screenshot=True)

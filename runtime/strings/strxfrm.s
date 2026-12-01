@@ -3,11 +3,11 @@
 .macpack longbranch
 .a16
 .i16
-.export _strxfrm
+.export strxfrm
 .include "common.inc"
 .segment "CODE"
 ; C locale transform is the identity. Return full length even if truncated
-_strxfrm:
+strxfrm:
     enter
     argument __dp_scratch+4,21
     lda 25+LIBC_RETURN_EXTRA,s

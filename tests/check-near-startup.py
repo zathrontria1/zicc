@@ -18,7 +18,7 @@ spec.loader.exec_module(builder)
 
 
 def labels(path):
-    return {name: int(address, 16) for address, name in
+    return {name.removeprefix('__id_'): int(address, 16) for address, name in
             re.findall(r'^al (\w+) \.(\S+)$', path.read_text(), re.M)}
 
 
@@ -54,7 +54,7 @@ def record(rom, output, label_file=None):
             (0x201, 0), (0x207, 0), (0x21b, 165), (0x10000, 18),
             (0x12345, 126), (0x1ffff, 52))))
         checks.append('for i=0x10001,0x1fffe do check(i,126) end')
-    near_done = symbols.get('ram_cleared', symbols['data_copied'])
+    near_done = symbols.get('__ram_cleared', symbols['data_copied'])
     script = '''
 local wram=emu.memType.snesWorkRam
 local function poke(at,v) emu.write(at,v,wram) end
@@ -70,7 +70,7 @@ local start, reset, near_clocks
 emu.addMemoryCallback(function()
   reset=emu.getState().masterClock
   {chr(10).join(seed)}
-end,emu.callbackType.exec,{symbols['reset_entry']},{symbols['reset_entry']})
+end,emu.callbackType.exec,{symbols['__reset_entry']},{symbols['__reset_entry']})
 emu.addMemoryCallback(function()
   start=emu.getState().masterClock
 end,emu.callbackType.exec,{symbols['__initialize_extra_ram']},{symbols['__initialize_extra_ram']})
@@ -165,11 +165,11 @@ def fixture(output):
 .setcpu "65816"
 .include "runtime/startup-dma.inc"
 .import __initialize_extra_ram
-.export reset_entry, data_copied, fixture_done, startup_zero
+.export __reset_entry, data_copied, fixture_done, __startup_zero
 .segment "FIXTURE"
 .a8
 .i8
-reset_entry:
+__reset_entry:
     sei
     clc
     xce
@@ -183,7 +183,7 @@ reset_entry:
 data_copied:
 fixture_done:
     bra fixture_done
-startup_zero:
+__startup_zero:
     .byte 0
 .segment "FULL"
     .byte $12

@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isalpha
-_isalpha:
+.export isalpha
+isalpha:
     txa
     cmp #65
     bcc :+

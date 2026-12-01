@@ -44,15 +44,15 @@ def main():
         ret='rtl' if stage==4 else 'rts'
         rows=CASES
         lines=['.setcpu "65816"','.a16','.i16','.importzp __arith_lhs',
-               '.import __dsqrt','.export _sqrt_probe, _sqrt_after', '.segment "CODE"', '_sqrt_probe:', 'phy']
+               '.import __dsqrt','.export sqrt_probe, sqrt_after', '.segment "CODE"', 'sqrt_probe:', 'phy']
         for value in rows:
             for offset in (0,2,4,6):lines += [f'lda #${(value>>(offset*8))&65535:04x}',f'sta z:__arith_lhs+{offset}']
-            lines += ['ldx #$1234','ldy #$5aa5',call,'jsr .loword(_sqrt_after)']
-        lines += ['lda #0','ply',ret,'_sqrt_after:','rts']
+            lines += ['ldx #$1234','ldy #$5aa5',call,'jsr .loword(sqrt_after)']
+        lines += ['lda #0','ply',ret,'sqrt_after:','rts']
         driver=c.OUT/f'driver-{stage}.s';driver.write_text('\n'.join(lines)+'\n')
         raw=c.OUT/f'sqrt-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',driver,'--stage',str(stage),'-o',raw],timeout=300)
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         checks=f'''
 local expected={{{expected}}};local calls=0
@@ -63,7 +63,7 @@ emu.addMemoryCallback(function()
  require_value(s['cpu.x']==0x1234 and s['cpu.y']==0x5aa5 and got==expected[calls],
   'sqrt '..calls..' got '..got..' expected '..tostring(expected[calls]))
 end,emu.callbackType.exec,{sy['sqrt_after']},{sy['sqrt_after']})
-emu.addMemoryCallback(function()require_value(calls=={len(rows)},'sqrt call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()require_value(calls=={len(rows)},'sqrt call count')end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
         c.emulate(rom,sy,0,extra_checks=checks,timeout_seconds=120)
     public=c.OUT/'public.c'
@@ -86,9 +86,9 @@ int main(void){
         for name,path in (('public',public),('narrow',narrow)):
             raw=c.OUT/f'{name}-{stage}.raw'
             c.run([sys.executable,ROOT/'tools/build-rom.py',path,'--stage',str(stage),'-o',raw],timeout=300)
-            sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-            if name=='public':assert '_dsqrt' in sy and 'sqrt' in sy
-            else:assert '_dsqrt' not in sy and 'sqrt' not in sy
+            sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+            if name=='public':assert '__dsqrt' in sy and 'sqrt' in sy
+            else:assert '__dsqrt' not in sy and 'sqrt' not in sy
             rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
             c.emulate(rom,sy,0)
     print(f'PASS: {len(CASES)} exact binary64 square roots, stages 1/2/3/4')

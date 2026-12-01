@@ -259,7 +259,7 @@ for start in range(8):
                ''.join(f'if(data[{k}]!={v})return 22;' for k,v in enumerate(values)))
 SOURCE=SOURCE.replace('int main(void){',NESTED+'\nint main(void){').replace(' frame_only();','\n'+'\n'.join(checks)+'\n frame_only();')
 
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'retention-host.c';host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)
@@ -273,7 +273,7 @@ def main():
   # A byte result can share scratch with an older word whose high byte is still set
   dirty_scratch = f"""
 emu.addMemoryCallback(function()
-    emu.write({labels['_arith_lhs'] + 1}, 0x5a, emu.memType.snesWorkRam)
+    emu.write({labels['__arith_lhs'] + 1}, 0x5a, emu.memType.snesWorkRam)
 end, emu.callbackType.exec, {labels['lookup_pair']}, {labels['lookup_pair']})
 """
   c.emulate(rom,labels,0,extra_checks=dirty_scratch)
@@ -288,10 +288,10 @@ end, emu.callbackType.exec, {labels['lookup_pair']}, {labels['lookup_pair']})
    assert '; retained loop indices: X=stride 3' in body(assembly,'rom_struct_sum'),body(assembly,'rom_struct_sum')
    mixed=body(assembly,'mixed_cursor_loop')
    assert '; retained loop indices: X=stride 3, Y=counter' in mixed,mixed
-   assert '; retained y-cursor: _data+$0000 -> __arith_lhs+' in mixed,mixed
+   assert '; retained y-cursor: data+$0000 -> __arith_lhs+' in mixed,mixed
    assert '),y\n' in mixed,mixed
    y_rom=body(assembly,'y_rom_stores')
-   assert '; retained loop indices: Y=stride 4, X free' in y_rom and 'a:.loword(_data+$0042),y' in y_rom,y_rom
+   assert '; retained loop indices: Y=stride 4, X free' in y_rom and 'a:.loword(data+$0042),y' in y_rom,y_rom
    y5_ptr=body(assembly,'y5_ptr_cursor')
    assert '; retained loop indices: Y=stride 4, X free' in y5_ptr and 'lda (__arith_lhs+' in y5_ptr and 'inc z:__arith_lhs+' in y5_ptr,y5_ptr
    asc_cd=body(assembly,'char_countdown_asc')

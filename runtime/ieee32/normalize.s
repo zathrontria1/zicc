@@ -9,8 +9,8 @@ ma = __arith_lhs+14
 mb = __arith_lhs+18
 
 .segment "CODE"
-.export ieee32_normalize_ab
-ieee32_normalize_ab:
+.export __ieee32_normalize_ab
+__ieee32_normalize_ab:
     lda z:ma+1                   ; bit 23 is the sign of this word
     bmi normalize_b
     ; A zero high word allows an exact byte shift towards bit 23
@@ -27,7 +27,7 @@ ieee32_normalize_ab:
     sec
     sbc #8
     sta z:ea
-    bra ieee32_normalize_ab
+    bra __ieee32_normalize_ab
 normalize_ab_bit:
     asl z:ma
     rol z:ma+2

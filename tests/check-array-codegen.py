@@ -313,8 +313,8 @@ int main(void){
 
 def check_word_fill():
     assembly = (OUT / 'word_fill_edges.s').read_text()
-    fill = assembly.split('_fill_middle:\n', 1)[1].split('__size_fill_middle', 1)[0]
-    observed = assembly.split('_fill_observed:\n', 1)[1].split('__size_fill_observed', 1)[0]
+    fill = assembly.split('fill_middle:\n', 1)[1].split('__size_fill_middle', 1)[0]
+    observed = assembly.split('fill_observed:\n', 1)[1].split('__size_fill_observed', 1)[0]
 
     assert '#$9191' in fill and fill.count('),x\n') >= 4, fill
     assert '#$8181' not in observed and '    sep #$20\n' in observed, observed
@@ -334,11 +334,11 @@ def check_guarded_scans():
     unguarded = ('changes_predicate', 'raw_update') if strict_ir else ('changes_predicate',)
 
     for name in guarded:
-        body = assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        body = assembly.split('\n' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
         assert re.search(r'    (?:cmp|cpx|cpy) #\$0081', body), body
 
     for name in unguarded:
-        body = assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        body = assembly.split('\n' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
         assert not re.search(r'    (?:cmp|cpx|cpy) #\$0081', body), body
     support.emulate(rom, labels, 0)
 
@@ -348,7 +348,7 @@ def check_near_rows():
     objects = [ROOT / 'build' / (name + '.o') for name in ('arithmetic', 'integers', 'ieee_engine')]
     _, rom, labels = support.compile_case('near_rows', source, extra_objects=objects)
     assembly = (OUT / 'near_rows.s').read_text()
-    addresses = assembly.split('\n_record_addresses:\n', 1)[1].split('__size_record_addresses', 1)[0]
+    addresses = assembly.split('\nrecord_addresses:\n', 1)[1].split('__size_record_addresses', 1)[0]
 
     # Adjacent results can advance the first pointer across the 16-bit boundary
     assert addresses.count('    adc #') <= 1, addresses
@@ -361,9 +361,9 @@ def check_cursor_limits():
     assembly = (OUT / 'cursor_limits.s').read_text()
 
     for name, shared in (('scan_changing', False), ('scan_fixed', True), ('scan_stable', True)):
-        body = assembly.split('\n_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+        body = assembly.split('\n' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
         # A shared index either rebuilds the output address or, inside the object, stores off the symbol
-        shared_index = '    adc #.loword(_outputs)' in body or '    sta a:.loword(_outputs),x' in body
+        shared_index = '    adc #.loword(outputs)' in body or '    sta a:.loword(outputs),x' in body
         assert shared_index == shared, body
 
     support.emulate(rom, labels, 0)
@@ -393,11 +393,11 @@ def main():
  offsets = [int(offset, 16) for value, offset in stores]
  assert offsets[0] in (1, 2) and offsets == [offsets[0] + n for n in (0, 2, 4)], assembly
  support.emulate(rom,labels,0)
- advance=(OUT/'indirect_updates.s').read_text().split('_advance:\n',1)[1].split('__size_advance',1)[0]
+ advance=(OUT/'indirect_updates.s').read_text().split('advance:\n',1)[1].split('__size_advance',1)[0]
  update_memory = r'lda ([az]:\$[0-9A-F]+,x)\n    inc \1\n    inc \1'
  update_in_a = r'lda ([az]:\$[0-9A-F]+,x)\n    inc a\n    inc a\n    sta \1\n    dec a\n    dec a'
  assert re.search(update_memory, advance) or re.search(update_in_a, advance), advance
- local=(OUT/'local_byte_displacement.s').read_text().split('_write_byte:\n',1)[1].split('__size_write_byte',1)[0]
+ local=(OUT/'local_byte_displacement.s').read_text().split('write_byte:\n',1)[1].split('__size_write_byte',1)[0]
  direct_frame = (re.search(r'    tya\n    clc\n    adc a:\$[0-9A-F]+,y\n    tax\n', local)
                  and re.search(r'    sta a:\$(?!0000)[0-9A-F]{4},x', local))
  cached_base = re.search(r'    tsc\n    clc\n    adc #\$([0-9A-F]+)\n    sta (z:[^\n]+)', local)
@@ -424,9 +424,9 @@ def main():
   flags=['--no-loop-index-retention','--no-index-elimination','--no-dp-homes','--no-stack-frames']
   if disabled:flags.append('--no-line-passes')
   path,rom,labels=support.compile_case(f'dead_cursor_steps_{int(disabled)}',source,flags=flags)
-  loop=path.with_suffix('.s').read_text().split('_loops:\n',1)[1].split('__size_loops',1)[0]
+  loop=path.with_suffix('.s').read_text().split('loops:\n',1)[1].split('__size_loops',1)[0]
   cursor=re.search(r'; strength cursor a\[i\], stride 2, frame \$([0-9A-F]+)',loop)
-  prefix, tail = loop.split('jsr .loword(_read_last)', 1)
+  prefix, tail = loop.split('jsr .loword(read_last)', 1)
   if cursor:
    assert ('sta a:$' + cursor[1] + ',y' in tail) == disabled, loop
   else:
@@ -438,43 +438,43 @@ def main():
    assert '    adc a:$0000,x\n' in tail, loop
   support.emulate(rom,labels,0)
  transfers=(OUT/'indirect_long_transfers.s').read_text()
- fields=transfers.split('\n_field_transfer:\n',1)[1].split('__size_field_transfer',1)[0]
+ fields=transfers.split('\nfield_transfer:\n',1)[1].split('__size_field_transfer',1)[0]
  # Each overlapping copy captures both words from X before writing either word through Y
  shared = r'lda a:\$[0-9A-F]+,x\n    pha\n    lda a:\$[0-9A-F]+,x\n' \
           r'(?:    ldy [^\n]+\n)?    sta a:\$[0-9A-F]+,y\n    pla\n    sta a:\$[0-9A-F]+,y'
  assert len(re.findall(shared, fields)) == 2, fields
  for name in ('scale','shift'):
-  part=transfers.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  part=transfers.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   assert re.search(r'lda [az]:\$[0-9A-F]+,x\n    asl a\n    sta .*\n    lda [az]:\$[0-9A-F]+,x\n    rol a\n    sta ',part),part
- pair=transfers.split('\n_double_pair:\n',1)[1].split('__size_double_pair',1)[0]
+ pair=transfers.split('\ndouble_pair:\n',1)[1].split('__size_double_pair',1)[0]
  assert pair.count('    asl a:$0000,x\n    rol a:$0002,x\n')==2,pair
  subscript=(OUT/'assigned_subscript.s').read_text()
  for name in ('private_index','folded_updates'):
-  assigned=subscript.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  assigned=subscript.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   assert not re.search(r'\b(?:lda|sta) [az]:\$[0-9A-F]+,x',assigned),assigned
  tables=(OUT/'pointer_table.s').read_text()
- def table(name):return tables.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+ def table(name):return tables.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
  backward_branch = (r'^(\w+) = \*\n.*?^    (?:b(?:cc|cs|eq|ne|mi|pl|vc|vs|ra|rl)|jmp) '
                     r'(?:\.loword\()?\1(?:\)|$)')
  fixed = table('fixed_table')
  assert not re.search(backward_branch, fixed, re.M | re.S) and '    tsc\n' not in fixed, fixed
  for name in ('dynamic_table', 'escaped_table'):
   assert re.search(backward_branch, table(name), re.M | re.S), table(name)
- fill=(OUT/'parallel_fill.s').read_text().split('\n_fill_pair:\n',1)[1].split('__size_fill_pair',1)[0]
+ fill=(OUT/'parallel_fill.s').read_text().split('\nfill_pair:\n',1)[1].split('__size_fill_pair',1)[0]
  frame_store = r'\s+sta (?:a:\$[0-9A-F]+,y|\d+,s)'
  assert not re.search(backward_branch, fill, re.M | re.S), fill
  assert all(re.search(rf'lda #\${i:04X}' + frame_store, fill) for i in range(1, 8)), fill
- assert 'jsr .loword(_check_fill)' in fill, fill
- wide=(OUT/'parallel_fill.s').read_text().split('\n_fill_wide:\n',1)[1].split('__size_fill_wide',1)[0]
- assert not re.search(backward_branch, wide, re.M | re.S) and 'jsr .loword(_check_wide_fill)' in wide, wide
- scan=(OUT/'fixed_scan.s').read_text().split('\n_scan:\n',1)[1].split('__size_scan',1)[0]
- assert 'loop lowering:' not in scan and scan.count('jsr .loword(_hit)')==4,scan
- ordered=(OUT/'fixed_scan.s').read_text().split('\n_ordered_scan:\n',1)[1].split('__size_ordered_scan',1)[0]
+ assert 'jsr .loword(check_fill)' in fill, fill
+ wide=(OUT/'parallel_fill.s').read_text().split('\nfill_wide:\n',1)[1].split('__size_fill_wide',1)[0]
+ assert not re.search(backward_branch, wide, re.M | re.S) and 'jsr .loword(check_wide_fill)' in wide, wide
+ scan=(OUT/'fixed_scan.s').read_text().split('\nscan:\n',1)[1].split('__size_scan',1)[0]
+ assert 'loop lowering:' not in scan and scan.count('jsr .loword(hit)')==4,scan
+ ordered=(OUT/'fixed_scan.s').read_text().split('\nordered_scan:\n',1)[1].split('__size_ordered_scan',1)[0]
  if os.environ.get('ZICC_IR') == '1':
-  assert ordered.count('jsr .loword(_remember)') == 3, ordered
- selects=(OUT/'fixed_scan.s').read_text().split('\n_select_two:\n',1)[1].split('__size_select_two',1)[0]
- assert 'loop lowering:' not in selects and '_inputs+$0002' in selects and '_inputs+$0004' in selects,selects
- walk=(OUT/'pointer_scan.s').read_text().split('\n_walk:\n',1)[1].split('__size_walk',1)[0]
+  assert ordered.count('jsr .loword(remember)') == 3, ordered
+ selects=(OUT/'fixed_scan.s').read_text().split('\nselect_two:\n',1)[1].split('__size_select_two',1)[0]
+ assert 'loop lowering:' not in selects and 'inputs+$0002' in selects and 'inputs+$0004' in selects,selects
+ walk=(OUT/'pointer_scan.s').read_text().split('\nwalk:\n',1)[1].split('__size_walk',1)[0]
  cursor = re.search(r'lda \((__arith_[a-z]+(?:\+[0-9]+)?)\)', walk)
  direct_page_scan = False
  if cursor:
@@ -483,10 +483,10 @@ def main():
   in_a = f'    lda {home}\n    inc a\n    inc a\n    sta {home}\n    cpy {home}\n'
   direct_page_scan = (in_memory in walk or in_a in walk) and re.search(backward_branch, walk, re.M | re.S)
  assert '; loop lowering: register pointer scan' in walk or direct_page_scan, walk
- assert 'jsr .loword(_note)' in walk, walk
+ assert 'jsr .loword(note)' in walk, walk
  pair=(OUT/'near_word_pair.s').read_text()
  for name,operation in (('sum_row','adc'),('reverse_pair','sbc'),('separate_pair',None),('volatile_pair',None)):
-  body=pair.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  body=pair.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   if name == 'reverse_pair' and 'sbc a:$0000,x' not in body:
    # The indirect subtraction must use the original base saved before X advances
    saved_base = r'    stx z:(__arith_[a-z]+(?:\+[0-9]+)?)\n'
@@ -503,10 +503,10 @@ def main():
  xasm=(OUT/'x_address_shapes.s').read_text()
  if '    tsx\n' in xasm:
   for displacement in (2, 4):
-   assert ('jsr .loword(_next_value)\n    tsx\n' + '    inx\n' * displacement +
-           '    jsr .loword(_probe)') in xasm, xasm
+   assert ('jsr .loword(next_value)\n    tsx\n' + '    inx\n' * displacement +
+           '    jsr .loword(probe)') in xasm, xasm
   base = re.search(r'    tsc\n    clc\n    adc #\$0006\n    sta (z:[^\n]+)', xasm)
-  assert base and xasm.count('    ldx ' + base[1] + '\n    jsr .loword(_probe)') == 2, xasm
+  assert base and xasm.count('    ldx ' + base[1] + '\n    jsr .loword(probe)') == 2, xasm
  else:
   assert '    tyx\n    inx\n' in xasm
   assert '    tyx\n    inx\n    inx\n    inx\n' in xasm

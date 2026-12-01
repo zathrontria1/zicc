@@ -1,4 +1,4 @@
-; Binary64 natural logarithm. _log takes an eight-byte stack argument and
+; Binary64 natural logarithm. log takes an eight-byte stack argument and
 ; returns in __arith_lhs+0..7; __dlog uses that slot for input and output
 ; Native A16/X16, D=0, DBR=$7E. Y/D/DBR preserved; A/X/flags and arithmetic
 ; scratch clobbered. A reduced atanh series uses binary64 arithmetic; this
@@ -9,7 +9,7 @@
 .i16
 .importzp __arith_lhs
 .import __dadd, __dsub, __dmul, __ddiv, __sfloat64_32
-.export _log, __dlog
+.export log, __dlog
 L=__arith_lhs
 V=1
 Z=9
@@ -43,7 +43,7 @@ FRAME=44
     .endrepeat
 .endmacro
 .segment "CODE"
-_log:
+log:
     phy
     lda 5,s
     sta z:L

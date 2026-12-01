@@ -99,7 +99,7 @@ def main():
     support.run=baseline;_,br,bl=support.compile_case(name+'-baseline',source,extra_objects=extra,flags=['--no-inline']);support.emulate(br,bl,0)
    finally:support.run=original
   print('PASS shared element '+name,flush=True)
- def body(text,name):return text.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+ def body(text,name):return text.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
  assembly=(OUT/'shapes.s').read_text();shared=body(assembly,'shared')
  check_shared_address(shared, 3, {0, 4, 6})
  assert 'lda a:$0002,x' not in shared # a is at offset zero here

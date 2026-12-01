@@ -35,7 +35,7 @@ def main():
     support.emulate(rom, symbols, 0)
     assembly = (OUT/'semantics.s').read_text()
     for name in ('MODE_NEG','LOW','HIGH','MODE_COUNT','CHOICE'):
-        assert not re.search(r'^_'+name+r':', assembly, re.M), name
+        assert not re.search(r'^'+name+r':', assembly, re.M), name
     host = OUT/'reference.exe'
     support.run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/W4','/O2','/wd4127',
                          '/Fo'+str(OUT/'reference.obj'),'/Fe'+str(host),path])

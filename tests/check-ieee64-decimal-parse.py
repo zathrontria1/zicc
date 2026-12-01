@@ -58,7 +58,7 @@ def main():
     _, plain, _ = c.compile_case('plain', 'int main(void){return 0;}')
     _, archive, labels = c.compile_case('archive', 'int main(void){return 0;}', extra_objects=[ROOT/'build/libc.a'])
     assert plain.read_bytes() == archive.read_bytes()
-    assert '_ieee64_parse_decimal' not in labels
+    assert '__ieee64_parse_decimal' not in labels
     source = c.OUT/'main.c'
     source.write_text('int parse_probe(void);int main(void){return parse_probe();}\n')
     # Keep exceptionally long exact midpoint subjects separate from short cases
@@ -70,22 +70,22 @@ def main():
         ret = 'rtl' if stage == 4 else 'rts'
         for batch, rows in enumerate(batches):
             lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                     '.import __ieee64_parse_decimal, _errno',
-                     '.export _parse_probe, _parse_after, _parsed_end',
-                     '.segment "BSS"', '_parsed_end: .res 4', '.segment "CODE"', '_parse_probe:', 'phy']
+                     '.import __ieee64_parse_decimal, errno',
+                     '.export parse_probe, parse_after, parsed_end',
+                     '.segment "BSS"', 'parsed_end: .res 4', '.segment "CODE"', 'parse_probe:', 'phy']
             for i, _ in enumerate(rows):
-                lines += ['lda #42', 'sta a:.loword(_errno)', f'pea .bankbyte(_text_{i})',
-                          f'pea .loword(_text_{i})', 'lda #.loword(_parsed_end)',
-                          'ldy #$5aa5', call, 'jsr .loword(_parse_after)',
+                lines += ['lda #42', 'sta a:.loword(errno)', f'pea .bankbyte(text_{i})',
+                          f'pea .loword(text_{i})', 'lda #.loword(parsed_end)',
+                          'ldy #$5aa5', call, 'jsr .loword(parse_after)',
                           'tsc', 'clc', 'adc #4', 'tcs']
-            lines += ['lda #0', 'ply', ret, '_parse_after:', 'rts', '.segment "RODATA"']
+            lines += ['lda #0', 'ply', ret, 'parse_after:', 'rts', '.segment "RODATA"']
             for i, (text, _, _, _) in enumerate(rows):
-                lines += [f'.export _text_{i}', f'_text_{i}: .asciiz "{text}"']
+                lines += [f'.export text_{i}', f'text_{i}: .asciiz "{text}"']
             driver = c.OUT/f'driver-{stage}-{batch}.s'
             driver.write_text('\n'.join(lines)+'\n')
             raw = c.OUT/f'parse-{stage}-{batch}.raw'
             c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--assembly', driver, '--stage', str(stage), '-o', raw], timeout=120)
-            sy = {n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+            sy = {n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
             rom = raw.with_suffix('.sfc')
             c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
             entries = ','.join('{0x%016x,%d,%d}'%(value, sy[f'text_{i}']+end, errno) for i,(_,end,value,errno) in enumerate(rows))
@@ -99,7 +99,7 @@ emu.addMemoryCallback(function()
  require_value(s['cpu.y']==0x5aa5 and got==e[1],'parse bits/Y '..calls..' got '..got..' expected '..e[1])
  require_value(p==e[2] and w({sy['errno']&0x1ffff})==e[3],'parse end/errno '..calls..' end '..p..' expected '..e[2])
 end,emu.callbackType.exec,{sy['parse_after']},{sy['parse_after']})
-emu.addMemoryCallback(function()require_value(calls=={len(rows)},'parse call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()require_value(calls=={len(rows)},'parse call count')end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
             c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=120)
     print(f'PASS: {len(CASES)} binary64 decimal parsing cases, '+(f'stage {args.stage}' if args.stage else 'stages 1/2/3/4'))

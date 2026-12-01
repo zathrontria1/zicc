@@ -10,7 +10,7 @@ from mesen_core import Core,SnesConfig
 
 def symbols(stem):
     return {alias:int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)
-            for alias in (n,n.removeprefix('_'))}
+            for alias in (n,n)}
 
 def execute(stem,region):
     sy=symbols(stem);meta=json.loads(stem.with_suffix('.json').read_text());home=OUT/stem.name/region
@@ -82,7 +82,7 @@ end,emu.callbackType.exec,{sy['literal_'+kind]&65535},{sy['literal_'+kind]&65535
  {'assert(fallback>0,"source bank fallback")' if meta['expect_fallback'] else ''}
  {'assert(hit.brk>0 and hit.cop>0,"software interrupt coverage")' if meta['traps'] else ''}
  emu.log('PASS {region} nmi='..hit.nmi..' irq='..hit.irq..' mvn-nmi='..mvn_hit.nmi..' mvn-irq='..mvn_hit.irq..' fallback='..fallback);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     core=Core(home)
     try:
@@ -109,7 +109,7 @@ def main():
             if traps and Path(cmd[0]).name=='ca65.exe' and Path(cmd[-1]).name==name+'.s':
                 path=Path(cmd[-1]);text=path.read_text()
                 for target in ('literal_copy','tiny_copy'):
-                    start=text.index('_'+target+':\n');end=text.index('__size_'+target,start)
+                    start=text.index('\n'+target+':\n');end=text.index('__size_'+target,start)
                     body=text[start:end];body=re.sub(r'(?m)^(    [a-z]{3}(?: [^\n]*)?)$',r'    .byte $00,$00\n    .byte $02,$00\n\1',body)
                     text=text[:start]+body+text[end:]
                 path.write_text(text)
@@ -119,22 +119,22 @@ def main():
         if traps:case=case.replace('i<4000','i<128')
         c.compile_case(name,case,extra_objects=[helper,ROOT/'build/libc.a',ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
         assembly=stem.with_suffix('.s').read_text()
-        body=lambda n:assembly.split('_'+n+':\n',1)[1].split('__size_'+n,1)[0]
+        body=lambda n:assembly.split('\n'+n+':\n',1)[1].split('__size_'+n,1)[0]
         dynamic = body('dynamic_copy')
-        assert re.search(r'^    (?:jsr|jmp) \.loword\(_strcpy\)$', dynamic, re.M), dynamic
+        assert re.search(r'^    (?:jsr|jmp) \.loword\(strcpy\)$', dynamic, re.M), dynamic
         if mode=='optimized':
             large = body('literal_copy')
             tiny = body('tiny_copy')
-            assert re.search(r'mvn #\.bankbyte\(str_\w+\), #\$7E', large) and '#$001E' in large, large
-            assert 'jsr .loword(_strcpy)' in large, large
-            assert tiny.count('lda f:str_') == 3 and 'jsr .loword(_strcpy)' not in tiny, tiny
+            assert re.search(r'mvn #\.bankbyte\(__str_\w+\), #\$7E', large) and '#$001E' in large, large
+            assert 'jsr .loword(strcpy)' in large, large
+            assert tiny.count('lda f:__str_') == 3 and 'jsr .loword(strcpy)' not in tiny, tiny
         else:
             for function in ('literal_copy', 'tiny_copy'):
-                assert 'jsr .loword(_strcpy)' in body(function) and 'mvn ' not in body(function)
+                assert 'jsr .loword(strcpy)' in body(function) and 'mvn ' not in body(function)
         if banked:
             sy=symbols(stem);target='literal_copy' if layout=='large-edge' else 'tiny_copy'
-            literal=re.search(r'(str_\w+_\d+)',body(target))[1]
-            offset=sy[literal]-min(v for n,v in sy.items() if n.startswith('str_'))
+            literal=re.search(r'(__str_\w+_\d+)',body(target))[1]
+            offset=sy[literal]-min(v for n,v in sy.items() if n.startswith('__str_'))
             runbase=(0x7efff0 if layout=='large-edge' else 0x7effff)-offset
             cfg=(ROOT/'linker/lorom32.cfg').read_text().replace('MEMORY {',f'MEMORY {{\n    LITERAL: start = ${runbase:06X}, size = $10000, type = rw, file = "";')
             cfg=cfg.replace('RODATA:     load = ROM,     type = ro, optional = yes, align = $0002;',
@@ -155,8 +155,8 @@ int main(void){return strcpy(b,"hello")!=b||calls!=1||b[0]!='Z'||b[1]!=0;}
 '''
     _,rom,labels=c.compile_case('custom-definition',custom,
         extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
-    custom_main = (OUT/'custom-definition.s').read_text().split('_main:\n', 1)[1].split('__size_main', 1)[0]
-    assert 'jsr .loword(_strcpy)' in custom_main and 'mvn ' not in custom_main, custom_main
+    custom_main = (OUT/'custom-definition.s').read_text().split('main:\n', 1)[1].split('__size_main', 1)[0]
+    assert 'jsr .loword(strcpy)' in custom_main and 'mvn ' not in custom_main, custom_main
     report['custom-definition']=c.emulate(rom,labels,0)
     report['compiler-sha256']=hashlib.sha256((ROOT/'build/zicc.exe').read_bytes()).hexdigest()
     (OUT/'results.json').write_text(json.dumps(report,indent=2)+'\n')

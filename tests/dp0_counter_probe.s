@@ -3,16 +3,16 @@
 .setcpu "65816"
 .a16
 .i16
-.export _probe, _check_live
-.import _nested, _leaf, _count, _interrupt_run
+.export probe, check_live
+.import nested, leaf, count, interrupt_run
 .segment "BSS"
 failed: .res 2
 .segment "CODE"
-_check_live:
+check_live:
     phy
     pei ($00)
     ldy #$5A5A
-    jsr .loword(_leaf)
+    jsr .loword(leaf)
     cmp #3
     bne bad_nested
     cpy #$5A5A
@@ -28,14 +28,14 @@ nested_done:
     ply
     lda #0
     rts
-_probe:
+probe:
     phy
     pei ($00)
     lda #$BEEF
     sta z:$0000
     ldy #$5A5A
     ldx #2
-    jsr .loword(_nested)
+    jsr .loword(nested)
     cmp #27
     bne fail
     cpy #$5A5A
@@ -46,14 +46,14 @@ _probe:
     lda a:.loword(failed)
     bne fail
     ldx #0
-    jsr .loword(_count)
+    jsr .loword(count)
     cmp #0
     bne fail
     ldx #$8000
-    jsr .loword(_count)
+    jsr .loword(count)
     cmp #0
     bne fail
-    jsr .loword(_interrupt_run)
+    jsr .loword(interrupt_run)
     cmp #2
     bne fail
     cpy #$5A5A

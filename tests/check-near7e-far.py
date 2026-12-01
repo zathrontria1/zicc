@@ -214,7 +214,7 @@ int main(void) {
 
 
 def section(asm_text, name):
-    return asm_text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    return asm_text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
 
 
 def main():
@@ -251,7 +251,7 @@ def main():
     # Inlined slot_hash / deref_byte must narrow near arguments without null check; ROM read must still read banked
     cinl = section(asm, 'call_inline_narrowed')
     assert 'ldx #$007E' not in cinl and 'cmp #0\n    beq' not in cinl, cinl
-    assert 'f:_rom_bytes' in cinl, cinl
+    assert 'f:rom_bytes' in cinl, cinl
 
     # Non-null proven pointers omit the runtime NULL branch when converting to __far
     for fn in ('nonnull_after_deref', 'nonnull_after_guard'):

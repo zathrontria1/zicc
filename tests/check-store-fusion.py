@@ -54,11 +54,11 @@ int main(void){unsigned i,j;uint16_t v;uint8_t lo,hi;salt=0;
   pair_escaped(v);if(out[0]!=lo||out[1]!=hi||seen!=v)return 14;
  }return 0;}
 '''
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 def field_extensions(assembly):
  transfers = r'(?:    (?:ta[xy]|t[xy]a)\n)*'
  subtract = r'    eor #\$0008\n' + transfers + r'    sec\n' + transfers + r'    sbc #\$0008\n'
- branch=r'    cmp #\$0008\n    bcc (cg_\w+)\n    ora #\$FFF0\n\1 = \*'
+ branch=r'    cmp #\$0008\n    bcc (__cg_\w+)\n    ora #\$FFF0\n\1 = \*'
  return len(re.findall(subtract,assembly))+len(re.findall(branch,assembly))
 
 def array_store_widths(assembly):
@@ -70,7 +70,7 @@ def array_store_widths(assembly):
             width = 1
         elif line == '.a16':
             width = 2
-        elif re.match(r'    st[axyz] (?:[af]:\$|a:\.loword\(_(?:out|io)\b)', line):
+        elif re.match(r'    st[axyz] (?:[af]:\$|a:\.loword\((?:out|io)\b)', line):
             widths.append(2 if line.startswith(('    stx ', '    sty ')) else width)
 
     return widths
@@ -97,7 +97,7 @@ def main():
   assert field_extensions(body(s,'repeat_field'))==(2 if mode=='disabled' and not strict_ir else 1)
   device=body(s,'repeat_device_field')
   assert field_extensions(device)==2
-  assert len(re.findall(r'lda a:\.loword\(_device_field(?:\+\$0000)?\)', device))==2
+  assert len(re.findall(r'lda a:\.loword\(device_field(?:\+\$0000)?\)', device))==2
   rows.append(dict(mode=mode,bytes=rom.stat().st_size))
  (c.OUT/'store-fusion.json').write_text(json.dumps(rows,indent=2)+'\n')
  print('PASS store fusion: fixed/indexed/retained/end-of-object stores, guards for aliasing, observations, narrowing, wrap, volatile and MMIO')

@@ -159,7 +159,7 @@ report:
     bra attach_sign
 tiny:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     .if wide
         lda #$0018
         .if LIBC_RETURN_EXTRA
@@ -172,7 +172,7 @@ tiny:
 
 overflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     .if wide
         ldx z:SIGN
         .if LIBC_RETURN_EXTRA

@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.import udiv16_software, __umod8
+.import __udiv16_software, __umod8
 .export __umod16
 R=__arith_rhs
 T=__arith_lhs+8
@@ -14,6 +14,6 @@ __umod16:
     bcs @software
     jmp .loword(__umod8)
 @software:
-    jsr .loword(udiv16_software)
+    jsr .loword(__udiv16_software)
     lda z:T
     rts

@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __dp_scratch
-.import _strcmp
+.import strcmp
 .export __zicc_strcmp_near
 .include "common.inc"
 .segment "CODE"
@@ -41,7 +41,7 @@ __zicc_strcmp_near:
     push_near_string_arg __dp_scratch+2
     push_near_string_arg __dp_scratch
 @call_far:
-    jsr .loword(_strcmp)
+    jsr .loword(strcmp)
     plx
     plx
     plx

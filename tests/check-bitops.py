@@ -73,7 +73,7 @@ for case, stage in [(constant, 1), (source, 1), (source, 4)]:
     c.run([sys.executable, ROOT / 'tools/build-rom.py', case, '--stage', str(stage), '-o', raw], timeout=180)
     rom = raw.with_suffix('.sfc')
     c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    labels = {name.removeprefix('_'): int(address, 16) for address, name in
+    labels = {name.removeprefix('__id_'): int(address, 16) for address, name in
               re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
     c.emulate(rom, labels, 0)
 print(f'PASS constant folding and {total} runtime vectors in near and long ROM call layouts')

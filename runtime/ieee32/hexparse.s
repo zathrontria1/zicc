@@ -5,8 +5,8 @@
 .macpack longbranch
 .a16
 .i16
-.export _decimal__hexparse
-.import _errno
+.export __decimal__hexparse
+.import errno
 M=__dp_scratch
 E=__dp_scratch+4
 F=__dp_scratch+8
@@ -42,7 +42,7 @@ ES=__dp_scratch+30
 :
 .endmacro
 .segment "CODE"
-_decimal__hexparse:
+__decimal__hexparse:
     sta z:K
     phy
     tsc
@@ -429,14 +429,14 @@ _decimal__hexparse:
     bra @signed_result
 @overflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     stz z:M
     lda #$7F80
     sta z:M+2
     bra @signed_result
 @underflow:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
 @zero:
     stz z:M
     stz z:M+2
@@ -455,4 +455,4 @@ _decimal__hexparse:
     ldx z:M+2
     ply
     rts
-__size_decimal__hexparse = * - _decimal__hexparse
+__size_decimal__hexparse = * - __decimal__hexparse

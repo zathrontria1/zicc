@@ -18,7 +18,6 @@ def objects(inputs, promoted):
                 r'^\.segment "(\w+)"[^\n]*\n(?:; allocation object (\w+) \w+\n)?'
                 r'(?:\.export(?:zp)? (\w+)\n)?__zicc_object_size_(\w+) = (\d+)$', asm, re.M):
             segment, candidate, exported, symbol, size = match.groups()
-            symbol = '_' + symbol
             if candidate:
                 storage = f'NEAR_{segment}_{ident}_{candidate}'
                 if storage not in promoted:
@@ -62,8 +61,8 @@ def select(text, known, library_nmi, low_has_slack):
             width = i_width if op in {'ldx', 'ldy', 'stx', 'sty', 'cpx', 'cpy'} else a_width
             if re.fullmatch(r'\d+,s', operand):
                 continue
-            absolute = re.fullmatch(r'a:\.loword\((_\w+)(?:\+\$([0-9a-fA-F]+))?\)', operand)
-            direct = re.fullmatch(r'z:(_\w+)(?:\+\$([0-9a-fA-F]+))?', operand)
+            absolute = re.fullmatch(r'a:\.loword\(([A-Za-z_]\w*)(?:\+\$([0-9a-fA-F]+))?\)', operand)
+            direct = re.fullmatch(r'z:([A-Za-z_]\w*)(?:\+\$([0-9a-fA-F]+))?', operand)
             long_address = re.fullmatch(r'f:\$([0-9a-fA-F]{6})', operand)
             if absolute or direct:
                 symbol, offset = (absolute or direct).groups()

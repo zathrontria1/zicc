@@ -3,5 +3,5 @@ STRING_FORMAT=1
 .ifndef CALC
 CALC=1
 .endif
-.export _sprintf, _snprintf
+.export sprintf, snprintf
 .include "console.s"

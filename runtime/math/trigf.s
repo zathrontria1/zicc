@@ -3,9 +3,9 @@
 .i16
 .importzp __arith_lhs, __arith_rhs
 .import __fadd32, __fmul32
-.export _sinf, _cosf
+.export sinf, cosf
 .ifndef ZICC_BINARY64
-.export _sin, _cos
+.export sin, cos
 .endif
 .include "common.inc"
 
@@ -15,17 +15,17 @@ math_nan:
     finish V
 
 .ifndef ZICC_BINARY64
-_sin:
+sin:
 .endif
-_sinf:
+sinf:
     enter
     lda #0
     sta MODE,s
     jmp .loword(trig_begin)
 .ifndef ZICC_BINARY64
-_cos:
+cos:
 .endif
-_cosf:
+cosf:
     enter
     lda #1
     sta MODE,s

@@ -62,7 +62,7 @@ def main():
     for stage in (1,3,4):
         raw=OUT/f'strto64-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',path,'--stage',str(stage),'-o',raw],timeout=120)
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         assert 'strtoll' in sy and 'strtoull' in sy
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         checks=['local once=false','emu.addMemoryCallback(function()',' if once then return end',' once=true']
@@ -71,7 +71,7 @@ def main():
                 checks.append(f" require_value(emu.read({(sy['results']&0x1ffff)+8*i+j},emu.memType.snesWorkRam,false)=={((value&MASK)>>(8*j))&255},'result {i} byte {j}')")
             for name,expected in (('ends',1),('errors',error)):
                 checks.append(f" require_value(emu.read16({(sy[name]&0x1ffff)+2*i},emu.memType.snesWorkRam,false)=={expected},'{name} {i}')")
-        checks.append(f"end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})")
+        checks.append(f"end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})")
         c.emulate(rom,sy,0,extra_checks='\n'.join(checks))
     print(f'PASS: {len(CASES)} signed/unsigned strto64 cases, LoROM and banked stages 3/4')
 

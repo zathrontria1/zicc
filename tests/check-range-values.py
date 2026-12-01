@@ -85,7 +85,7 @@ int main(void){uint16_t n,k,index;int16_t want[5],result;
  }return 0;}
 '''
 
-def body(s,name):return s.split('_'+name+':',1)[1].split('__size_'+name,1)[0]
+def body(s,name):return s.split('\n'+name+':',1)[1].split('__size_'+name,1)[0]
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'range-reference.c';host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)

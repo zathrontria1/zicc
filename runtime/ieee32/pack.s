@@ -9,10 +9,10 @@ ma = __arith_lhs+14
 tmp = __arith_lhs+22
 
 .segment "CODE"
-.export ieee32_pack, ieee32_infinity, ieee32_zero
+.export __ieee32_pack, __ieee32_infinity, __ieee32_zero
 
 ; ma has 24 significant bits and 3 rounding bits; ea is biased exponent
-ieee32_pack:
+__ieee32_pack:
     lda z:ea
     dec a
     bpl pack_normal
@@ -51,7 +51,7 @@ pack_truncate:
 pack_no_carry:
     ldx z:ea
     cpx #255
-    bcs ieee32_infinity
+    bcs __ieee32_infinity
     bit #$0080
     bne pack_exp
     ldx #0
@@ -67,14 +67,14 @@ pack_exp:
     lda z:ma
     rts
 
-ieee32_infinity:
+__ieee32_infinity:
     lda z:sg
     ora #$7f80
     tax
     lda #0
     rts
 
-ieee32_zero:
+__ieee32_zero:
     ldx z:sg
     lda #0
     rts

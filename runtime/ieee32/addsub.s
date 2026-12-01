@@ -1,7 +1,7 @@
 ; IEEE binary32 addition and subtraction kernels
 .setcpu "65816"
 .importzp __arith_lhs, __arith_rhs
-.import unpack_checked, ieee32_pack, ieee32_right_a, ieee32_invalid
+.import __unpack_checked, __ieee32_pack, __ieee32_right_a, __ieee32_invalid
 .macro far_beq target
     bne :+
     jmp .loword(target)
@@ -28,13 +28,13 @@ bl = __arith_rhs
 bh = __arith_rhs+2
 
 .segment "CODE"
-.export ieee_fsub32_core, ieee_fadd32_core
-ieee_fsub32_core:
+.export __ieee_fsub32_core, __ieee_fadd32_core
+__ieee_fsub32_core:
     lda z:bh
     eor #$8000
     sta z:bh
-ieee_fadd32_core:
-    jsr .loword(unpack_checked)
+__ieee_fadd32_core:
+    jsr .loword(__unpack_checked)
     lda z:ea
     cmp #255
     bne add_binf
@@ -44,7 +44,7 @@ ieee_fadd32_core:
     lda z:sa
     cmp z:sb
     beq :+
-    jmp .loword(ieee32_invalid)
+    jmp .loword(__ieee32_invalid)
 :
     jmp .loword(return_a)
 add_binf:
@@ -56,7 +56,7 @@ add_binf:
     lda z:ah
     asl a
     sta z:tmp
-    txa                         ; unpack_checked leaves the raw rhs high word in X
+    txa                         ; __unpack_checked leaves the raw rhs high word in X
     asl a
     cmp z:tmp
     bcc add_ordered
@@ -146,11 +146,11 @@ add_aligned:
     sta z:ma+2
     bit #$0800
     bne :+
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 :
-    jsr .loword(ieee32_right_a)
+    jsr .loword(__ieee32_right_a)
     inc z:ea
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 add_subtract:
     sec
     lda z:ma
@@ -205,7 +205,7 @@ add_normalize_bit:
     bne add_pack
     bra add_normalize_tail
 add_pack:
-    jmp .loword(ieee32_pack)
+    jmp .loword(__ieee32_pack)
 
 return_a:
     lda z:al

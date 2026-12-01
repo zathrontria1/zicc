@@ -29,10 +29,10 @@ int main(void){
 ASSEMBLY = '''
 .setcpu "65816"
 .segment "CODE"
-.export _plus_one
+.export plus_one
 .a16
 .i16
-_plus_one:
+plus_one:
     txa
     jsr .loword(add_one)
 .if ZICC_LONG_CALLS
@@ -54,12 +54,12 @@ def main():
     for stage in (1,4):
         raw=OUT/f'stage{stage}.raw'
         support.run([sys.executable,ROOT/'tools/build-rom.py',source,'--assembly',assembly,'--stage',str(stage),'-o',raw],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc');support.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         extra=f'''
 local calls=0
 emu.addMemoryCallback(function() calls=calls+1 end,emu.callbackType.exec,{labels['plus_one']},{labels['plus_one']})
-emu.addMemoryCallback(function() require_value(calls==5,'ca65 call count') end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+emu.addMemoryCallback(function() require_value(calls==5,'ca65 call count') end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
         report[str(stage)]=support.emulate(rom,labels,0,extra_checks=extra)
         manifest=json.loads(raw.with_suffix('.allocation.json').read_text())

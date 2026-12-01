@@ -5,8 +5,8 @@
 .macpack longbranch
 .a16
 .i16
-.export ___ieee_decimal_compare
-.import _decimal__dec_digits, _decimal__dec_n, _decimal__dec_scale
+.export __ieee_decimal_compare
+.import __decimal__dec_digits, __decimal__dec_n, __decimal__dec_scale
 .macro p_before yes,no
     lda z:__dp_scratch+2
     cmp z:__dp_scratch+6
@@ -26,7 +26,7 @@
 :
 .endmacro
 .segment "CODE"
-___ieee_decimal_compare:
+__ieee_decimal_compare:
     phy
     lda 5,s
     sta z:__dp_scratch
@@ -42,10 +42,10 @@ ___ieee_decimal_compare:
     sta z:__dp_scratch+16
     lda 15,s
     sta z:__dp_scratch+18
-    lda f:_decimal__dec_n
+    lda f:__decimal__dec_n
     sta z:__dp_scratch+8
     sec
-    sbc f:_decimal__dec_scale
+    sbc f:__decimal__dec_scale
     sta z:__dp_scratch+12
     lda #0
     bit z:__dp_scratch+12
@@ -110,7 +110,7 @@ ___ieee_decimal_compare:
     tax
     sep #$20
 .a8
-    lda f:_decimal__dec_digits,x
+    lda f:__decimal__dec_digits,x
     rep #$20
 .a16
     and #$00FF
@@ -147,4 +147,4 @@ ___ieee_decimal_compare:
     lda #0
     ply
     rts
-__size___ieee_decimal_compare = * - ___ieee_decimal_compare
+__size___ieee_decimal_compare = * - __ieee_decimal_compare

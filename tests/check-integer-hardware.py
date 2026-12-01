@@ -275,7 +275,7 @@ emu.addMemoryCallback(function()
  if remainder_reads~={expected_remainder_reads} then error('unexpected divider remainder reads '..remainder_reads) end
  emu.log('PASS '..index..' cases MUL '..writes_mul..' DIV '..writes_div..' MIN '..min_mul..' '..min_div)
  emu.log('CLOCKS '..(s.masterClock-start));emu.log('DONE');emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     scriptfile = OUT / 'hardware.lua'
     scriptfile.write_text(script, encoding='ascii')

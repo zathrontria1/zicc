@@ -84,7 +84,7 @@ colors=[[tri(n+i+11)<<10|tri(n+i+23)<<5|tri(n+i) for i in range(17)] for n in ra
 expected_tables='static const uint16_t expected[256][17]={\n'+',\n'.join('{'+','.join(map(str,row))+'}' for row in colors)+'\n};\n'
 expected_tables+='static const uint16_t red[256]={'+','.join(str(tri(n+11)<<10) for n in range(256))+'};\n'
 SOURCE=SOURCE.replace('EXPECTED_TABLES',expected_tables)
-def body(s,n):return s.split('_'+n+':',1)[1].split('__size_'+n,1)[0]
+def body(s,n):return s.split('\n'+n+':',1)[1].split('__size_'+n,1)[0]
 def main():
  c.OUT.mkdir(parents=True,exist_ok=True)
  host=c.OUT/'gradient-reference.c';host.write_text('#define __noinline __declspec(noinline)\n'+SOURCE)

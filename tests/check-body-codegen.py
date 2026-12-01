@@ -756,7 +756,7 @@ local calls={}
     if expect_calls:
         for name,count in expect_calls.items():
             script+=f"calls['{name}']=0;\n"
-            entries=[sy[name]]+[a for label,a in sy.items() if label.startswith('_inlined_') and label.endswith('_'+name)]
+            entries=[sy[name]]+[a for label,a in sy.items() if label.startswith('__inlined_') and label.endswith(name)]
             for address in entries:script+=f"emu.addMemoryCallback(function()calls['{name}']=calls['{name}']+1 end,emu.callbackType.exec,{address},{address})\n"
     if start_flag:
         address=sy[start_flag]
@@ -777,7 +777,7 @@ emu.addMemoryCallback(function()
 '''
     if expect_calls:
         for name,count in expect_calls.items():script+=f"check(calls['{name}']=={count},'{name} count '..calls['{name}'])\n"
-    script+=f"emu.log('PASS body codegen');emu.breakExecution()end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})\n"
+    script+=f"emu.log('PASS body codegen');emu.breakExecution()end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})\n"
     if custom:script=custom
     home=directory/'run';home.mkdir(exist_ok=True);lua=home/'check.lua';lua.write_text(script)
     cached=Core.cached_wait_for(rom,script,'PASS body codegen')
@@ -808,67 +808,67 @@ def main():
         directory,rom,sy,assembly=build(mode,KERNELS,DRIVER)
         report[mode]=run(directory,rom,sy,expect_calls={'relative':1,'rectangular':2,'retry':1,'progress':1,'compare_near':3,'compare_far':1,'compare_effects':1,'predicate':4})
         if legacy and mode=='optimized':
-            post_branch=assembly.split('_post_branch:',1)[1].split('__size_post_branch',1)[0]
+            post_branch=assembly.split('post_branch:',1)[1].split('__size_post_branch',1)[0]
             assert not re.search(r'^    b(?:cc|cs|eq|mi|ne|pl|vc|vs) ',post_branch,re.M),post_branch
-            post_global=assembly.split('_post_global:',1)[1].split('__size_post_global',1)[0]
+            post_global=assembly.split('post_global:',1)[1].split('__size_post_global',1)[0]
             assert not re.search(r'^    b(?:cc|cs|eq|mi|ne|pl|vc|vs) ',post_global,re.M),post_global
-            sums=assembly.split('_stack_sums:',1)[1].split('__size_stack_sums',1)[0]
+            sums=assembly.split('stack_sums:',1)[1].split('__size_stack_sums',1)[0]
             assert 'adc #$4C00' in sums and sums.count('adc #$0400')==3
-            assert '; discarded byte narrowed difference' in assembly.split('_narrowed_step:',1)[1].split('__size_narrowed_step',1)[0]
-            assert '; discarded byte narrowed difference' not in assembly.split('_boolean_difference:',1)[1].split('__size_boolean_difference',1)[0]
-            assert '; discarded byte narrowed difference' not in assembly.split('_boolean_target:',1)[1].split('__size_boolean_target',1)[0]
-            relative=assembly.split('_relative:',1)[1].split('__size_relative',1)[0]
-            retry=assembly.split('_retry:',1)[1].split('__size_retry',1)[0]
+            assert '; discarded byte narrowed difference' in assembly.split('narrowed_step:',1)[1].split('__size_narrowed_step',1)[0]
+            assert '; discarded byte narrowed difference' not in assembly.split('boolean_difference:',1)[1].split('__size_boolean_difference',1)[0]
+            assert '; discarded byte narrowed difference' not in assembly.split('boolean_target:',1)[1].split('__size_boolean_target',1)[0]
+            relative=assembly.split('relative:',1)[1].split('__size_relative',1)[0]
+            retry=assembly.split('retry:',1)[1].split('__size_retry',1)[0]
             assert 'affine loop:' not in relative and 'saved DP counter:' not in relative
-            assert 'cg_' not in relative
-            short_loop=assembly.split('_short_if_loop:',1)[1].split('__size_short_if_loop',1)[0]
+            assert '__cg_' not in relative
+            short_loop=assembly.split('short_if_loop:',1)[1].split('__size_short_if_loop',1)[0]
             assert 'loop lowering:' not in short_loop,short_loop
-            single=assembly.split('_single_trip_exit:',1)[1].split('__size_single_trip_exit',1)[0]
+            single=assembly.split('single_trip_exit:',1)[1].split('__size_single_trip_exit',1)[0]
             assert 'loop lowering:' not in single,single
-            conditional=assembly.split('_conditional_bound:',1)[1].split('__size_conditional_bound',1)[0]
+            conditional=assembly.split('conditional_bound:',1)[1].split('__size_conditional_bound',1)[0]
             assert 'loop lowering:' in conditional,conditional
-            copied=assembly.split('_copy_bytes:',1)[1].split('__size_copy_bytes',1)[0]
+            copied=assembly.split('copy_bytes:',1)[1].split('__size_copy_bytes',1)[0]
             assert 'loop lowering:' not in copied and 'lda a:$0003,x' in copied,copied
-            rows=assembly.split('_sum_rows:',1)[1].split('__size_sum_rows',1)[0]
+            rows=assembly.split('sum_rows:',1)[1].split('__size_sum_rows',1)[0]
             assert 'loop lowering:' not in rows and '__fix32' not in rows,rows
             assert '__near_strcmp_' in assembly and '#$004A' not in retry and '#$0052' not in retry
-            assert '__near_strcmp_' not in assembly.split('_compare_far:',1)[1].split('__size_compare_far',1)[0]
-            assert 'cg_' in assembly.split('_unsigned_step:',1)[1].split('__size_unsigned_step',1)[0]
+            assert '__near_strcmp_' not in assembly.split('compare_far:',1)[1].split('__size_compare_far',1)[0]
+            assert '__cg_' in assembly.split('unsigned_step:',1)[1].split('__size_unsigned_step',1)[0]
             assert 'direct discarded byte update' in assembly
-            assert '; short-circuit immutable ROM bytes' in assembly.split('_window_start:',1)[1].split('__size_window_start',1)[0]
-            assert '; short-circuit immutable ROM bytes' not in assembly.split('_signed_window_start:',1)[1].split('__size_signed_window_start',1)[0]
-            item_loop=assembly.split('_item_alias_loop:',1)[1].split('__size_item_alias_loop',1)[0]
+            assert '; short-circuit immutable ROM bytes' in assembly.split('window_start:',1)[1].split('__size_window_start',1)[0]
+            assert '; short-circuit immutable ROM bytes' not in assembly.split('signed_window_start:',1)[1].split('__size_signed_window_start',1)[0]
+            item_loop=assembly.split('item_alias_loop:',1)[1].split('__size_item_alias_loop',1)[0]
             assert 'retained loop indices:' in item_loop
-            assert 'retained loop indices:' not in assembly.split('_item_alias_changed_index:',1)[1].split('__size_item_alias_changed_index',1)[0]
+            assert 'retained loop indices:' not in assembly.split('item_alias_changed_index:',1)[1].split('__size_item_alias_changed_index',1)[0]
         elif legacy:assert '__near_strcmp_' not in assembly
         print('PASS body shapes',mode,flush=True)
     for mode in modes if 'general' in cases else []:
         directory,rom,sy,assembly=build('general-'+mode,GENERAL_KERNELS,GENERAL_DRIVER)
         report['general-'+mode]=run(directory,rom,sy)
         if mode == 'optimized':
-            fixed = assembly.split('_fixed_exit:', 1)[1].split('__size_fixed_exit', 1)[0]
-            assert '; inlined call: fixed_exit kernels__set_value' in fixed, fixed
-            assert '; inlined call: fixed_exit kernels__fill_pair' in fixed, fixed
-            assert 'a:.loword(_fixed_grid+$0050)' in fixed and '__mul16' not in fixed, fixed
+            fixed = assembly.split('fixed_exit:', 1)[1].split('__size_fixed_exit', 1)[0]
+            assert '; inlined call: fixed_exit __kernels__set_value' in fixed, fixed
+            assert '; inlined call: fixed_exit __kernels__fill_pair' in fixed, fixed
+            assert 'a:.loword(fixed_grid+$0050)' in fixed and '__mul16' not in fixed, fixed
         if legacy and mode=='optimized':
             def function(name):
-                return assembly.split(f'_{name}:',1)[1].split(f'__size_{name}',1)[0]
+                return assembly.split(f'{name}:',1)[1].split(f'__size_{name}',1)[0]
             assert '__sdiv16' not in function('dead_late')
             assert all('saved wide DP counter:' in function(name) for name in ('wide_unsigned','wide_signed'))
             assert 'saved wide DP counter:' not in function('wide_observed')
             pack=function('pack_scaled_dot')
             assert '__zicc_pack_coeff_' in pack and '__mul32' not in pack and '__sdiv32' not in pack and 'adc #$007E' in pack
             assert '; retained loop indices: X=stride 4' in pack and '; fused adjacent RAM byte stores' in pack
-            assert all(f'_packed_out+${off:04X})' in pack for off in (0,2,3))
+            assert all(f'packed_out+${off:04X})' in pack for off in (0,2,3))
             dot_y=function('dot_y_scratch')
             assert '    tay\n' in dot_y and '    tya\n' in dot_y and '    sep #$20\n' not in dot_y,dot_y
             assert '    xba\n' not in dot_y.split('; loop lowering:',1)[1],dot_y
             tri_proj=function('tri_project_loop')
             assert '; retained loop indices: X=stride 3, Y=counter' in tri_proj,tri_proj
-            assert '; retained y-cursor: _tri_depth+$0000 -> __arith_lhs+' in tri_proj,tri_proj
+            assert '; retained y-cursor: tri_depth+$0000 -> __arith_lhs+' in tri_proj,tri_proj
             assert '(__arith_lhs+' in tri_proj and tri_proj.count('    sep #$20\n')==2,tri_proj
             assert '    sty z:__arith_lhs+' in tri_proj and '    ldy z:__arith_lhs+' in tri_proj,tri_proj
-            assert 'inlined call: tri_project_loop kernels__tri_div16' in tri_proj,tri_proj
+            assert 'inlined call: tri_project_loop __kernels__tri_div16' in tri_proj,tri_proj
             assert 'eor #$1000' not in tri_proj,tri_proj
             quad_dot=function('quad_ram_dot')
             assert '    sta f:$004202\n' in quad_dot and '    sta f:$004203\n' in quad_dot,quad_dot
@@ -880,11 +880,11 @@ def main():
             assert pc.count('    asl a\n')==2,pc
             bc=function('byte_cmp_nomask')
             assert '    sep #$20\n.a8\n    lda a:$0000,x\n    cmp ' in bc,bc
-            ic=function('kernels__ipa_cell')
+            ic=function('__kernels__ipa_cell')
             assert '; bounded expression lookup' in ic,ic
-            assert 'a:.loword(_ipa_out+$0010),x' in ic,ic
+            assert 'a:.loword(ipa_out+$0010),x' in ic,ic
             assert '    sta [__arith_lhs]' not in ic and '[__arith_lhs],y' not in ic,ic
-            fs=function('kernels__ipa_far_spill')
+            fs=function('__kernels__ipa_far_spill')
             assert '    tsc\n    tay\n' not in fs and ',s\n' in fs,fs
             for name in ('u8_dot_retained','u8_dot_dynamic','u8_mul_compound'):
                 fn=function(name)
@@ -895,9 +895,9 @@ def main():
             assert all(op in retained_dot for op in ('; register unsigned byte product sum',
                 'ldx #$000F','dex','bpl','tay')),retained_dot
             bcl=function('byte_bit_clear')
-            assert '    phx\n' not in bcl and '    pha\n' not in bcl and 'a:.loword(_mul_a+$0000),y' in bcl,bcl
+            assert '    phx\n' not in bcl and '    pha\n' not in bcl and 'a:.loword(mul_a+$0000),y' in bcl,bcl
             bck=function('byte_bit_check')
-            assert '    phx\n' not in bck and '    pha\n' not in bck and 'a:.loword(_mul_b+$0000),y' in bck,bck
+            assert '    phx\n' not in bck and '    pha\n' not in bck and 'a:.loword(mul_b+$0000),y' in bck,bck
             bbo=function('byte_bit_ops')
             assert '    lsr a\n' in bbo and '    cmp #$8000\n' not in bbo,bbo
             wsb=function('word_sign_branch')
@@ -906,7 +906,7 @@ def main():
             assert all(op in lsx for op in ('; carry-tested shift recurrence',
                 'asl a','rol z:__arith_lhs','eor #$1DB7','eor #$04C1')),lsx
             swu=function('sum_words_unrolled')
-            assert '; unrolled retained loop: 8x' in swu and swu.count('    adc a:.loword(_red_words')==8,swu
+            assert '; unrolled retained loop: 8x' in swu and swu.count('    adc a:.loword(red_words')==8,swu
         elif legacy:
             assert 'saved wide DP counter:' not in assembly
         print('PASS short-loop facts, call bindings, dead definitions and wide counters',mode,flush=True)
@@ -914,22 +914,22 @@ def main():
         directory,rom,sy,assembly=build('fixed-addresses-'+mode,FIXED_KERNELS,FIXED_DRIVER)
         report['fixed-addresses-'+mode]=run(directory,rom,sy,expect_calls={'side_once':1})
         def function(name):
-            return assembly.split(f'_{name}:',1)[1].split(f'__size_{name}',1)[0]
+            return assembly.split(f'{name}:',1)[1].split(f'__size_{name}',1)[0]
         if legacy and mode=='optimized':
             assert function('projected').count('; fixed byte assignment')==4
             fallbacks=function('byte_fallbacks')
-            before_call,after_call=fallbacks.split('jsr .loword(_side_once)',1)
+            before_call,after_call=fallbacks.split('jsr .loword(side_once)',1)
             assert '; fixed byte assignment' not in before_call
             assert after_call.count('; fixed byte assignment')==1
             for name,slots in [('guarded_pair',(3,6)),('descending_pair',(2,4))]:
                 text=function(name)
-                assert all(f'a:.loword(_stream+${slot:04X})' in text for slot in slots), name
-                assert not re.search(r'_stream[^\n]*,x',text),name
-            assert re.search(r'_stream[^\n]*,x',function('early_exit'))
+                assert all(f'a:.loword(stream+${slot:04X})' in text for slot in slots), name
+                assert not re.search(r'stream[^\n]*,x',text),name
+            assert re.search(r'stream[^\n]*,x',function('early_exit'))
             assert 'loop lowering:' not in function('local_rows')
             assert 'loop lowering:' not in function('successive_values')
             assert 'loop lowering:' not in function('descending_checks')
-            assert function('descending_checks').count('jsr .loword(_check_miss)')==3
+            assert function('descending_checks').count('jsr .loword(check_miss)')==3
         elif legacy:
             assert '; fixed byte assignment' not in assembly
         print('PASS fixed byte projections and short indexed loops',mode,flush=True)
@@ -966,7 +966,7 @@ int compare_far(const char * __far a,const char * __far b){return strcmp(a,b);}
         stem=directory/'program'
         c.run([sys.executable,ROOT/'tools/build-rom.py',kernels,driver,'--stage','4','-o',stem.with_suffix('.raw')])
         c.run([ROOT/'build/romtool.exe',stem.with_suffix('.raw'),stem.with_suffix('.sfc'),ROOT/'tests/title.txt'])
-        sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+        sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
         report['long-call']=run(directory,stem.with_suffix('.sfc'),sy,seed='for i=0x500,0x104ff do emu.write(i,65,emu.memType.snesWorkRam)end;emu.write(0x10500,66,emu.memType.snesWorkRam);emu.write(0x10501,0,emu.memType.snesWorkRam)')
         print('PASS long-call/long-return library adapter',flush=True)
     for mode in modes if 'bytes' in cases else []:
@@ -1005,7 +1005,7 @@ int compare_custom(char **a,char **b){return strcmp(a,b);}''',
         for name,kernels,driver in fixtures:
             directory,rom,sy,_=build('divergence-'+name+'-'+mode,kernels,driver)
             common=f'''local function check(ok,msg)if not ok then emu.breakExecution();error(msg)end end
-emu.addMemoryCallback(function()check(false,'nonterminating loop was removed')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()check(false,'nonterminating loop was removed')end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 local count=0;local first_sp=nil
 local armed=false
 emu.addMemoryCallback(function()armed=true end,emu.callbackType.exec,{sy['spin']},{sy['spin']})

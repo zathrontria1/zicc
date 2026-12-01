@@ -50,7 +50,7 @@ static void lto_parse(Parser *p, const char *path, const char *include_directory
             char original[sizeof s->asm_name];
 
             strcpy(original, s->asm_name);
-            snprintf(s->asm_name, sizeof s->asm_name, "w%08lX_%.112s", (unsigned long)hash,
+            snprintf(s->asm_name, sizeof s->asm_name, "__w%08lX_%.112s", (unsigned long)hash,
                      original);
         }
     }

@@ -1,9 +1,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _loop_interrupt_enable, _loop_interrupt_disable
+.export loop_interrupt_enable, loop_interrupt_disable
 .segment "CODE"
-_loop_interrupt_enable:
+loop_interrupt_enable:
     sep #$20
 .a8
     lda #100
@@ -17,7 +17,7 @@ _loop_interrupt_enable:
 .a16
     cli
     rts
-_loop_interrupt_disable:
+loop_interrupt_disable:
     sei
     sep #$20
 .a8
@@ -29,8 +29,8 @@ _loop_interrupt_disable:
     rts
 
 ; CPU writes also mark the test bytes initialized in the debugger
-.export _seed_far_loop_data
-_seed_far_loop_data:
+.export seed_far_loop_data
+seed_far_loop_data:
     phx
     sep #$20
 .a8

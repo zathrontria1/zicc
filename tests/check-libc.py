@@ -204,8 +204,8 @@ print(c.emulate(rom,labels,0))
 assembly = rom.with_suffix('.s').read_text()
 
 for name, count in (('fill_three', 3), ('fill_eight', 8)):
-    code = assembly.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
-    assert '_memset' not in code, code
+    code = assembly.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    assert 'memset' not in code, code
     stores = sum(line.strip().startswith('sta a:') for line in code.splitlines())
     assert stores >= count or (stores and 'mvn #$7E, #$7E' in code), code
 

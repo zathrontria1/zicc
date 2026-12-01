@@ -185,7 +185,7 @@ static void set_object_value(IrFunc *ir, IrInst *value, const IrPrivateArgument 
     char name[96];
 
     if (fact->string) {
-        snprintf(name, sizeof name, "str_%s_%u", ir->parser->unit, fact->string->id);
+        snprintf(name, sizeof name, "__str_%s_%u", ir->parser->unit, fact->string->id);
     }
 
     value->u.sym.sym = fact->object;

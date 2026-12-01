@@ -84,19 +84,19 @@ def main():
             ret = 'rtl' if stage == 4 else 'rts'
             rows = CASES
             lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                     f'.import __d{name}', '.export _trig_probe, _trig_after',
-                     '.segment "CODE"', '_trig_probe:', 'phy']
+                     f'.import __d{name}', '.export trig_probe, trig_after',
+                     '.segment "CODE"', 'trig_probe:', 'phy']
             for value in rows:
                 for off in (0, 2, 4, 6):
                     lines += [f'lda #${(value >> (off*8)) & 65535:04x}', f'sta z:__arith_lhs+{off}']
-                lines += ['ldy #$5aa5', call, 'jsr .loword(_trig_after)']
-            lines += ['lda #0', 'ply', ret, '_trig_after:', 'rts']
+                lines += ['ldy #$5aa5', call, 'jsr .loword(trig_after)']
+            lines += ['lda #0', 'ply', ret, 'trig_after:', 'rts']
             driver = c.OUT / f'{name}-driver-{stage}.s'
             driver.write_text('\n'.join(lines)+'\n')
             raw = c.OUT / f'{name}-{stage}.raw'
             c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--assembly', driver,
                    '--stage', str(stage), '-o', raw], timeout=300)
-            sy = {n.removeprefix('_'): int(a, 16) for a, n in
+            sy = {n.removeprefix('__id_'): int(a, 16) for a, n in
                   re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
             rom = raw.with_suffix('.sfc')
             c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
@@ -112,7 +112,7 @@ emu.addMemoryCallback(function()
  require_value(s['cpu.y']==0x5aa5 and ((special and got==e) or (not special and ((got~e)&0x8000000000000000)==0 and math.abs(got-e)<=4)),
  '{name} '..calls..' got '..got..' expected '..tostring(e))
 end,emu.callbackType.exec,{sy['trig_after']},{sy['trig_after']})
-emu.addMemoryCallback(function()require_value(calls=={len(rows)},'trig call count');if not reported then print('MAX_ULP '..maximum);reported=true end end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()require_value(calls=={len(rows)},'trig call count');if not reported then print('MAX_ULP '..maximum);reported=true end end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 """
             output = c.emulate(rom, sy, 0, extra_checks=checks, timeout_seconds=180)
             maximum = max(maximum, int(re.search(r'MAX_ULP (\d+)', output)[1]))
@@ -130,12 +130,12 @@ int main(void){return sin(x)!=0.0||cos(x)!=1.0||s(x)!=0.0||c(x)!=1.0;}
         for name, path in (('public', public), ('narrow', narrow)):
             raw = c.OUT / f'{name}-{stage}.raw'
             c.run([sys.executable, ROOT/'tools/build-rom.py', path, '--stage', str(stage), '-o', raw], timeout=300)
-            sy = {n.removeprefix('_'): int(a, 16) for a, n in
+            sy = {n.removeprefix('__id_'): int(a, 16) for a, n in
                   re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
             if name == 'public':
-                assert '_dsin' in sy and '_dcos' in sy and 'sin' in sy and 'cos' in sy
+                assert '__dsin' in sy and '__dcos' in sy and 'sin' in sy and 'cos' in sy
             else:
-                assert '_dsin' not in sy and '_dcos' not in sy and 'sin' not in sy and 'cos' not in sy
+                assert '__dsin' not in sy and '__dcos' not in sy and 'sin' not in sy and 'cos' not in sy
             rom = raw.with_suffix('.sfc')
             c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
             c.emulate(rom, sy, 0)

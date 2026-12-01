@@ -58,7 +58,7 @@ def image_at(rom, address, size):
 def verify(name, source, images, extra_objects=(), console=False, expected_size=None):
     _, rom, labels = support.compile_case(name,source,console=console,extra_objects=extra_objects)
     data = rom.read_bytes()
-    load, run, size = (labels['_DATA_'+kind+'__'] for kind in ('LOAD','RUN','SIZE'))
+    load, run, size = (labels['__DATA_'+kind+'__'] for kind in ('LOAD','RUN','SIZE'))
     assert run >= 0x7e0500 and run+size <= 0x7f0000
     assert load >= 0x808000 and (load & 0xffff)+size <= 0x10000
     if expected_size is not None:
@@ -77,7 +77,7 @@ def verify(name, source, images, extra_objects=(), console=False, expected_size=
     values = ','.join(str(b) for b in image)
     checkpoints = [labels['main']]
     if console:
-        checkpoints.insert(0,labels['console_init'])
+        checkpoints.insert(0,labels['__console_init'])
     original_run = support.run
     def instrument(command, *args, **kwargs):
         if '--testRunner' in command:

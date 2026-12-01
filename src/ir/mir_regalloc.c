@@ -647,7 +647,7 @@ static int x_reloads_index_next(const MirFunc *mf, XReloadWalk *walk, uint32_t b
 
                 // A reload feeding a plain pointer read can become (dp) later, so only array reads count
                 if (user && (user->mode == AM_ABS_X || user->mode == AM_LONG_X) &&
-                    user->src.kind == MOP_SYM && user->src.sym && user->src.sym[0] == '_') {
+                    user->src.kind == MOP_SYM && user->src.sym && mir_user_symbol(user->src.sym)) {
                     reloads = 1;
                     stopped = 1;
                     break;

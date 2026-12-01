@@ -58,7 +58,7 @@ def build(name,source,enabled,indexed_dpage=False,extra_objects=(),branch_relaxa
  support.run([support.CC65/'ld65.exe','-C',ROOT/'linker/lorom32.cfg','-m',stem.with_suffix('.map'),'--dbgfile',stem.with_suffix('.dbg'),'-Ln',stem.with_suffix('.labels'),'-o',stem.with_suffix('.raw'),ROOT/'build/startup.o',stem.with_suffix('.o'),*runtime,*extra_objects,ROOT/'build/nmi.o',ROOT/'build/vectors.o',ROOT/'build/rom_header.o'])
  support.run([ROOT/'build/romtool.exe',stem.with_suffix('.raw'),stem.with_suffix('.sfc'),ROOT/'tests/title.txt'])
  if debug_symbols:support.run(['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',ROOT/'tools/labels-to-sym.ps1','-InputPath',stem.with_suffix('.labels'),'-OutputPath',stem.with_suffix('.sym')])
- labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+ labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
  lua=stem.with_suffix('.lua');lua.write_text(f'''local start=0
 emu.addMemoryCallback(function()
  local entry=emu.getState()
@@ -89,7 +89,7 @@ def _is_batch_safe(assembly, extra_objects, debug_symbols):
         if stripped.startswith('.export __vector_') or stripped.startswith('.export __nmi_entry'):
             return False
 
-        if 'main_exit' in stripped and not stripped.startswith('.import '):
+        if '__main_exit' in stripped and not stripped.startswith('.import '):
             return False
 
     return True
@@ -161,19 +161,19 @@ def _run_harness_chunk(chunk_name, items):
     lines.append('.segment "CODE"')
     lines.append('.a16')
     lines.append('.i16')
-    lines.append('.export _main, __harness_done')
+    lines.append('.export main, __harness_done')
 
     for idx in range(len(items)):
         lines.append(f'.export __case_{idx}_entry, __case_{idx}_ret')
-        lines.append(f'__case_{idx}_entry = __case_{idx}::_main')
+        lines.append(f'__case_{idx}_entry = __case_{idx}::main')
 
-    lines.append('_main:')
+    lines.append('main:')
 
     for idx in range(len(items)):
         lines.append('    lda #$0000')
         lines.append('    tax')
         lines.append('    tay')
-        lines.append(f'    jsl __case_{idx}::_main')
+        lines.append(f'    jsl __case_{idx}::main')
         lines.append(f'__case_{idx}_ret:')
         lines.append('    cmp #$0000')
         lines.append(f'    beq __case_{idx}_ok')
@@ -200,15 +200,15 @@ def _run_harness_chunk(chunk_name, items):
     ])
     support.run([ROOT / 'build/romtool.exe', stem.with_suffix('.raw'), stem.with_suffix('.sfc'), ROOT / 'tests/title.txt'])
     labels = {
-        n.removeprefix('_'): int(a, 16)
+        n: int(a, 16)
         for a, n in re.findall(r'^al (\w+) \.(\S+)$', stem.with_suffix('.labels').read_text(), re.M)
     }
 
     lua_lines = ['local starts, sps, clocks = {}, {}, {}']
 
     for idx, item in enumerate(items):
-        entry_addr = labels[f'_case_{idx}_entry']
-        ret_addr = labels[f'_case_{idx}_ret']
+        entry_addr = labels[f'__case_{idx}_entry']
+        ret_addr = labels[f'__case_{idx}_ret']
         safe_name = item['name'].replace("'", '')
         lua_lines.append(
             f'emu.addMemoryCallback(function() local s=emu.getState(); starts[{idx}]=s.masterClock; '
@@ -221,7 +221,7 @@ def _run_harness_chunk(chunk_name, items):
             f'clocks[{idx}]=s.masterClock-starts[{idx}] end, emu.callbackType.exec, {ret_addr}, {ret_addr})'
         )
 
-    done_addr = labels['_harness_done']
+    done_addr = labels['__harness_done']
     lua_lines.append(
         f'emu.addMemoryCallback(function() local parts={{}}; '
         f'for i=0,{len(items) - 1} do parts[#parts+1]=i.."="..tostring(clocks[i]) end; '
@@ -245,7 +245,7 @@ def _run_harness_chunk(chunk_name, items):
     results = {}
 
     for idx, item in enumerate(items):
-        code_bytes = labels[f'_case_{idx}_code_end'] - labels[f'_case_{idx}_code_begin']
+        code_bytes = labels[f'__case_{idx}_code_end'] - labels[f'__case_{idx}_code_begin']
 
         for key in item['keys']:
             results[key] = dict(
@@ -395,8 +395,8 @@ def main():
  source=(ROOT/'samples/insertion_sort.c').read_text()
  pair={k:build('insertion_sort',source,k=='on') for k in ('off','on')}
  if legacy:
-  before=pair['off']['assembly'].split('_insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
-  after=pair['on']['assembly'].split('_insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
+  before=pair['off']['assembly'].split('insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
+  after=pair['on']['assembly'].split('insertion_sort:',1)[1].split('__size_insertion_sort',1)[0]
   assert re.search(r'^\s+asl a$',before,re.M) and not re.search(r'^\s+asl a$',after,re.M)
   assert 'strength cursor values[i]' in after and 'strength cursor values[j]' in after
  report['insertion_sort']={k:dict(master_clocks=v['master_clocks']) for k,v in pair.items()}

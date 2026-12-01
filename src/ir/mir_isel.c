@@ -322,7 +322,7 @@ static int get_sym_imm_opnd(const IselCtx *ic, IrValId vid, uint32_t word, MirOp
     } else if (sym->u.sym.str) {
         snprintf(full, sizeof full, "%s", sym->u.sym.name);
     } else {
-        snprintf(full, sizeof full, "_%s", sym->u.sym.name);
+        snprintf(full, sizeof full, "%s", sym->u.sym.name);
     }
 
     if (word == 0) {
@@ -2358,7 +2358,7 @@ static const char *add_rodata_table(IselCtx *ic, const char *prefix, const uint8
     unsigned label = ic->cb && ic->cb->alloc_label
         ? ic->cb->alloc_label(ic->cb_ctx) : ic->mf->rodata_count + 1u;
 
-    snprintf(name, sizeof name, "%s_%s_%u", prefix, ic->parser ? ic->parser->unit : "unit", label);
+    snprintf(name, sizeof name, "__%s_%s_%u", prefix, ic->parser ? ic->parser->unit : "unit", label);
     return mir_func_add_rodata(ic->mf, name, bytes, size);
 }
 
@@ -3981,7 +3981,7 @@ static void emit_counted_rom_copy(IselCtx *ic, const IrInst *inst)
     char name[140];
     char bank[164];
 
-    snprintf(name, sizeof name, "_%s", array->asm_name);
+    snprintf(name, sizeof name, "%s", array->asm_name);
     snprintf(bank, sizeof bank, "#.bankbyte(%s)", name);
     emit_load_word_a(ic, count, 0);
     mir_emit(ic->mf, ic->cur, M65_BEQ, AM_REL, MW_ANY, mop_label(done->id));
@@ -4513,7 +4513,7 @@ static void emit_runtime_call(IselCtx *ic, const IrInst *inst)
     MirBlock *cont_bb = NULL;
     const char *bank_entry = NULL;
 
-    if (inst->u.call.is_helper && !strcmp(inst->u.call.callee_name, "_fp_raise")) {
+    if (inst->u.call.is_helper && !strcmp(inst->u.call.callee_name, "__fp_raise")) {
         emit_load_word_a(ic, inst->u.call.args.items[0], 0);
         mir_emit(ic->mf, ic->cur, M65_TSB, AM_ABS, MW_A16, mop_sym("__fp_exceptions", 0, 0, 0));
         return;
@@ -4563,7 +4563,7 @@ static void emit_runtime_call(IselCtx *ic, const IrInst *inst)
             emit_load_word_a(ic, mc_src, 0);
             mir_emit(ic->mf, ic->cur, M65_PHA, AM_IMP, MW_A16, mop_none());
             emit_load_word_x(ic, mc_dst);
-            ci = mir_emit_call(ic->mf, ic->cur, "_memcpy", inst->u.call.is_long_call,
+            ci = mir_emit_call(ic->mf, ic->cur, "memcpy", inst->u.call.is_long_call,
                                MR_A | MR_X | MR_FLAGS | MR_MEM | MR_ALL_DP);
             ci->aux = 0x100u | MR_X;
             mir_emit(ic->mf, ic->cur, M65_PLX, AM_IMP, MW_ANY, mop_none());
@@ -4750,7 +4750,7 @@ static void emit_runtime_call(IselCtx *ic, const IrInst *inst)
                     ic->cb->need_helper(ic->cb_ctx, target_name);
                 }
             } else {
-                snprintf(public_name, sizeof public_name, "_%s", inst->u.call.callee_name);
+                snprintf(public_name, sizeof public_name, "%s", inst->u.call.callee_name);
                 target_name = public_name;
             }
         }
@@ -5321,7 +5321,7 @@ static void format_ir_sym_name(const IrInst *sym, char *out, size_t cap)
     if (sym->u.sym.str) {
         snprintf(out, cap, "%s", sym->u.sym.name);
     } else {
-        snprintf(out, cap, "_%s", sym->u.sym.name);
+        snprintf(out, cap, "%s", sym->u.sym.name);
     }
 }
 
@@ -11674,7 +11674,7 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
         } else if (inst->u.sym.str) {
             snprintf(full, sizeof full, "%s", inst->u.sym.name);
         } else {
-            snprintf(full, sizeof full, "_%s", inst->u.sym.name);
+            snprintf(full, sizeof full, "%s", inst->u.sym.name);
         }
 
         mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,

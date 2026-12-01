@@ -1,7 +1,7 @@
 .setcpu "65816"
 .a16
 .i16
-.export _sram_capacity, _sram_read, _sram_write
+.export sram_capacity, sram_read, sram_write
 .import __sram_capacity: far
 .import __sram_window_size, __sram_window_shift, __sram_base, __sram_first_bank
 .importzp __dp_scratch
@@ -38,16 +38,16 @@ WRITING = __dp_scratch+8
 .endmacro
 
 .segment "CODE"
-_sram_capacity:
+sram_capacity:
     lda #.loword(__sram_capacity)
     ldx #.bankbyte(__sram_capacity)
     rts
 
-_sram_read:
+sram_read:
     phy
     ldy #0
     bra transfer
-_sram_write:
+sram_write:
     phy
     ldy #1
 transfer:

@@ -3,7 +3,7 @@
 .setcpu "65816"
 .a16
 .i16
-.export _clz, _clzl, _clzll, ___builtin_clz, ___builtin_clzl, ___builtin_clzll
+.export clz, clzl, clzll, __builtin_clz, __builtin_clzl, __builtin_clzll
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
 .endif
@@ -21,8 +21,8 @@ LIBC_RETURN_EXTRA = 0
     rts
 .endmacro
 
-_clz:
-___builtin_clz:
+clz:
+__builtin_clz:
     txa
     bne :+
     lda #16
@@ -30,11 +30,11 @@ ___builtin_clz:
 :
     ldx #0
     bra count_leading
-_clzl:
-___builtin_clzl:
+clzl:
+__builtin_clzl:
     scan_words 2
-_clzll:
-___builtin_clzll:
+clzll:
+__builtin_clzll:
     scan_words 4
 count_leading:
     asl a

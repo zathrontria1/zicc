@@ -199,7 +199,7 @@ int main(void) {
 
 
 def instrument(stem,cpu_samples=False):
-    labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
+    labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',stem.with_suffix('.labels').read_text(),re.M)}
     names=('across_row','down_column','nested_rows','nested_columns')
     lua='''local active=nil
 local returns={}
@@ -247,7 +247,7 @@ emu.addMemoryCallback(function()
   print('KERNEL '..name..' '..table.concat(list,','))
  end
  print('PASS');emu.stop(0)
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     if cpu_samples:
         lua=lua.replace('local writes=0\n','local writes=0\nlocal finished=false\nlocal cpu_samples={across_row={},down_column={},nested_rows={},nested_columns={}}\n')
@@ -280,7 +280,7 @@ def check_legacy_spellings(assembly, mode, enabled, unroll):
         'shift_reverse':'; register-resident fixed word shift loop',
         'shift_tail':'; register-resident fixed word shift loop',
     }.items():
-        body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
+        body=assembly.split(f'{name}:\n',1)[1].split(f'__size_{name}',1)[0]
         assert (marker in body)==enabled,(mode,name,body)
         if name=='preincrement':
             lowering='affine register cursor' if enabled else 'generic fallback'
@@ -298,10 +298,10 @@ def check_legacy_spellings(assembly, mode, enabled, unroll):
             else:
                 assert not groups,(mode,name,body)
     for name in ('shift_bypass','shift_volatile'):
-        body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
+        body=assembly.split(f'{name}:\n',1)[1].split(f'__size_{name}',1)[0]
         assert '; register-resident fixed word shift loop' not in body,(mode,name)
     for name in ('select_max','select_min','select_volatile'):
-        body=assembly.split(f'_{name}:\n',1)[1].split(f'__size_{name}',1)[0]
+        body=assembly.split(f'{name}:\n',1)[1].split(f'__size_{name}',1)[0]
         assert ('; loop lowering:' not in body)==(unroll and name!='select_volatile'),(mode,name,body)
 
 
@@ -385,8 +385,8 @@ def main():
     for name in ('across_row','down_column','nested_rows','nested_columns'):
         baseline=report['kernels']['off']['samples'][0][name]
         optimized=report['kernels']['register']['samples'][0][name]
-        before=kernel_text['off'].split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-        after=kernel_text['register'].split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+        before=kernel_text['off'].split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
+        after=kernel_text['register'].split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
 
         if before == after:
             assert set(optimized) & set(baseline),(name,baseline,optimized)

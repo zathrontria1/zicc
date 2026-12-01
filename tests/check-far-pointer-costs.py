@@ -247,31 +247,31 @@ def main():
                 elif mode=='baseline':args[0]=a.baseline
             return run(args,**kwargs)
         c.run=command
-        path=c.OUT/(mode+'_kernel.c');path.write_text(KERNEL)
+        path=c.OUT/(mode+'kernel.c');path.write_text(KERNEL)
         c.run([ROOT/'build/zicc.exe',path,'-o',path.with_suffix('.s')])
         text=path.with_suffix('.s').read_text()
         if mode=='on' and not strict_ir:
             assert '; direct far-pointer comparison:' in text
             assert '; discarded far-byte pointer update' in text
-            body=text.split('_post_result:\n',1)[1].split('__size_post_result',1)[0]
+            body=text.split('post_result:\n',1)[1].split('__size_post_result',1)[0]
             assert '; discarded far-byte pointer update' not in body
             assert text.count('; far offset multiply by shifted difference')>=2
-            array_call=text.split('_array_argument:\n',1)[1].split('__size_array_argument',1)[0]
-            assert 'pea .bankbyte(_fixed_data)' in array_call and 'pea .loword(_fixed_data)' in array_call
-            compare=text.split('_array_order:\n',1)[1].split('__size_array_order',1)[0]
-            assert 'cpx #.bankbyte(_fixed_data)' in compare and '__ucmp32' not in compare,compare
-            compare=text.split('_far_byte_equal:\n',1)[1].split('__size_far_byte_equal',1)[0]
+            array_call=text.split('array_argument:\n',1)[1].split('__size_array_argument',1)[0]
+            assert 'pea .bankbyte(fixed_data)' in array_call and 'pea .loword(fixed_data)' in array_call
+            compare=text.split('array_order:\n',1)[1].split('__size_array_order',1)[0]
+            assert 'cpx #.bankbyte(fixed_data)' in compare and '__ucmp32' not in compare,compare
+            compare=text.split('far_byte_equal:\n',1)[1].split('__size_far_byte_equal',1)[0]
             assert 'cmp #$03\n    rep #$20' in compare
         elif mode=='off' and not strict_ir:assert '; direct far-pointer comparison:' not in text and '; discarded far-byte pointer update' not in text
         if mode == 'on' and strict_ir:
-            scan = text.split('_guarded_far_scan:\n', 1)[1].split('__size_guarded_far_scan', 1)[0]
+            scan = text.split('guarded_far_scan:\n', 1)[1].split('__size_guarded_far_scan', 1)[0]
 
             # Access the cursor in its home and advance it only on the branch back to the loop
             assert 'lda [__arith_lhs],y' not in scan, scan
-            assert re.search(r'    bne (cg_\w+)\n(?:    pl[xy]\n)+    rts\n\1 = \*\n'
+            assert re.search(r'    bne (__cg_\w+)\n(?:    pl[xy]\n)+    rts\n\1 = \*\n'
                              r'    lda [^\n]+\n    clc\n    adc #\$0008\n', scan), scan
-            fields = text.split('_read_far_fields:\n', 1)[1].split('__size_read_far_fields', 1)[0]
-            before, after = fields.split('jsr .loword(_scan_prepare)', 1)
+            fields = text.split('read_far_fields:\n', 1)[1].split('__size_read_far_fields', 1)[0]
+            before, after = fields.split('jsr .loword(scan_prepare)', 1)
 
             assert not re.search(r'^    (?:pha|phx|lda \d+,s)$', before, re.M), fields
             assert len(re.findall(r'^    lda \d+,s$', after, re.M)) == 2, fields

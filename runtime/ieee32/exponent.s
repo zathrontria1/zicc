@@ -3,11 +3,11 @@
 .setcpu "65816"
 .a16
 .i16
-.export _decimal__exponent
+.export __decimal__exponent
 .import __udiv16
 .importzp __arith_lhs, __arith_rhs
 .segment "CODE"
-_decimal__exponent:
+__decimal__exponent:
     phy
     pha
     txy
@@ -83,4 +83,4 @@ _decimal__exponent:
     tya
     ply
     rts
-__size_decimal__exponent = * - _decimal__exponent
+__size_decimal__exponent = * - __decimal__exponent

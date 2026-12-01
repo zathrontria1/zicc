@@ -156,10 +156,10 @@ def ir_predicate_loops(name, source, assembly, native, region):
     loops = []
 
     for function in functions:
-        if function == 'main' or f'_{function}:\n' not in assembly:
+        if function == 'main' or f'{function}:\n' not in assembly:
             continue
 
-        body = assembly.split(f'_{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
+        body = assembly.split(f'{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
 
         if re.search(r'^    (?:in[xy]|de[xy])$', body, re.M):
             loops.append(body)
@@ -188,7 +188,7 @@ def ir_predicate_loops(name, source, assembly, native, region):
     elif name == 'signed_mixed':
         assert 'ora #$FF00' in loops[0] and 'cmp ' in loops[0], loops[0]
     elif name == 'condition_calls':
-        effect = re.search(r'(?:; inlined call: run match|inc a:\.loword\(_called\)|jsr \.loword\(_match\))', loops[0])
+        effect = re.search(r'(?:; inlined call: run match|inc a:\.loword\(called\)|jsr \.loword\(match\))', loops[0])
         assert effect and loops[0].index('    beq ') < effect.start(), loops[0]
 
 
@@ -224,13 +224,13 @@ def main():
 
         if os.environ.get('ZICC_IR') == '1' and name == 'adjacent_guards':
             assembly = pair['on']['assembly']
-            apply = assembly.split('_apply_meter:\n', 1)[1].split('__size_apply_meter', 1)[0]
-            device = assembly.split('_device_ready:\n', 1)[1].split('__size_device_ready', 1)[0]
-            assert re.search(r'^    lda a:\.loword\(_meter\+\$0001\)\n    bne ', apply, re.M), apply
-            assert '_meter+$0002)' not in apply.split('    sbc ', 1)[0], apply
+            apply = assembly.split('apply_meter:\n', 1)[1].split('__size_apply_meter', 1)[0]
+            device = assembly.split('device_ready:\n', 1)[1].split('__size_device_ready', 1)[0]
+            assert re.search(r'^    lda a:\.loword\(meter\+\$0001\)\n    bne ', apply, re.M), apply
+            assert 'meter+$0002)' not in apply.split('    sbc ', 1)[0], apply
             assert '    and #$00FF\n' not in apply and '    txa\n' not in apply, apply
             assert re.search(r'    bne (\w+)\n    rts\n\1 = \*\n    stx z:', apply), apply
-            assert '_device+$0001)' in device and '_device+$0002)' in device, device
+            assert 'device+$0001)' in device and 'device+$0002)' in device, device
         elif os.environ.get('ZICC_IR') == '1':
             ir_predicate_loops(name, source, pair['on']['assembly'], native, region)
         else:
@@ -241,7 +241,7 @@ def main():
             assert '    tcs\n    tsc\n' not in data['assembly'], name
 
         if name == 'strings':
-            equal = pair['on']['assembly'].split('_text_equal:', 1)[1].split('__size_text_equal', 1)[0]
+            equal = pair['on']['assembly'].split('text_equal:', 1)[1].split('__size_text_equal', 1)[0]
             body = equal.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
             assert body.count('    lda a:$0000,x\n') == 1 and body.count('    cmp a:$0000,y\n') == 2, body
             assert not re.search(r'\b(?:pha|pla|sta|sep|rep)\b|,s|__arith_', body), body

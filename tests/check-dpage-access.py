@@ -35,48 +35,48 @@ U16 change_index(void);
 # Function-local assertions avoid mistaking another function's scratch or
 # ordinary loads/stores of the pointer object for an indirect target transfer
 FUNCTIONS=[
- ('load_nb','U16','void','return *nb;','(_nb)'),
- ('load_s','int','void','return *nsb;','(_nsb)'),
- ('load_fs','int','void','return *fsb;','[_fsb]'),
- ('load_float','float','void','return *ffloat;','[_ffloat],y'),
- ('load_nw','U16','void','return *nw;','(_nw)'),
- ('add_nw','U16','U16 x','return x+*nw;','(_nw)'),
- ('sub_nw','U16','U16 x','return x-*nw;','(_nw)'),
- ('xor_nw','U16','U16 x','return x^*nw;','(_nw)'),
+ ('load_nb','U16','void','return *nb;','(nb)'),
+ ('load_s','int','void','return *nsb;','(nsb)'),
+ ('load_fs','int','void','return *fsb;','[fsb]'),
+ ('load_float','float','void','return *ffloat;','[ffloat],y'),
+ ('load_nw','U16','void','return *nw;','(nw)'),
+ ('add_nw','U16','U16 x','return x+*nw;','(nw)'),
+ ('sub_nw','U16','U16 x','return x-*nw;','(nw)'),
+ ('xor_nw','U16','U16 x','return x^*nw;','(nw)'),
  ('load_nl','U32','void','return *nl;',None),
- ('load_fb','U16','void','return *fb;','[_fb]'),
- ('load_fw','U16','void','return *fw;','[_fw]'),
- ('load_fl','U32','void','return *fl;','[_fl],y'),
- ('load_vb','U16','void','return *vfb;','[_vfb]'),
- ('load_vnear','U16','void','return *vnb;','(_vnb)'),
- ('load_vl','U32','void','return *vfl;','[_vfl],y'),
+ ('load_fb','U16','void','return *fb;','[fb]'),
+ ('load_fw','U16','void','return *fw;','[fw]'),
+ ('load_fl','U32','void','return *fl;','[fl],y'),
+ ('load_vb','U16','void','return *vfb;','[vfb]'),
+ ('load_vnear','U16','void','return *vnb;','(vnb)'),
+ ('load_vl','U32','void','return *vfl;','[vfl],y'),
  ('load_vptr','U16','void','return *vptr;',None),
  ('load_plain','U16','void','return *plain;',None),
  ('array_dp','U16','U8 i','return dp_array[i];',None),
  ('array_plain','U16','void','return *dp_array;',None),
  ('auto_ptr','U16','U8 * __far p','return *p;',None),
  ('load_cast','U16','void','return *(U8 * __far)nb;',None),
- ('index_byte','U16','U16 i','return fb[i];','[_fb],y'),
- ('index_word','U16','U8 i','return fw[i];','[_fw],y'),
- ('index_long','U32','U8 i','return fl[i];','[_fl],y'),
- ('index_mask','U16','int i','return fw[i&31];','[_fw],y'),
+ ('index_byte','U16','U16 i','return fb[i];','[fb],y'),
+ ('index_word','U16','U8 i','return fw[i];','[fw],y'),
+ ('index_long','U32','U8 i','return fl[i];','[fl],y'),
+ ('index_mask','U16','int i','return fw[i&31];','[fw],y'),
  ('index_signed','U16','int i','return fb[i];',None),
  ('index_overflow','U16','U16 i','return fw[i];',None),
  ('index_near','U16','U8 i','return nb[i];',None),
- ('offset_far','U16','void','return *(fb+3);','[_fb],y'),
+ ('offset_far','U16','void','return *(fb+3);','[fb],y'),
  ('offset_negative','U16','void','return *(fb-1);',None),
- ('field_word','U16','void','return row->a;','[_row]'),
- ('field_long','U32','void','return row->b;','[_row],y'),
- ('field_byte','U16','void','return row->c;','[_row],y'),
- ('field_index','U32','U8 i','return row[i].b;','[_row],y'),
- ('framed','U32','U16 x','U16 local[3];local[0]=x;local[2]=x+3;return fl[2]+local[0]+local[2];','[_fl],y'),
- ('store_nb','U16','U16 x','return *nb=(U8)x;','(_nb)'),
- ('store_fb','U16','U16 x','return *fb=(U8)x;','[_fb]'),
- ('store_fw','U16','U16 x','return *fw=x;','[_fw]'),
- ('store_index','U16','U8 i,U16 x','return fw[i]=x;','[_fw],y'),
- ('store_field','U16','U16 x','return row->c=(U8)x;','[_row],y'),
- ('store_vb','U16','U16 x','return *vfb=(U8)x;','[_vfb]'),
- ('store_vnear','U16','U16 x','return *vnb=(U8)x;','(_vnb)'),
+ ('field_word','U16','void','return row->a;','[row]'),
+ ('field_long','U32','void','return row->b;','[row],y'),
+ ('field_byte','U16','void','return row->c;','[row],y'),
+ ('field_index','U32','U8 i','return row[i].b;','[row],y'),
+ ('framed','U32','U16 x','U16 local[3];local[0]=x;local[2]=x+3;return fl[2]+local[0]+local[2];','[fl],y'),
+ ('store_nb','U16','U16 x','return *nb=(U8)x;','(nb)'),
+ ('store_fb','U16','U16 x','return *fb=(U8)x;','[fb]'),
+ ('store_fw','U16','U16 x','return *fw=x;','[fw]'),
+ ('store_index','U16','U8 i,U16 x','return fw[i]=x;','[fw],y'),
+ ('store_field','U16','U16 x','return row->c=(U8)x;','[row],y'),
+ ('store_vb','U16','U16 x','return *vfb=(U8)x;','[vfb]'),
+ ('store_vnear','U16','U16 x','return *vnb=(U8)x;','(vnb)'),
  ('store_vwide','U32','U32 x','return *vfl=x;',None),
  ('store_wide','U32','U32 x','return *fl=x;',None),
  ('store_call','U16','void','return *fb=(U8)change_pointer();',None),
@@ -84,13 +84,13 @@ FUNCTIONS=[
  ('load_effect','U16','void','return fb[change_index()];',None),
  ('compound','U16','void','return *fw+=3;',None),
  ('post_far','U16','void','return *fb++;',None),
- ('post_near','U16','void','return *nb++;','(_nb)'),
+ ('post_near','U16','void','return *nb++;','(nb)'),
 ]
 
 # ZIR keeps the near address of a cast dereference and reuses an unchanged
 # far pointer across the load and store in a compound assignment
 if os.environ.get('ZICC_IR') == '1':
-    ir_operands = {'load_cast': '(_nb)', 'compound': '[_fw]'}
+    ir_operands = {'load_cast': '(nb)', 'compound': '[fw]'}
     FUNCTIONS = [
         (name, ret, params, body, ir_operands.get(name, operand))
         for name, ret, params, body, operand in FUNCTIONS
@@ -180,16 +180,16 @@ def build(mode):
     assembly=kernels.with_suffix('.s').read_text();selected={}
     debug=c.run([c.CC65/'od65.exe','--dump-dbgsyms',kernels.with_suffix('.o')]).stdout
     (directory/'kernels.debug-symbols.txt').write_text(debug)
-    sizes={name:int(value,16) for name,value in re.findall(r'Name:\s+"__size_(\w+)"\s+Value:\s+0x([0-9A-F]+)',debug)}
+    sizes={name.removeprefix('__id_'):int(value,16) for name,value in re.findall(r'Name:\s+"__size_(\w+)"\s+Value:\s+0x([0-9A-F]+)',debug)}
     for name,_,_,_,operand in FUNCTIONS:
-        body=assembly.split('_'+name+':\n',1)[1].split('__size_'+name+' =',1)[0]
-        indirect=re.findall(r'\b(?:lda|sta|adc|sbc|eor)\s+([\[(]_[A-Za-z][^\n]+)',body)
+        body=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name+' =',1)[0]
+        indirect=re.findall(r'\b(?:lda|sta|adc|sbc|eor)\s+([\[(][A-Za-z][^\n]+)',body)
         if mode=='direct' and operand:
             assert any(operand in value for value in indirect),(name,body)
             mnemonic={'add_nw':'adc','sub_nw':'sbc','xor_nw':'eor'}.get(name)
             if mnemonic: assert f'{mnemonic} {operand}' in body,(name,body)
-            pointer=re.search(r'_([A-Za-z]+)',operand)[1]
-            assert not re.search(r'\b(?:lda|ldx) z:_'+pointer+r'(?:\+|\n)',body),(name,'redundant pointer reload',body)
+            pointer=re.search(r'[A-Za-z]\w*',operand)[0]
+            assert not re.search(r'\b(?:lda|ldx) z:'+pointer+r'(?:\+|\n)',body),(name,'redundant pointer reload',body)
         elif mode=='direct' and operand is None:
             assert not indirect,(name,'unsupported direct access',body)
         elif mode=='fallback':assert not indirect,(name,body)
@@ -201,7 +201,7 @@ def build(mode):
 
 def boundary_worker(mode):
     directory=OUT/mode;home=directory/'boundary-run';home.mkdir(exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'boundary.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'boundary.labels').read_text(),re.M)}
     cases=[]
     def add(op,pointer,base,target,value,size,index=0):
         cases.append(dict(op=op,pointer=sy[pointer],base=base,target=target,value=value,size=size,index=index))
@@ -270,7 +270,7 @@ emu.addMemoryCallback(function()
  local s=emu.getState();assert(s['cpu.a']==0 and s['cpu.sp']==0x4ff and s['cpu.y']==0 and s['cpu.dbr']==0x7e and s['cpu.d']==0,'boundary ABI')
  assert(id==#cases,'boundary count');for _,row in ipairs(all)do emu.log('TRACE '..row)end
  emu.log('PASS boundary cases='..id);emu.breakExecution()
-end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
     script="local function assert(ok,msg)if not ok then emu.breakExecution();error(msg or 'assertion')end end\n"+script
     core=Core(home)
@@ -294,13 +294,13 @@ def placement_checks():
         source='extern __dpage volatile unsigned char * __far limit;unsigned read_limit(void);unsigned char data;int main(void){data=87;limit=&data;return read_limit()!=87;}'
         _,rom,sy=c.compile_case('limit-'+mode,source,extra_objects=[*units,ROOT/'build/dp-scratch.o',ROOT/'build/arithmetic.o',ROOT/'build/ieee_engine.o',ROOT/'build/tables.o'])
         assert sy['limit']==0xfc
-        assert sy['_dp_scratch']==sy['_arith_lhs']==2 and sy['_arith_rhs']==6
-        if mode=='direct':assert 'lda [_limit]' in (directory/'leaf-direct.s').read_text()
+        assert sy['__dp_scratch']==sy['__arith_lhs']==2 and sy['__arith_rhs']==6
+        if mode=='direct':assert 'lda [limit]' in (directory/'leaf-direct.s').read_text()
         c.emulate(rom,sy,0)
     # External assembly must obey the placement promise too, not merely export
     # a zero-page-typed symbol that overlaps reserved arithmetic workspace
     for address in (0x21, 0xff):
-        bad=directory/f'bad-{address:02x}.s';bad.write_text(f'.exportzp _limit\n_limit=${address:02X}\n')
+        bad=directory/f'bad-{address:02x}.s';bad.write_text(f'.exportzp limit\nlimit=${address:02X}\n')
         c.run([c.CC65/'ca65.exe','-o',bad.with_suffix('.o'),bad])
         result=subprocess.run([str(c.CC65/'ld65.exe'),'-C',str(ROOT/'linker/lorom32.cfg'),'-o',str(bad.with_suffix('.raw')),str(ROOT/'build/startup.o'),str(directory/'limit-direct.o'),str(directory/'leaf-direct.o'),str(bad.with_suffix('.o')),str(ROOT/'build/nmi.o'),str(ROOT/'build/vectors.o'),str(ROOT/'build/rom_header.o')],capture_output=True,text=True)
         assert result.returncode and '__dpage pointer exceeds allocated direct page' in result.stderr,result.stderr
@@ -308,7 +308,7 @@ def placement_checks():
 
 def worker(mode,repeat):
     directory=OUT/mode;home=directory/('run'+str(repeat));home.mkdir(exist_ok=True)
-    sy={n.removeprefix('_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
+    sy={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(r'^al (\w+) \.(\S+)$',(directory/'driver.labels').read_text(),re.M)}
     script=f'''local started=false
 local first=0
 local calls={{}}
@@ -354,7 +354,7 @@ emu.addMemoryCallback(function()
  local s=emu.getState();assert(started and s['cpu.a']==0,'driver result '..s['cpu.a']);assert(s['cpu.sp']==0x4ff and s['cpu.y']==0 and s['cpu.d']==0 and s['cpu.dbr']==0x7e,'main ABI')
 '''
     for name,*_ in FUNCTIONS:script+=f" assert(calls['{name}']=={2 if name in ('load_plain','index_signed') else 1},'call coverage {name}')\n"
-    script+=" emu.log('CLOCKS '..(s.masterClock-first));emu.log('PASS direct-page pointer accesses');emu.breakExecution()\nend,emu.callbackType.exec,"+str(sy['main_exit'])+','+str(sy['main_exit'])+')\n'
+    script+=" emu.log('CLOCKS '..(s.masterClock-first));emu.log('PASS direct-page pointer accesses');emu.breakExecution()\nend,emu.callbackType.exec,"+str(sy['__main_exit'])+','+str(sy['__main_exit'])+')\n'
     script="local function assert(ok,msg)if not ok then emu.breakExecution();error(msg or 'assertion')end end\n"+script
     core=Core(home)
     try:

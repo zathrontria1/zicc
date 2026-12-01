@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _ispunct
-_ispunct:
+.export ispunct
+ispunct:
     txa
     cmp #33
     bcc :+

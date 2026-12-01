@@ -22,20 +22,20 @@ def mask(a, b):
 
 
 def check_primary_layout(assembly):
-    shift17 = assembly.split('_cr17:', 1)[1].split('__size_cr17', 1)[0]
+    shift17 = assembly.split('cr17:', 1)[1].split('__size_cr17', 1)[0]
     instructions = [line.strip() for line in shift17.splitlines() if line.startswith('    ')]
     instructions = [re.sub(r'#\$0+$', '#0', op) for op in instructions]
     assert instructions in (['lda 5,s', 'ldx #0', 'lsr a', 'rts'],
                             ['lda 5,s', 'lsr a', 'ldx #0', 'rts']), shift17
     for n in range(7, 16):
-        shift = assembly.split(f'_cr{n}:', 1)[1].split(f'__size_cr{n}', 1)[0]
+        shift = assembly.split(f'cr{n}:', 1)[1].split(f'__size_cr{n}', 1)[0]
         if n == 15 and shift.count('rol a') == 2 and shift.count('asl a') == 1:
             assert 'lda 3,s' in shift and 'lda 5,s' in shift and 'bne' not in shift, shift
         else:
             assert 'lda z:__arith_lhs+1' in shift or 'lda 4,s' in shift, shift
             assert shift.count('ror z:__arith_lhs') == max(0, n-8) and 'bne' not in shift, shift
     def function_body(name):
-        return assembly.split('_' + name + ':', 1)[1].split('__size_' + name, 1)[0]
+        return assembly.split('\n'+name+':', 1)[1].split('__size_' + name, 1)[0]
     def function_ops(name):
         return [line for line in function_body(name).splitlines() if line.startswith('    ')]
 
@@ -67,15 +67,15 @@ def check_case_layout(name):
         assert 'cmp #0' not in (OUT / (name + '.s')).read_text()
     if name == 'indirect_shift':
         text = (OUT / (name + '.s')).read_text()
-        fetch = text.split('_fetch_next:\n', 1)[1].split('__size_fetch_next', 1)[0]
+        fetch = text.split('fetch_next:\n', 1)[1].split('__size_fetch_next', 1)[0]
         assert 'lda a:$0002,x' in fetch and 'lda a:$0000,x' not in fetch, fetch
         saved = re.search(r'sta z:(__arith_\w+)\n', fetch)
         high_byte = saved and f'lda z:{saved[1]}+1\n    and #$00FF' in fetch
         assert ('xba' in fetch or high_byte) and 'lsr a' not in fetch, fetch
     if name == 'signed_and_indirect':
         text = (OUT / (name + '.s')).read_text()
-        signs = text.split('_signs:\n', 1)[1].split('__size_signs', 1)[0]
-        delta = text.split('_delta:\n', 1)[1].split('__size_delta', 1)[0]
+        signs = text.split('signs:\n', 1)[1].split('__size_signs', 1)[0]
+        delta = text.split('delta:\n', 1)[1].split('__size_delta', 1)[0]
         assert 'bmi' in signs or 'bpl' in signs, signs
         assert 'sbc' not in signs, signs
         subtracts = re.findall(r'^    sbc (.+)$', delta, re.M)
@@ -83,23 +83,23 @@ def check_case_layout(name):
     if name == 'wide_truth':
         text = (OUT / (name + '.s')).read_text()
         for function in ('word_truth', 'float_truth'):
-            test = text.split(f'_{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
+            test = text.split(f'{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
             assert '    ora ' in test and '__arith_lhs' not in test, test
     if name == 'long_predicates':
         text = (OUT / (name + '.s')).read_text()
-        relative = text.split('_relative:\n', 1)[1].split('__size_relative', 1)[0]
-        nonzero = text.split('_nonzero:\n', 1)[1].split('__size_nonzero', 1)[0]
-        with_call = text.split('_with_call:\n', 1)[1].split('__size_with_call', 1)[0]
-        assert 'sbc a:.loword(_lower)' in relative and '    pha\n' not in relative, relative
-        reads = re.findall(r'^    (lda|ora) a:\.loword\(_lower(\+(?:\$0002|2))?\)$', nonzero, re.M)
+        relative = text.split('relative:\n', 1)[1].split('__size_relative', 1)[0]
+        nonzero = text.split('nonzero:\n', 1)[1].split('__size_nonzero', 1)[0]
+        with_call = text.split('with_call:\n', 1)[1].split('__size_with_call', 1)[0]
+        assert 'sbc a:.loword(lower)' in relative and '    pha\n' not in relative, relative
+        reads = re.findall(r'^    (lda|ora) a:\.loword\(lower(\+(?:\$0002|2))?\)$', nonzero, re.M)
         assert [op for op, _ in reads] == ['lda', 'ora'] and {bool(off) for _, off in reads} == {False, True}, nonzero
-        before, after = with_call.split('jsr .loword(_assign_lower)', 1)
-        assert '_lower)' in before and ('_lower+2)' in before or '_lower+$0002)' in before), before
-        assert '_lower' not in after and after.count('    sbc z:') == 2, after
+        before, after = with_call.split('jsr .loword(assign_lower)', 1)
+        assert 'lower)' in before and ('lower+2)' in before or 'lower+$0002)' in before), before
+        assert 'lower' not in after and after.count('    sbc z:') == 2, after
     if name == 'fixed_long_shifts':
         text = (OUT / (name + '.s')).read_text()
         for function in ('shift7', 'shift8', 'shift_stack'):
-            block = text.split(f'_{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
+            block = text.split(f'{function}:\n', 1)[1].split(f'__size_{function}', 1)[0]
             assert 'xba' in block and '    bne ' not in block, block
 
             if '; shift long in its fixed home' not in block:
@@ -109,18 +109,18 @@ def check_case_layout(name):
                                'lda z:__arith_lhs+3' in block)
                     assert direct or scratch, block
                 else:
-                    name = '_bits' if function == 'shift7' else '_signed_bits'
+                    name = 'bits' if function == 'shift7' else 'signed_bits'
                     direct = f'lda a:.loword({name}+$0001)' in block
                     scratch = function == 'shift7' and 'lda z:__arith_lhs+1' in block
                     assert direct or scratch, block
 
-        device = text.split('_shift_device:\n', 1)[1].split('__size_shift_device', 1)[0]
+        device = text.split('shift_device:\n', 1)[1].split('__size_shift_device', 1)[0]
         assert '; shift long in its fixed home' not in device, device
-        accesses = re.findall(r'^    (lda|ldx|sta|stx) a:(?:\.loword\(_device(?:\+\$0002)?\)|\$000[02],x)$', device, re.M)
+        accesses = re.findall(r'^    (lda|ldx|sta|stx) a:(?:\.loword\(device(?:\+\$0002)?\)|\$000[02],x)$', device, re.M)
         assert len(accesses) == 4 and all(op.startswith('ld') for op in accesses[:2]), device
         assert all(op.startswith('st') for op in accesses[2:]), device
 
-        block = text.split('_split:\n', 1)[1].split('__size_split', 1)[0]
+        block = text.split('split:\n', 1)[1].split('__size_split', 1)[0]
         old_shift = '    xba\n    asl a' in block
         carry_byte = re.search(r'    asl a.*?    rol a.*?lda #\$0000.*?    rol a.*?    xba', block, re.S)
         assert (old_shift or carry_byte) and block.count('    rol a') >= 2, block
@@ -223,7 +223,7 @@ emu.addMemoryCallback(function()
  if s['cpu.a']~=0 then error('case '..index..' returned '..s['cpu.a']) end
  if index~=#cases or s['cpu.sp']~=0x04ff or s['cpu.y']~=0 or s['cpu.d']~=0 or s['cpu.dbr']~=0x7e or (s['cpu.ps']&0x38)~=0 then error('count/ABI') end
  emu.log('PASS '..index..' wide cases');emu.log('DONE');emu.breakExecution()
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 '''
     lua = OUT / 'wide.lua'
     lua.write_text(script, encoding='ascii')

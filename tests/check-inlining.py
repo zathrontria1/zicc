@@ -586,7 +586,7 @@ def build_allocated(name, kernel, driver, stage, flags=()):
     c.run([sys.executable, ROOT / 'tools/build-rom.py', *(path for path, _ in sources),
            '--stage', str(stage), '-o', raw, *flags])
     c.run([ROOT / 'build/romtool.exe', raw, rom, ROOT / 'tests/title.txt'])
-    labels = {name.removeprefix('_'): int(addr, 16) for addr, name in
+    labels = {name.removeprefix('__id_'): int(addr, 16) for addr, name in
               re.findall(r'^al (\w+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
     return directory, b.run(directory, rom, labels)
 
@@ -594,13 +594,13 @@ def build_allocated(name, kernel, driver, stage, flags=()):
 def check_ir_inlining_assembly(assembly, automatic):
     for name, callees, force in (
         ('test_suite', ('pair', 'early'), True),
-        ('external_caller', ('kernels__call_external',), True),
-        ('stack_caller', ('kernels__stack_wrapper',), True),
-        ('check_aggregate_result', ('kernels__updated_copy',), True),
-        ('scalar_caller', ('kernels__scalar_leaf',), False),
+        ('external_caller', ('__kernels__call_external',), True),
+        ('stack_caller', ('__kernels__stack_wrapper',), True),
+        ('check_aggregate_result', ('__kernels__updated_copy',), True),
+        ('scalar_caller', ('__kernels__scalar_leaf',), False),
         ('automatic_case', ('plain',), False),
         ('check_action', ('choose_action',), False),
-        ('hinted_case', ('kernels__hinted',), False),
+        ('hinted_case', ('__kernels__hinted',), False),
         ('fixed_field_guard', ('field_guard',), False),
         ('fixed_structure_transfer', ('transfer_fields',), False),
         ('fixed_null_guard', ('selected_word',), False),
@@ -613,24 +613,24 @@ def check_ir_inlining_assembly(assembly, automatic):
         ('aliased_outputs', ('write_outputs',), False),
         ('guarded_direct_output', ('adjust_output',), False),
     ):
-        body = re.search(rf'^_{name}:\n(.*?)^__size_{name} =', assembly, re.M | re.S)
+        body = re.search(rf'^{name}:\n(.*?)^__size_{name} =', assembly, re.M | re.S)
         assert body, assembly
         inlined = automatic or force
         for callee in callees:
             assert (f'; inlined call: {name} {callee}' in body[1]) == inlined, body[1]
-            assert transfers_to(body[1], f'_{callee}') == (not inlined), body[1]
+            assert transfers_to(body[1], f'{callee}') == (not inlined), body[1]
 
-    assert '\n_kernels__matches_state:' not in assembly, assembly
-    stack = re.search(r'^_stack_caller:\n(.*?)^__size_stack_caller =', assembly, re.M | re.S)
-    assert stack and 'jsr .loword(_read_inline_slot)' in stack[1], assembly
+    assert '\n__kernels__matches_state:' not in assembly, assembly
+    stack = re.search(r'^stack_caller:\n(.*?)^__size_stack_caller =', assembly, re.M | re.S)
+    assert stack and 'jsr .loword(read_inline_slot)' in stack[1], assembly
 
     if automatic:
-        wrapper = re.search(r'^_check_loop_wrapper:\n(.*?)^__size_check_loop_wrapper =', assembly, re.M | re.S)
+        wrapper = re.search(r'^check_loop_wrapper:\n(.*?)^__size_check_loop_wrapper =', assembly, re.M | re.S)
         assert wrapper and not re.search(r'^    eor (?!#)', wrapper[1], re.M), assembly
-        outputs = re.search(r'^_aliased_outputs:\n(.*?)^__size_aliased_outputs =', assembly, re.M | re.S)
+        outputs = re.search(r'^aliased_outputs:\n(.*?)^__size_aliased_outputs =', assembly, re.M | re.S)
         assert outputs and 'lda #$0014\n' in outputs[1] and '    txa\n' not in outputs[1], assembly
         for name in ('project_same', 'project_distinct'):
-            body = re.search(rf'^_{name}:\n(.*?)^__size_{name} =', assembly, re.M | re.S)
+            body = re.search(rf'^{name}:\n(.*?)^__size_{name} =', assembly, re.M | re.S)
             assert body and not re.search(r'^    (?:tcs|mvn)\b', body[1], re.M), assembly
 
 
@@ -755,18 +755,18 @@ int main(void)
 '''
         for name, flags in [('entry-value', ()), ('entry-value-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            entry = re.search(r'^_set_entry:\n(.*?)^__size_set_entry =', assembly, re.M | re.S)[1]
-            finish = re.search(r'^_finish:\n(.*?)^__size_finish =', assembly, re.M | re.S)[1]
-            predicate = re.search(r'^_check_entry_predicate:\n(.*?)^__size_check_entry_predicate =',
+            entry = re.search(r'^set_entry:\n(.*?)^__size_set_entry =', assembly, re.M | re.S)[1]
+            finish = re.search(r'^finish:\n(.*?)^__size_finish =', assembly, re.M | re.S)[1]
+            predicate = re.search(r'^check_entry_predicate:\n(.*?)^__size_check_entry_predicate =',
                                   assembly, re.M | re.S)[1]
 
-            assert transfers_to(entry, '_kernels__update_entry') == bool(flags), entry
-            assert transfers_to(finish, '_kernels__leave_program') == bool(flags), finish
-            assert transfers_to(finish, '_exit') != bool(flags), finish
-            assert transfers_to(predicate, '_kernels__entry_predicate') == bool(flags), predicate
+            assert transfers_to(entry, '__kernels__update_entry') == bool(flags), entry
+            assert transfers_to(finish, '__kernels__leave_program') == bool(flags), finish
+            assert transfers_to(finish, 'exit') != bool(flags), finish
+            assert transfers_to(predicate, '__kernels__entry_predicate') == bool(flags), predicate
             if not flags:
-                assert 'lda a:.loword(_entry_mode)' not in entry, entry
-                assert 'lda a:.loword(_entry_mode)' not in predicate, predicate
+                assert 'lda a:.loword(entry_mode)' not in entry, entry
+                assert 'lda a:.loword(entry_mode)' not in predicate, predicate
 
         print('PASS inline entry stores, possible aliases and termination wrappers', flush=True)
     if not args.case or args.case == 'forced-zir':
@@ -819,9 +819,9 @@ int main(void)
 '''
         assembly, report['forced-zir'] = build('forced-zir', kernel, driver, ('--no-inline',))
         for caller, callee in [('forced_packet', 'update_copy'), ('forced_wide', 'with_nop')]:
-            body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+            body = re.search(rf'^{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
 
-            assert f'; inlined call: {caller} kernels__{callee}' in body, body
+            assert f'; inlined call: {caller} __kernels__{callee}' in body, body
             if caller == 'forced_wide':
                 assert re.search(r'^\s+nop\s*$', body, re.M), body
 
@@ -885,16 +885,16 @@ int main(void)
 '''
         for name, flags in [('literal-guard', ()), ('literal-guard-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            fixed = re.search(r'^_fixed_guard_token:\n(.*?)^__size_fixed_guard_token =',
+            fixed = re.search(r'^fixed_guard_token:\n(.*?)^__size_fixed_guard_token =',
                               assembly, re.M | re.S)[1]
-            runtime = re.search(r'^_runtime_guard_token:\n(.*?)^__size_runtime_guard_token =',
+            runtime = re.search(r'^runtime_guard_token:\n(.*?)^__size_runtime_guard_token =',
                                 assembly, re.M | re.S)[1]
 
-            assert transfers_to(runtime, '_kernels__guarded_token'), runtime
-            assert transfers_to(fixed, '_kernels__guarded_token') == bool(flags), fixed
+            assert transfers_to(runtime, '__kernels__guarded_token'), runtime
+            assert transfers_to(fixed, '__kernels__guarded_token') == bool(flags), fixed
             if not flags:
-                assert '; inlined call: fixed_guard_token kernels__guarded_token' in fixed, fixed
-                assert len(re.findall(r'\b(?:jsr|jmp) \.loword\(_visit\)', fixed)) == 1, fixed
+                assert '; inlined call: fixed_guard_token __kernels__guarded_token' in fixed, fixed
+                assert len(re.findall(r'\b(?:jsr|jmp) \.loword\(visit\)', fixed)) == 1, fixed
 
         print('PASS literal entry guard with a runtime argument and observable work', flush=True)
     if not args.case or args.case == 'literal-loop':
@@ -963,12 +963,12 @@ int main(void)
         for name, flags in [('literal-loop', ()), ('literal-loop-disabled', ('--no-loop-unroll',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
             for caller in ('update_short', 'update_first', 'update_long', 'update_runtime'):
-                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                body = re.search(rf'^{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
                 expanded = not flags and caller in ('update_short', 'update_first')
 
-                assert transfers_to(body, '_kernels__update_words') != expanded, body
+                assert transfers_to(body, '__kernels__update_words') != expanded, body
                 if expanded:
-                    assert f'; inlined call: {caller} kernels__update_words' in body, body
+                    assert f'; inlined call: {caller} __kernels__update_words' in body, body
                     assert not re.search(r'^\s+b(?:cc|cs|eq|mi|ne|pl|vc|vs|ra|rl)\b', body, re.M), body
 
         print('PASS literal pointer write loops and the unrolling limit', flush=True)
@@ -1067,18 +1067,18 @@ int main(void)
             assembly = (directory / 'kernels.s').read_text()
             for caller, callee in [('wrapped_once', 'only_once'), ('wrapped_shared_a', 'shared_loop'),
                                    ('wrapped_shared_b', 'shared_loop'), ('wrapped_addressable', 'addressable_loop')]:
-                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                body = re.search(rf'^{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
                 expanded = not flags and caller == 'wrapped_once'
 
-                assert transfers_to(body, f'_kernels__{callee}') != expanded, body
-                assert (f'; inlined call: {caller} kernels__{callee}' in body) == expanded, body
+                assert transfers_to(body, f'__kernels__{callee}') != expanded, body
+                assert (f'; inlined call: {caller} __kernels__{callee}' in body) == expanded, body
 
-            assert ('\n_kernels__only_once:\n' in assembly) == bool(flags), assembly
+            assert ('\n__kernels__only_once:\n' in assembly) == bool(flags), assembly
             entry = (directory / 'driver.s').read_text()
-            body = re.search(r'^_main:\n(.*?)^__size_main =', entry, re.M | re.S)[1]
+            body = re.search(r'^main:\n(.*?)^__size_main =', entry, re.M | re.S)[1]
 
-            assert transfers_to(body, '_driver__run_checks') == bool(flags), body
-            assert ('; inlined call: main driver__run_checks' in body) == (not flags), body
+            assert transfers_to(body, '__driver__run_checks') == bool(flags), body
+            assert ('; inlined call: main __driver__run_checks' in body) == (not flags), body
 
         print('PASS private terminal wrappers preserve runtime arguments and shared call targets', flush=True)
     if not args.case or args.case == 'aggregate-guards':
@@ -1203,16 +1203,16 @@ int main(void)
                                              ('check_known_record', 'many_guards', True),
                                              ('check_modified_record', 'many_guards', False),
                                              ('check_local_record', 'unrelated_store', True)]:
-                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                body = re.search(rf'^{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
                 expanded = not flags and selected
 
-                assert transfers_to(body, f'_kernels__{callee}') != expanded, body
-                assert (f'; inlined call: {caller} kernels__{callee}' in body) == expanded, body
+                assert transfers_to(body, f'__kernels__{callee}') != expanded, body
+                assert (f'; inlined call: {caller} __kernels__{callee}' in body) == expanded, body
 
                 if expanded:
                     assert not re.search(r'^    (?:tcs|mvn)\b', body, re.M), body
                     if caller == 'check_known_record':
-                        assert not transfers_to(body, '_unexpected'), body
+                        assert not transfers_to(body, 'unexpected'), body
 
         print('PASS aggregate guard snapshots, constant guards and unknown writes', flush=True)
     if not args.case or args.case == 'fixed-address':
@@ -1291,17 +1291,17 @@ int main(void)
 '''
         for name, flags in [('fixed-address', ()), ('fixed-address-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            fixed = re.search(r'^_set_fixed_mode:\n(.*?)^__size_set_fixed_mode =', assembly, re.M | re.S)[1]
-            dynamic = re.search(r'^_set_runtime_mode:\n(.*?)^__size_set_runtime_mode =', assembly, re.M | re.S)[1]
-            local = re.search(r'^_use_local_bytes:\n(.*?)^__size_use_local_bytes =', assembly, re.M | re.S)[1]
+            fixed = re.search(r'^set_fixed_mode:\n(.*?)^__size_set_fixed_mode =', assembly, re.M | re.S)[1]
+            dynamic = re.search(r'^set_runtime_mode:\n(.*?)^__size_set_runtime_mode =', assembly, re.M | re.S)[1]
+            local = re.search(r'^use_local_bytes:\n(.*?)^__size_use_local_bytes =', assembly, re.M | re.S)[1]
 
-            assert transfers_to(fixed, '_update_mode') == bool(flags), fixed
-            assert transfers_to(dynamic, '_update_mode'), dynamic
-            assert transfers_to(local, '_touch_bytes') == bool(flags), local
+            assert transfers_to(fixed, 'update_mode') == bool(flags), fixed
+            assert transfers_to(dynamic, 'update_mode'), dynamic
+            assert transfers_to(local, 'touch_bytes') == bool(flags), local
 
             if not flags:
                 assert '; inlined call: set_fixed_mode update_mode' in fixed, fixed
-                assert 'a:.loword(_flags' in fixed and not re.search(r'^    \w+ \(', fixed, re.M), fixed
+                assert 'a:.loword(flags' in fixed and not re.search(r'^    \w+ \(', fixed, re.M), fixed
                 assert '; inlined call: use_local_bytes touch_bytes' in local, local
 
         print('PASS fixed bit-field addresses, runtime pointers and direct local arrays', flush=True)
@@ -1371,16 +1371,16 @@ int main(void)
 '''
         for name, flags in [('literal-record-result', ()), ('literal-record-result-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            fixed = re.search(r'^_fixed_record:\n(.*?)^__size_fixed_record =', assembly, re.M | re.S)[1]
-            counted = re.search(r'^_counted_record:\n(.*?)^__size_counted_record =', assembly, re.M | re.S)[1]
+            fixed = re.search(r'^fixed_record:\n(.*?)^__size_fixed_record =', assembly, re.M | re.S)[1]
+            counted = re.search(r'^counted_record:\n(.*?)^__size_counted_record =', assembly, re.M | re.S)[1]
 
-            assert transfers_to(fixed, '_make_word') == bool(flags), fixed
-            assert transfers_to(counted, '_kernels__make_counted'), counted
-            assert re.search(r'^_make_word:$', assembly, re.M), assembly
+            assert transfers_to(fixed, 'make_word') == bool(flags), fixed
+            assert transfers_to(counted, '__kernels__make_counted'), counted
+            assert re.search(r'^make_word:$', assembly, re.M), assembly
 
             if not flags:
                 assert '; inlined call: fixed_record make_word' in fixed, fixed
-                assert '    lda #$0017\n    sta a:.loword(_output)\n    rts\n' in fixed, fixed
+                assert '    lda #$0017\n    sta a:.loword(output)\n    rts\n' in fixed, fixed
 
         print('PASS constant aggregate result and retained observable work', flush=True)
     if not args.case or args.case == 'loop-mask':
@@ -1453,17 +1453,17 @@ int main(void)
 '''
         for name, flags in [('loop-mask', ()), ('loop-mask-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            fixed = re.search(r'^_scan_fixed:\n(.*?)^__size_scan_fixed =', assembly, re.M | re.S)[1]
-            dynamic = re.search(r'^_masked_scan:\n(.*?)^__size_masked_scan =', assembly, re.M | re.S)[1]
+            fixed = re.search(r'^scan_fixed:\n(.*?)^__size_scan_fixed =', assembly, re.M | re.S)[1]
+            dynamic = re.search(r'^masked_scan:\n(.*?)^__size_masked_scan =', assembly, re.M | re.S)[1]
 
-            assert transfers_to(fixed, '_masked_scan') == bool(flags), fixed
+            assert transfers_to(fixed, 'masked_scan') == bool(flags), fixed
             for output in ('out_a', 'out_b', 'out_c', 'out_d'):
-                assert f'(_{output})' in dynamic, dynamic
+                assert f'({output})' in dynamic, dynamic
 
             if not flags:
                 assert '; inlined call: scan_fixed masked_scan' in fixed, fixed
-                assert '(_out_a)' in fixed and '(_out_c)' in fixed, fixed
-                assert '(_out_b)' not in fixed and '(_out_d)' not in fixed, fixed
+                assert '(out_a)' in fixed and '(out_c)' in fixed, fixed
+                assert '(out_b)' not in fixed and '(out_d)' not in fixed, fixed
 
         print('PASS loop specialization for fixed and runtime masks', flush=True)
     if not args.case or args.case == 'loop-fusion':
@@ -1561,11 +1561,11 @@ int main(void)
         for name, flags in [('loop-fusion', ()), ('loop-fusion-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
             for caller in ('independent', 'dependent'):
-                body = re.search(rf'^_{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
+                body = re.search(rf'^{caller}:\n(.*?)^__size_{caller} =', assembly, re.M | re.S)[1]
                 expanded = not flags and caller == 'independent'
 
-                assert transfers_to(body, '_kernels__fill_first') != expanded, body
-                assert (f'; inlined call: {caller} kernels__fill_first' in body) == expanded, body
+                assert transfers_to(body, '__kernels__fill_first') != expanded, body
+                assert (f'; inlined call: {caller} __kernels__fill_first' in body) == expanded, body
 
                 if expanded:
                     labels = {label[1]: label.start() for label in re.finditer(r'^(\w+) = \*$', body, re.M)}
@@ -1632,13 +1632,13 @@ int main(void)
 '''
         for name, flags in [('guarded-loop-fusion', ()), ('guarded-loop-fusion-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            body = re.search(r'^_hide_and_clear_size:\n(.*?)^__size_hide_and_clear_size =', assembly, re.M | re.S)[1]
+            body = re.search(r'^hide_and_clear_size:\n(.*?)^__size_hide_and_clear_size =', assembly, re.M | re.S)[1]
 
-            assert transfers_to(body, '_kernels__hide_active') == bool(flags), body
-            assert ('; inlined call: hide_and_clear_size kernels__hide_active' in body) != bool(flags), body
+            assert transfers_to(body, '__kernels__hide_active') == bool(flags), body
+            assert ('; inlined call: hide_and_clear_size __kernels__hide_active' in body) != bool(flags), body
 
             if not flags:
-                assert body.count('a:.loword(_active),') == 1, body
+                assert body.count('a:.loword(active),') == 1, body
 
         print('PASS guarded loop fusion with a runtime start and append counter', flush=True)
     if not args.case or args.case == 'aggregate-forward':
@@ -1701,13 +1701,13 @@ int main(void)
 '''
         for name, flags in [('aggregate-forward', ()), ('aggregate-forward-disabled', ('--no-inline',))]:
             assembly, report[name] = build(name, kernel, driver, flags)
-            body = re.search(r'^_check_forward_pair:\n(.*?)^__size_check_forward_pair =',
+            body = re.search(r'^check_forward_pair:\n(.*?)^__size_check_forward_pair =',
                              assembly, re.M | re.S)[1]
 
-            assert transfers_to(body, '_kernels__forward_pair') == bool(flags), body
-            assert transfers_to(body, '_consume_pair') != bool(flags), body
+            assert transfers_to(body, '__kernels__forward_pair') == bool(flags), body
+            assert transfers_to(body, 'consume_pair') != bool(flags), body
             if not flags:
-                assert '; inlined call: check_forward_pair kernels__forward_pair' in body, body
+                assert '; inlined call: check_forward_pair __kernels__forward_pair' in body, body
 
         print('PASS aggregate forwarding and right-to-left evaluation', flush=True)
     if not args.case or args.case=='diagnostics':
@@ -1739,16 +1739,16 @@ int read(void){return *third();}'''
         assembly,report['pointer-attributes']=build('pointer-attributes',kernel,
             'int read(void);int main(void){return read()!=42;}')
         for name in ('first','second','third'):
-            assert transfers_to(assembly,'_'+name),name
+            assert transfers_to(assembly,name),name
         kernel='inline int local(int x){return x+1;} __noinline int use(int x){return local(x);}'
         for mode,flags,expected in [('substitute',(),4),('external',('--no-inline',),10)]:
             assembly,digest=build('link-'+mode,kernel,f'int local(int x){{return x+7;}}int use(int);int main(void){{return use(3)!={expected};}}',flags)
-            assert '\n_local:' not in assembly
-            assert ('.import _local' in assembly)==(mode=='external')
+            assert '\nlocal:' not in assembly
+            assert ('.import local' in assembly)==(mode=='external')
             report['link-'+mode]=digest
         for name,prefix,suffix in [('extern','extern inline',''),('prior','inline','extern int local(int);')]:
             assembly,digest=build('link-'+name,prefix+' int local(int x){return x+1;}'+suffix,'int local(int);int main(void){return local(3)!=4;}',('--no-inline',))
-            assert '.export _local' in assembly;report['link-'+name]=digest
+            assert '.export local' in assembly;report['link-'+name]=digest
         print('PASS ISO external-inline/linkage and fallback definitions',flush=True)
     if not args.case or args.case=='long-call':
         _, report['long-call'] = build_allocated('long-call', KERNEL, SEMANTICS_DRIVER, 4)
@@ -1823,27 +1823,27 @@ int main(void){
     return short_literal_loop()!=18||long_literal_loop()!=480;
 }'''
         assembly,report['forward-void']=build('forward-void',kernel,driver)
-        entry = re.search(r'^_forward_entry:\n(.*?)^__size_forward_entry =', assembly, re.M | re.S)
+        entry = re.search(r'^forward_entry:\n(.*?)^__size_forward_entry =', assembly, re.M | re.S)
         assert entry, assembly
         for callee in ('loop', 'step'):
             assert f'; inlined call: forward_entry {callee}' in entry[1], entry[1]
-            assert not transfers_to(entry[1], f'_{callee}'), entry[1]
+            assert not transfers_to(entry[1], f'{callee}'), entry[1]
 
-        fixed = re.search(r'^_fixed_switch:\n(.*?)^__size_fixed_switch =', assembly, re.M | re.S)
+        fixed = re.search(r'^fixed_switch:\n(.*?)^__size_fixed_switch =', assembly, re.M | re.S)
         assert fixed and 'lda #$0028\n' in fixed[1], assembly
-        assert fixed[1].count('inlined call: fixed_switch kernels__literal_switch') == 2, fixed[1]
-        assert not transfers_to(fixed[1], '_kernels__literal_switch'), fixed[1]
-        effectful = re.search(r'^_fixed_effectful_switch:\n(.*?)^__size_fixed_effectful_switch =',
+        assert fixed[1].count('inlined call: fixed_switch __kernels__literal_switch') == 2, fixed[1]
+        assert not transfers_to(fixed[1], '__kernels__literal_switch'), fixed[1]
+        effectful = re.search(r'^fixed_effectful_switch:\n(.*?)^__size_fixed_effectful_switch =',
                               assembly, re.M | re.S)[1]
-        dynamic = re.search(r'^_dynamic_switch:\n(.*?)^__size_dynamic_switch =', assembly, re.M | re.S)[1]
+        dynamic = re.search(r'^dynamic_switch:\n(.*?)^__size_dynamic_switch =', assembly, re.M | re.S)[1]
 
-        assert '; inlined call: fixed_effectful_switch kernels__update_switch' in effectful, effectful
-        assert '; inlined call: fixed_effectful_switch kernels__add_one' in effectful, effectful
-        assert transfers_to(dynamic, '_kernels__update_switch'), dynamic
-        short=assembly.split('_short_literal_loop:\n',1)[1].split('__size_short_literal_loop',1)[0]
-        long=assembly.split('_long_literal_loop:\n',1)[1].split('__size_long_literal_loop',1)[0]
-        assert 'lda #$0012\n' in short and not transfers_to(short,'_kernels__bounded_loop'),short
-        assert transfers_to(long,'_kernels__bounded_loop'),long
+        assert '; inlined call: fixed_effectful_switch __kernels__update_switch' in effectful, effectful
+        assert '; inlined call: fixed_effectful_switch __kernels__add_one' in effectful, effectful
+        assert transfers_to(dynamic, '__kernels__update_switch'), dynamic
+        short=assembly.split('short_literal_loop:\n',1)[1].split('__size_short_literal_loop',1)[0]
+        long=assembly.split('long_literal_loop:\n',1)[1].split('__size_long_literal_loop',1)[0]
+        assert 'lda #$0012\n' in short and not transfers_to(short,'__kernels__bounded_loop'),short
+        assert transfers_to(long,'__kernels__bounded_loop'),long
         guarded_kernel = '''
 volatile unsigned changes, argument_reads, entry_visits, threshold;
 void fill_words(unsigned *words, int count);
@@ -1893,7 +1893,7 @@ int main(void)
         for mode, flags, expected in [('automatic', (), 1), ('disabled', ('--no-inline',), 4)]:
             name = 'guarded-arguments-' + mode
             guarded, report[name] = build(name, guarded_kernel, guarded_driver, flags)
-            assert guarded.count('    jsr .loword(_fill_words)') == expected, guarded
+            assert guarded.count('    jsr .loword(fill_words)') == expected, guarded
 
         print('PASS forward definitions, void loop steps and early exits',flush=True)
     report['inputs']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [ROOT/'build/zicc.exe',ROOT/'src/codegen/inline.inc',Path(__file__)]}

@@ -3,9 +3,9 @@
 .i16
 .importzp __arith_lhs, __arith_rhs
 .import __fadd32, __fsub32, __fmul32, __fdiv32
-.export _logf
+.export logf
 .ifndef ZICC_BINARY64
-.export _log
+.export log
 .endif
 .include "common.inc"
 
@@ -15,9 +15,9 @@ math_nan:
     finish V
 
 .ifndef ZICC_BINARY64
-_log:
+log:
 .endif
-_logf:
+logf:
     enter
     lda V+2,s
     and #$7fff

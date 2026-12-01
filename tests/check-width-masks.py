@@ -121,7 +121,7 @@ int main(void) {
 
 
 def section(asm_text, name):
-    return asm_text.split(f'_{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
+    return asm_text.split(f'{name}:\n', 1)[1].split(f'__size_{name}', 1)[0]
 
 
 def main():
@@ -150,8 +150,8 @@ def main():
     assert 'and #$DF' in cbit and 'and #$00FF' not in cbit, cbit
 
     zb = section(asm, 'zero_indexed_byte')
-    direct = r'stz a:\.loword\(_arr(?:\+\$0000)?\),x'
-    wrapped = r'adc #\.loword\(_arr\)\n    tax\n    sep #\$20\n\.a8\n    stz a:\$0000,x'
+    direct = r'stz a:\.loword\(arr(?:\+\$0000)?\),x'
+    wrapped = r'adc #\.loword\(arr\)\n    tax\n    sep #\$20\n\.a8\n    stz a:\$0000,x'
     assert 'lda #$0000' not in zb and (re.search(direct, zb) or re.search(wrapped, zb)), zb
     bounded = section(asm, 'zero_bounded_byte')
     assert re.search(direct, bounded) and 'sep #$20' in bounded, bounded
@@ -169,10 +169,10 @@ def main():
     assert 'lda #$0000' not in ra and 'stz ' in ra, ra
 
     zmc = section(asm, 'zero_after_m8_copy')
-    assert 'stz a:.loword(_scratch_out)' in zmc, zmc
+    assert 'stz a:.loword(scratch_out)' in zmc, zmc
 
     pz = section(asm, 'ping_then_zero')
-    assert 'stz a:.loword(_scratch_out)' in pz and 'lda #$0000' not in pz, pz
+    assert 'stz a:.loword(scratch_out)' in pz and 'lda #$0000' not in pz, pz
 
     bmi = section(asm, 'bridge_m_invariant')
     assert bmi.count('sep #$20') == 1 and bmi.count('rep #$20') == 1, bmi

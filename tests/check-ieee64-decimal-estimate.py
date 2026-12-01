@@ -25,7 +25,7 @@ def main():
     _, plain, _ = c.compile_case('plain', 'int main(void){return 0;}')
     _, archive, labels = c.compile_case('archive', 'int main(void){return 0;}', extra_objects=[ROOT/'build/libc.a'])
     assert plain.read_bytes() == archive.read_bytes()
-    assert '_ieee64_decimal_estimate' not in labels
+    assert '__ieee64_decimal_estimate' not in labels
     source = c.OUT/'main.c'
     source.write_text('int estimate_probe(void);int main(void){return estimate_probe();}\n')
     expected = [int.from_bytes(struct.pack('<d', float(f'{m}e{exp}')), 'little') for m, exp in CASES]
@@ -33,19 +33,19 @@ def main():
         call = 'jsr .loword(__ieee64_decimal_estimate)' if stage == 1 else 'jsl __ieee64_decimal_estimate'
         ret = 'rtl' if stage == 4 else 'rts'
         lines = ['.setcpu "65816"', '.a16', '.i16', '.importzp __arith_lhs',
-                 '.import __ieee64_decimal_estimate', '.export _estimate_probe, _estimate_after',
-                 '.segment "CODE"', '_estimate_probe:', 'phy']
+                 '.import __ieee64_decimal_estimate', '.export estimate_probe, estimate_after',
+                 '.segment "CODE"', 'estimate_probe:', 'phy']
         for m, exp in CASES:
             for offset in (0, 2, 4, 6):
                 lines += [f'lda #${(m >> (8*offset)) & 65535:04x}', f'sta z:__arith_lhs+{offset}']
             lines += [f'lda #${exp & 65535:04x}', 'ldx #$1234', 'ldy #$5aa5', call,
-                      'jsr .loword(_estimate_after)']
-        lines += ['lda #0', 'ply', ret, '_estimate_after:', 'rts']
+                      'jsr .loword(estimate_after)']
+        lines += ['lda #0', 'ply', ret, 'estimate_after:', 'rts']
         driver = c.OUT/f'driver-{stage}.s'
         driver.write_text('\n'.join(lines)+'\n')
         raw = c.OUT/f'estimate-{stage}.raw'
         c.run([sys.executable, ROOT/'tools/build-rom.py', source, '--assembly', driver, '--stage', str(stage), '-o', raw], timeout=120)
-        sy = {n.removeprefix('_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
+        sy = {n.removeprefix('__id_'): int(a, 16) for a, n in re.findall(r'^al ([0-9A-Fa-f]+) \.(\S+)$', raw.with_suffix('.labels').read_text(), re.M)}
         rom = raw.with_suffix('.sfc')
         c.run([ROOT/'build/romtool.exe', raw, rom, ROOT/'tests/title.txt'])
         checks = f'''
@@ -57,7 +57,7 @@ emu.addMemoryCallback(function()
  require_value(e~=nil and s['cpu.x']==0x1234 and s['cpu.y']==0x5aa5,'estimate X/Y '..calls)
  require_value(math.abs(got-e)<=16,'estimate bits '..calls..' got '..got..' expected '..e)
 end,emu.callbackType.exec,{sy['estimate_after']},{sy['estimate_after']})
-emu.addMemoryCallback(function()require_value(calls=={len(CASES)},'estimate call count')end,emu.callbackType.exec,{sy['main_exit']},{sy['main_exit']})
+emu.addMemoryCallback(function()require_value(calls=={len(CASES)},'estimate call count')end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
 '''
         c.emulate(rom, sy, 0, extra_checks=checks)
     print(f'PASS: {len(CASES)} decimal estimate seeds, stages 1/3/4')

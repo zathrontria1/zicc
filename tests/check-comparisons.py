@@ -201,7 +201,7 @@ emu.addMemoryCallback(function()
  end
  print('PASS {len(expected)} complete comparison masks')
  emu.stop(0)
-end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 ''',encoding='ascii')
  run=support.run([support.mesen_executable(OUT),'--testRunner','--doNotSaveSettings','--timeout=60',rom,lua], timeout=70);assert 'PASS' in run.stdout,run.stdout
  wrapper=OUT/'host.c';wrapper.write_text('#include <stdio.h>\n#define main sample_main\n#include "word_comparisons.c"\n#undef main\nint main(void){int i;sample_main();for(i=0;i<'+str(len(calls))+';i++)printf("%u\\n",(unsigned)results[i]);return 0;}\n',encoding='ascii')
@@ -209,48 +209,48 @@ end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})
  host=support.run([OUT/'host.exe']);assert list(map(int,host.stdout.split()))==expected
  asm=path.with_suffix('.s').read_text()
  for name in ('signed_range','wide_range'):
-  block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   if '; contiguous word range' not in block:
    if name=='signed_range':
     assert 'adc #$0005' in block and 'cmp #$000E' in block,block
    else:
     assert re.search(r'(?:cmp|cpx|cpy|eor) #\$8000',block),block
    assert '__arith_' not in block and block.count('cmp ')<=1,block
- constant=path.with_suffix('.s').read_text().split('_constant_mask:\n',1)[1].split('__size_constant_mask',1)[0]
+ constant=path.with_suffix('.s').read_text().split('constant_mask:\n',1)[1].split('__size_constant_mask',1)[0]
  if os.environ.get('ZICC_IR') == '1':
   assert re.search(r'eor #\$8000\s+tax\s+cpx #\$8009',constant),constant
   assert constant.count('cpx ') == 1 and 'sbc ' not in constant,constant
   assert all(f'lda #${value:04X}' in constant for value in (14, 41, 50)),constant
   unfused = OUT / 'word_comparisons_unfused.s'
   support.run([ROOT/'build/zicc.exe',path,'-o',unfused,'--no-body-optimizations'])
-  unfused_mask = unfused.read_text().split('_constant_mask:\n',1)[1].split('__size_constant_mask',1)[0]
+  unfused_mask = unfused.read_text().split('constant_mask:\n',1)[1].split('__size_constant_mask',1)[0]
   assert len(re.findall(r'^    (?:cmp|cpx|cpy) ',unfused_mask,re.M)) > 1,unfused_mask
  else:
   assert re.search(r'    bmi [^\n]+\n    cmp #\$0009',constant),constant
  asm=(OUT/'word_comparisons.s').read_text()
- guard=asm.split('_signed_guard:\n',1)[1].split('__size_signed_guard',1)[0]
- assert 'sbc ' not in guard and 'bvc ' not in guard and 'lda a:.loword(_signed_guard_input)' in guard,guard
- block=asm.split('_mixed_range:\n',1)[1].split('__size_mixed_range',1)[0]
+ guard=asm.split('signed_guard:\n',1)[1].split('__size_signed_guard',1)[0]
+ assert 'sbc ' not in guard and 'bvc ' not in guard and 'lda a:.loword(signed_guard_input)' in guard,guard
+ block=asm.split('mixed_range:\n',1)[1].split('__size_mixed_range',1)[0]
  assert '; contiguous word range' not in block,block
  for name in ('equal_byte_call','unequal_byte_call'):
-  block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   # A word compare also fits when the byte return is already sign-extended in A
-  assert re.search(r'jsr \.loword\(_signed_result\)\n(?:    plx\n)*    cmp #\$FF98\n',block) or 'cmp #$98\n' in block,block
+  assert re.search(r'jsr \.loword\(signed_result\)\n(?:    plx\n)*    cmp #\$FF98\n',block) or 'cmp #$98\n' in block,block
  for name in ('long_mask','constant_left','constant_right'):
-  block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   assert 'cmp32)' not in block and 'sbc ' in block,block
   if os.environ.get('ZICC_IR') == '1' and name == 'long_mask':
    assert block.count('sbc ') == 2,block
- block=asm.split('_ulong_mask:\n',1)[1].split('__size_ulong_mask',1)[0]
+ block=asm.split('ulong_mask:\n',1)[1].split('__size_ulong_mask',1)[0]
  if os.environ.get('ZICC_IR') == '1':
   assert block.count('cmp ') == 4,block
   assert not re.search(r'__(?:s|u)cmp32\b',block),block
  else:
   assert block.count('compare unsigned long high word first')==4 and 'cmp32)' not in block,block
- block=asm.split('_computed_mask:\n',1)[1].split('__size_computed_mask',1)[0]
+ block=asm.split('computed_mask:\n',1)[1].split('__size_computed_mask',1)[0]
  if os.environ.get('ZICC_IR') == '1':
   assert len(re.findall(r'    sbc [^\n]+\n    (?:lda [^\n]+|txa|tya)\n    sbc [^\n]+\n    bvc ',block)) == 4,block
-  assert block.count('jsr .loword(_long_identity)') == 12,block
+  assert block.count('jsr .loword(long_identity)') == 12,block
   assert not re.search(r'__(?:s|u)cmp32\b',block),block
  else:
   assert block.count('sbc z:__arith_rhs+2')==4 and block.count('eor z:__arith_rhs+2')==2 and 'cmp32)' not in block,block
@@ -294,7 +294,7 @@ int main(void){
  support.emulate(r,l,0)
  assembly=path.with_suffix('.s').read_text()
  for name,branch in [('step_up','bcc'),('step_down','bcs')]:
-  block=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  block=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   assert branch+' ' in block and '#$1000' in block,block
  if os.environ.get('ZICC_IR') == '1':
   disabled_path,r,l=support.compile_case('long_step_disabled',source,extra_objects=long_step_objects,
@@ -302,12 +302,12 @@ int main(void){
   support.emulate(r,l,0)
   disabled_assembly=disabled_path.with_suffix('.s').read_text()
   for name,branch,word_op in [('step_up','bcc','inc'),('step_down','bcs','dec')]:
-   block=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-   assert re.search(rf'{branch} [^\n]+\n    {word_op} a:\.loword\(_current\+\$0002\)',block),block
-   disabled_block=disabled_assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   block=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   assert re.search(rf'{branch} [^\n]+\n    {word_op} a:\.loword\(current\+\$0002\)',block),block
+   disabled_block=disabled_assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    assert branch+' ' not in disabled_block,disabled_block
   for name in ('step_device','step_across_call'):
-   block=assembly.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   block=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    assert 'bcc ' not in block,block
  source='''unsigned short pos;unsigned char limit;
 __noinline int at_end(void){if(pos==(unsigned short)(limit-1))return 5;return 2;}
@@ -320,8 +320,8 @@ limit=127;pos=128;if(next_byte())return 6;return 0;}'''
  _,r,l=support.compile_case('computed_equality',source);support.emulate(r,l,0)
  assembly=(OUT/'computed_equality.s').read_text()
  for name in ('at_end','next_byte'):
-  comparison=assembly.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
-  assert 'cmp a:.loword(_pos)' in comparison and '__arith_rhs' not in comparison,comparison
+  comparison=assembly.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  assert 'cmp a:.loword(pos)' in comparison and '__arith_rhs' not in comparison,comparison
  source='''struct Sample{short spare,word;signed char byte;};
 struct Sample live;
 __noinline int count_shifts(short seed){struct Sample local;int count=3;local.word=seed;
@@ -347,7 +347,7 @@ int main(void){if(count_shifts(3)!=3||count_shifts(-32767-1)!=18)return 1;
   asm=path.with_suffix('.s').read_text()
   for name,marker in [('count_shifts','; frameless word shift scan'),('advance','; register word shift scan'),
                       ('count_byte_shifts','; frameless word shift scan'),('advance_byte','; register word shift scan')]:
-   scan=asm.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   scan=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    if strict_ir:
     shift = 'cmp #$80\n' if enabled and name == 'advance_byte' else 'cmp #$8000\n'
     assert shift + '    ror a' in scan,scan
@@ -381,17 +381,17 @@ int main(void){
  support.emulate(r,l,0)
  asm=path.with_suffix('.s').read_text()
  for name in ('find_power','shifted_from','needs_wide'):
-  scan=asm.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  scan=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   assert ('__shl32)' in scan)==(name=='needs_wide'),scan
   if strict_ir and name != 'needs_wide':
-   assert re.search(r'(?:lda|cmp) f:shift_[^\n]+,x',scan),scan
+   assert re.search(r'(?:lda|cmp) f:__shift_[^\n]+,x',scan),scan
  if strict_ir:
   disabled_path,r,l=support.compile_case('bounded_word_shift_disabled',source,
       flags=['--no-strength-reduction'],extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o'])
   support.emulate(r,l,0)
   disabled_asm=disabled_path.with_suffix('.s').read_text()
   for name in ('find_power','shifted_from','needs_wide'):
-   scan=disabled_asm.split('\n_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   scan=disabled_asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    assert '__shl32)' in scan,scan
  source='''int word;struct Bytes{unsigned char low;signed char high;} bytes;
  struct Words{unsigned short low;short high;} words;
@@ -413,16 +413,16 @@ int main(void){
  path,r,l=support.compile_case('word_not_byte_shift',source)
  support.emulate(r,l,0)
  asm=path.with_suffix('.s').read_text()
- assert re.search(r'lda #(?:0|\$0000)\s+cmp a:\.loword\(_word\)\s+rol a',asm),asm
- shift=asm.split('_shift_bytes:\n',1)[1].split('__size_shift_bytes',1)[0]
+ assert re.search(r'lda #(?:0|\$0000)\s+cmp a:\.loword\(word\)\s+rol a',asm),asm
+ shift=asm.split('shift_bytes:\n',1)[1].split('__size_shift_bytes',1)[0]
  assert '    cmp #$80\n    ror a\n' in shift,shift
  if strict_ir:
-  assert '    lsr a:.loword(_bytes)\n' in shift and shift.count('sep #$20') == 1,shift
+  assert '    lsr a:.loword(bytes)\n' in shift and shift.count('sep #$20') == 1,shift
  else:
   assert '    lsr a\n' in shift,shift
- shift=asm.split('_shift_words:\n',1)[1].split('__size_shift_words',1)[0]
- assert (re.search(r'lda a:\.loword\(_words\+\$0000\)\n    lsr a\n    sta a:\.loword\(_words\+\$0000\)',shift)
-         or 'lsr a:.loword(_words)\n' in shift),shift
+ shift=asm.split('shift_words:\n',1)[1].split('__size_shift_words',1)[0]
+ assert (re.search(r'lda a:\.loword\(words\+\$0000\)\n    lsr a\n    sta a:\.loword\(words\+\$0000\)',shift)
+         or 'lsr a:.loword(words)\n' in shift),shift
  assert '    cmp #$8000\n    ror a\n' in shift,shift
  source='''volatile int change;
  __noinline void update(int *a){if(change)a[0]=8;}
@@ -431,7 +431,7 @@ int main(void){
  support.emulate(rom,labels,0)
  asm=(OUT/'frame_immediate.s').read_text()
  if strict_ir:
-  assert re.search(r'sta (a:\$[0-9A-F]{4},y)\n    jsr \.loword\(_update\)\n    lda \1\n    cmp #\$0009',asm),asm
+  assert re.search(r'sta (a:\$[0-9A-F]{4},y)\n    jsr \.loword\(update\)\n    lda \1\n    cmp #\$0009',asm),asm
  else:
   assert re.search(r'(?:lda|sta) a:\$0001,y\s+(?:;[^\n]*\n\s*)*cmp #\$0009',asm),asm
  assert 'jsr .loword(__scmp16)' not in asm
@@ -482,7 +482,7 @@ int main(void){
  support.emulate(rom,labels,0)
  asm=path.with_suffix('.s').read_text()
  for name in ('signed_mask','unsigned_mask'):
-  block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   if os.environ.get('ZICC_IR') == '1':
    assert '__scmp64' not in block and '__ucmp64' not in block,block
    if name == 'signed_mask':
@@ -492,7 +492,7 @@ int main(void){
   else:
    assert re.search(r'sbc #\$(?:F000|EFFF|8000|7FFF)',block) and 'sbc #$FFFF' not in block,block
  for name in ('pass_field','pass_indirect'):
-  block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+  block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   if strict_ir:
    pushes = re.findall(r'lda a:\$([0-9A-F]{4}),x\n    pha',block)
    top = 8 if name == 'pass_field' else 6
@@ -509,14 +509,14 @@ int main(void){return !matches(second)||matches(first);}
  path,rom,labels=support.compile_case('far_table_equality',source)
  support.emulate(rom,labels,0)
  asm=path.with_suffix('.s').read_text()
- block=asm.split('_matches:\n',1)[1].split('__size_matches',1)[0]
+ block=asm.split('matches:\n',1)[1].split('__size_matches',1)[0]
  assert 'cmp32)' not in block,block
  if strict_ir:
   for symbol in ('first','second'):
-   assert f'#.loword(_{symbol})' in block and f'#.bankbyte(_{symbol})' in block,block
+   assert f'#.loword({symbol})' in block and f'#.bankbyte({symbol})' in block,block
   assert not re.search(r'\b_table\b',block),block
  else:
-  assert 'lda f:_table+$0004' in block and 'lda f:_table+$0006' in block,block
+  assert 'lda f:table+$0004' in block and 'lda f:table+$0006' in block,block
  source='''union FloatBits {unsigned long bits;float value;};
  volatile union FloatBits input;
  __noinline int bounds(float x){return x<20 && -10L<=x;}
@@ -575,20 +575,20 @@ int main(void){return !matches(second)||matches(first);}
   asm=path.with_suffix('.s').read_text()
   binary32_assembly[disabled]=asm
   for name in ('bounds','rounded','zero_mask'):
-   block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    assert bool(re.search(r'__(?:s|u)float(?:16|32)\)',block)) == (disabled and not strict_ir),block
   if strict_ir and not disabled:
    for name in ('rounded','zero_mask','fixed_equality'):
-    block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert not re.search(r'__fcmp32(?:_equal)?\)',block),block
  for disabled,asm in binary32_assembly.items():
   for name in ('bounds','rounded','zero_mask','fixed_order','volatile_order','fixed_equality','volatile_equality'):
-   block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    uses_helper = '__fcmp32)' in block or '__fcmp32_equal)' in block
    assert uses_helper == (disabled or name in ('volatile_order','volatile_equality')),block
    if name == 'volatile_equality':
     assert '__fcmp32_equal)' in block,block
-  block=asm.split('_deferred_subtract:\n',1)[1].split('__size_deferred_subtract',1)[0]
+  block=asm.split('deferred_subtract:\n',1)[1].split('__size_deferred_subtract',1)[0]
   assert ('    pha\n' in block)==disabled,block
  source='''struct Sample {float values[2];};
  struct Sample sample={{0.0f,2.5f}};
@@ -612,10 +612,10 @@ int main(void){return !matches(second)||matches(first);}
  path,rom,labels=support.compile_case('binary32_update',source,
   extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
  asm=path.with_suffix('.s').read_text()
- step=asm.split('_step:\n',1)[1].split('__size_step',1)[0]
+ step=asm.split('step:\n',1)[1].split('__size_step',1)[0]
  assert '__fadd32)' in step and '    pha\n    tax\n' not in step and '    phx\n' not in step,step
- update=asm.split('_update:\n',1)[1].split('__size_update',1)[0]
- assert 'sta a:.loword(_sample+$0004)' in update,update
+ update=asm.split('update:\n',1)[1].split('__size_update',1)[0]
+ assert 'sta a:.loword(sample+$0004)' in update,update
  support.emulate(rom,labels,0)
  source='''struct Words {unsigned long x,y;};
  struct Words words={0xffffUL,0x10000UL};
@@ -647,12 +647,12 @@ int main(void){return !matches(second)||matches(first);}
   flags=['--no-strength-reduction'] if disabled else []
   path,rom,labels=support.compile_case(f'long_update_{int(disabled)}',source,flags=flags,
    extra_objects=[ROOT/'build/arithmetic.o',ROOT/'build/integers.o',ROOT/'build/ieee_engine.o'])
-  asm=path.with_suffix('.s').read_text().split('_update:\n',1)[1].split('__size_update',1)[0]
+  asm=path.with_suffix('.s').read_text().split('update:\n',1)[1].split('__size_update',1)[0]
   if not disabled:
-   assert 'sta a:.loword(_words+$0002)' in asm,asm
-   assert ('sta a:.loword(_words+$0006)' in asm or
-           'dec a:.loword(_words+$0006)' in asm),asm
-   high=path.with_suffix('.s').read_text().split('_below_boundary:\n',1)[1].split('__size_below_boundary',1)[0]
+   assert 'sta a:.loword(words+$0002)' in asm,asm
+   assert ('sta a:.loword(words+$0006)' in asm or
+           'dec a:.loword(words+$0006)' in asm),asm
+   high=path.with_suffix('.s').read_text().split('below_boundary:\n',1)[1].split('__size_below_boundary',1)[0]
    if strict_ir:
     assert 'eor #$8000\n    cmp #$2000' in high and 'sbc ' not in high,high
    else:
@@ -692,10 +692,10 @@ int main(void){return !matches(second)||matches(first);}
   path,rom,labels=support.compile_case(f'known_mask_{int(disabled)}',source,flags=flags)
   support.emulate(rom,labels,0)
   asm=path.with_suffix('.s').read_text()
-  disjoint=asm.split('_disjoint:\n',1)[1].split('__size_disjoint',1)[0]
+  disjoint=asm.split('disjoint:\n',1)[1].split('__size_disjoint',1)[0]
   assert bool(re.search(r'    (?:cmp|ora) ',disjoint))==disabled,disjoint
   for name in ('signed_mask_cast','positive_mask_cast','signed_truth_cast'):
-   block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    sign_test = re.search(r'(?:bit|cmp) #\$0080', block) if strict_ir else 'cmp #$0080' in block
    assert bool(sign_test)==disabled,block
  source='''unsigned source=0x12b4;
@@ -764,15 +764,15 @@ int main(void){return !matches(second)||matches(first);}
   asm=path.with_suffix('.s').read_text()
   identity_assembly[disabled]=asm
   def function(name):
-   return asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   return asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   block=function('nested_identity')
   if strict_ir and not disabled:
-   assert re.search(r'\b(?:lda|and) .*_source\b',block),block
-   assert re.search(r'\.a8\n(?:(?!\.a16).)*\band [^\n]+\n    sta .*_byte\b',block,re.S),block
+   assert re.search(r'\b(?:lda|and) .*source\b',block),block
+   assert re.search(r'\.a8\n(?:(?!\.a16).)*\band [^\n]+\n    sta .*byte\b',block,re.S),block
   elif not strict_ir:
    assert ('; fixed byte assignment' in block)==(not disabled),block
-  assert bool(re.search(r'    sta .*_source',block))==disabled,block
-  assert re.search(r'    sta .*_device',function('volatile_identity')),function('volatile_identity')
+  assert bool(re.search(r'    sta .*source',block))==disabled,block
+  assert re.search(r'    sta .*device',function('volatile_identity')),function('volatile_identity')
   if strict_ir:
    block=function('indirect_identity')
    assert bool(re.search(r'    sta a:\$[0-9A-F]+,x',block))==disabled,block
@@ -818,7 +818,7 @@ int main(void){return !matches(second)||matches(first);}
   support.emulate(rom,labels,0)
   asm=path.with_suffix('.s').read_text()
   def function(name):
-   return asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   return asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   same=function('same_near_address')
   assert bool(re.search(r'^    (?:cmp|cpx|cpy) ',same,re.M))==(disabled and not strict_ir),same
   for name in ('matched_bytes','mismatched_bytes','volatile_bytes'):
@@ -862,7 +862,7 @@ int main(void){return !matches(second)||matches(first);}
   support.emulate(rom,labels,0)
   asm=path.with_suffix('.s').read_text()
   for name in ('nonnegative_shift','negative_shift','changing_shift'):
-   block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+   block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
    assert ('    lsr a' in block)==(not disabled and name=='nonnegative_shift'),block
    assert ('    ror a' in block)==(disabled or name!='nonnegative_shift'),block
  source='''__noinline signed char choose_byte(signed char a,signed char b){
@@ -906,7 +906,7 @@ int main(void){return !matches(second)||matches(first);}
       flags=flags,extra_objects=[ROOT/'build/libc.a'])
   support.emulate(rom,labels,0)
   asm=path.with_suffix('.s').read_text()
-  block=asm.split('_choose_byte:\n',1)[1].split('__size_choose_byte',1)[0]
+  block=asm.split('choose_byte:\n',1)[1].split('__size_choose_byte',1)[0]
   if strict_ir:
    sign_tests = len(re.findall(r'(?:bit|cmp) #\$0080', block))
    assert sign_tests==(3 if disabled else 2),block
@@ -914,16 +914,16 @@ int main(void){return !matches(second)||matches(first);}
   else:
    assert block.count('and #$00FF')==(4 if disabled else 2),block
    assert ('sbc #$0080' in block)==(not disabled),block
-  pair=asm.split('_fixed_byte_pair:\n',1)[1].split('__size_fixed_byte_pair',1)[0]
-  operands=re.search(r'sep #\$20\n\.a8\n    lda a:\.loword\(_(lhs|rhs)(?:\+\$0000)?\)\n'
-                     r'    cmp a:\.loword\(_(lhs|rhs)(?:\+\$0000)?\)',pair)
+  pair=asm.split('fixed_byte_pair:\n',1)[1].split('__size_fixed_byte_pair',1)[0]
+  operands=re.search(r'sep #\$20\n\.a8\n    lda a:\.loword\((lhs|rhs)(?:\+\$0000)?\)\n'
+                     r'    cmp a:\.loword\((lhs|rhs)(?:\+\$0000)?\)',pair)
   assert operands and set(operands.groups())=={'lhs','rhs'},pair
   if not disabled:
    for name in ('guarded_negation','guarded_subtraction'):
-    negation=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    negation=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert not re.search(r'    b(?:eq|ne|ra) ',negation),negation
    for name in ('choose_above','choose_below'):
-    block=asm.split('_'+name+':\n',1)[1].split('__size_'+name,1)[0]
+    block=asm.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
     assert re.search(r'(?:cmp|cpx) #\$0032\n    bcs ',block),block
  source='''__noinline int check_words(const unsigned *data,int count){
   int i;
@@ -951,10 +951,10 @@ int main(void){return !matches(second)||matches(first);}
  for enabled in (False,True):
   flags=[] if enabled else ['--no-strength-reduction']
   path,rom,labels=support.compile_case(f'cursor_word_comparison_{int(enabled)}',source,flags=flags)
-  block=path.with_suffix('.s').read_text().split('_check_words:\n',1)[1].split('__size_check_words',1)[0]
+  block=path.with_suffix('.s').read_text().split('check_words:\n',1)[1].split('__size_check_words',1)[0]
   assert ('cmp a:$0000,x' in block or 'cmp z:$0000,x' in block)==enabled,block
   if enabled:
-   named_block=path.with_suffix('.s').read_text().split('_check_named:\n',1)[1].split('__size_check_named',1)[0]
+   named_block=path.with_suffix('.s').read_text().split('check_named:\n',1)[1].split('__size_check_named',1)[0]
    assert 'strength cursor' not in named_block,named_block
   support.emulate(rom,labels,0)
  (OUT/'results.json').write_text(json.dumps(dict(masks=len(expected),MSVC=True,Mesen=True,short_circuit=True),indent=2))

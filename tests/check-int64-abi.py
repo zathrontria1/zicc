@@ -148,13 +148,13 @@ def main():
             address=labels[name]&0x1ffff
             for i in range(8):
                 checks.append(f" require_value(emu.read({address+i},emu.memType.snesWorkRam,false)=={(value>>(8*i))&255},'{name} byte {i}')")
-        checks.append(f"end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})")
+        checks.append(f"end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})")
         c.emulate(rom,labels,0,extra_checks='\n'.join(checks))
     verify(rom,labels)
     for stage in (3,4):
         raw=c.OUT/f'banked-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',driver,kernel,'--stage',str(stage),'-o',raw],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         verify(rom,labels)
@@ -164,16 +164,16 @@ def main():
     for stage in (1,3,4):
         raw=c.OUT/f'callback-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',callback,kernel,'--stage',str(stage),'-o',raw],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
-        assert '_fnptr64_mixed' in labels and '_fnptr_accept' in labels
+        assert '__fnptr64_mixed' in labels and '__fnptr_accept' in labels
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         checks=['local once=false','emu.addMemoryCallback(function()',' if once then return end',' once=true']
         for name,value in callback_expected.items():
             address=labels[name]&0x1ffff
             for i in range(8):
                 checks.append(f" require_value(emu.read({address+i},emu.memType.snesWorkRam,false)=={(value>>(8*i))&255},'{name} byte {i}')")
-        checks.append(f"end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})")
+        checks.append(f"end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})")
         c.emulate(rom,labels,0,extra_checks='\n'.join(checks))
     var_kernel=c.OUT/'vararg-kernel.c';var_kernel.write_text(VARARG_KERNEL)
     var_driver=c.OUT/'vararg-driver.c';var_driver.write_text(VARARG_DRIVER)
@@ -181,7 +181,7 @@ def main():
     for stage in (1,3,4):
         raw=c.OUT/f'vararg-{stage}.raw'
         c.run([sys.executable,ROOT/'tools/build-rom.py',var_driver,var_kernel,'--stage',str(stage),'-o',raw],timeout=120)
-        labels={n.removeprefix('_'):int(a,16) for a,n in re.findall(
+        labels={n.removeprefix('__id_'):int(a,16) for a,n in re.findall(
             r'^al ([0-9A-Fa-f]+) \.(\S+)$',raw.with_suffix('.labels').read_text(),re.M)}
         rom=raw.with_suffix('.sfc');c.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         checks=['local once=false','emu.addMemoryCallback(function()',' if once then return end',' once=true']
@@ -189,7 +189,7 @@ def main():
             address=labels[name]&0x1ffff
             for i in range(8):
                 checks.append(f" require_value(emu.read({address+i},emu.memType.snesWorkRam,false)=={(value>>(8*i))&255},'{name} byte {i}')")
-        checks.append(f"end,emu.callbackType.exec,{labels['main_exit']},{labels['main_exit']})")
+        checks.append(f"end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})")
         c.emulate(rom,labels,0,extra_checks='\n'.join(checks))
     print('PASS: 64-bit fixed and variadic ABI, direct and indirect calls, LoROM and banked stages 3/4')
 

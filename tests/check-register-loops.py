@@ -266,7 +266,7 @@ int main(void){
 
 
 def body(assembly, name):
-    return assembly.split('_' + name + ':\n', 1)[1].split('__size_' + name, 1)[0]
+    return assembly.split('\n'+name+':\n', 1)[1].split('__size_' + name, 1)[0]
 
 
 def check_ir_loops(name, pair):
@@ -299,7 +299,7 @@ def check_ir_loops(name, pair):
 
         for function in functions:
             part = body(assembly, function)
-            assert 'jsr .loword(_mismatch)' in part, part
+            assert 'jsr .loword(mismatch)' in part, part
             assert re.search(r'^    lda a:\S+,[xy]$', part, re.M), part
             assert re.search(r'^    in[xy]$', part, re.M), part
 
@@ -311,7 +311,7 @@ def check_ir_loops(name, pair):
                 assert 'rep #$20' not in part[compare:branch] and 'bit #$0080' not in part, part
 
     if name == 'global_short_trips':
-        for function, obj in (('watch_count', '_irq_count'), ('watch_result', '_irq_result')):
+        for function, obj in (('watch_count', 'irq_count'), ('watch_result', 'irq_result')):
             part = body(assembly, function)
             assert 'sta a:.loword(' + obj + ')' in part, part
 
@@ -326,7 +326,7 @@ def check_legacy_loops(name, pair):
     assert '; register loop:' not in pair['off']['assembly'], name
     assert ('; register loop:' in pair['on']['assembly']) == (name in CASES), name
     if name == 'strings':
-        copy = pair['on']['assembly'].split('_copy_text:', 1)[1].split('__size_copy_text', 1)[0]
+        copy = pair['on']['assembly'].split('copy_text:', 1)[1].split('__size_copy_text', 1)[0]
         body = copy.split('.a8\n', 1)[1].split('    rep #$20', 1)[0]
         assert len(re.findall(r'lda a:\$0000,x', body)) == 1, body
         assert not any(x in body for x in ('__arith_', ',s', 'pha', ',y\n    inc a')), body
@@ -341,10 +341,10 @@ def check_legacy_loops(name, pair):
     if name == 'global_short_trips':
         assembly = pair['on']['assembly']
         for function in ('one_trip', 'descending', 'wrap_up', 'wrap_down'):
-            body = assembly.split('_' + function + ':', 1)[1].split('__size_' + function, 1)[0]
+            body = assembly.split('\n'+function+':', 1)[1].split('__size_' + function, 1)[0]
             assert '; loop lowering:' not in body, body
         for function in ('signed_down','watch_count','watch_result'):
-            body = assembly.split('_' + function + ':', 1)[1].split('__size_' + function, 1)[0]
+            body = assembly.split('\n'+function+':', 1)[1].split('__size_' + function, 1)[0]
             assert '; loop lowering:' in body, body
 
 

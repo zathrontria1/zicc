@@ -4,9 +4,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _strtoll, _strtoull
+.export strtoll, strtoull
 .importzp __arith_lhs
-.import _errno
+.import errno
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA=0
 .endif
@@ -30,10 +30,10 @@ automatic_base = 16
 :
 .endmacro
 .segment "CODE"
-_strtoll:
+strtoll:
     stz z:flags
     bra start
-_strtoull:
+strtoull:
     ldx #unsigned_mode
     stx z:flags
 start:
@@ -216,7 +216,7 @@ apply_sign:
     bra finish
 saturate:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     lda z:flags
     bit #unsigned_mode
     beq signed_saturation

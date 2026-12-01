@@ -27,6 +27,7 @@ static int large_rom_objects;
 static unsigned sram_first_bank, sram_window_size, sram_capacity;
 #include "headers/relax.h"
 #include "headers/ast.h"
+#include "headers/symbol_names.h"
 
 static Type type(BaseType base, unsigned pointers)
 {

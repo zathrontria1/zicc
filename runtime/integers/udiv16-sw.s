@@ -2,12 +2,12 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.export udiv16_software
+.export __udiv16_software
 L=__arith_lhs
 R=__arith_rhs
 T=__arith_lhs+8
 .segment "CODE"
-udiv16_software:
+__udiv16_software:
     ; C division by zero remains undefined; retain the deterministic result
     lda z:R
     bne @large

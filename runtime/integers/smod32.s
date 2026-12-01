@@ -2,7 +2,7 @@
 .a16
 .i16
 .importzp __arith_lhs, __arith_rhs
-.import __umod32, negate_result32
+.import __umod32, __negate_result32
 .export __smod32
 L=__arith_lhs
 R=__arith_rhs
@@ -38,6 +38,6 @@ __smod32:
     jsr .loword(__umod32)
     bit z:SIGN+2
     bpl @done
-    jmp .loword(negate_result32)
+    jmp .loword(__negate_result32)
 @done:
     rts

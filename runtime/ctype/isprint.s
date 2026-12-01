@@ -3,8 +3,8 @@
 .a16
 .i16
 .segment "CODE"
-.export _isprint
-_isprint:
+.export isprint
+isprint:
     txa
     cmp #32
     bcc :+

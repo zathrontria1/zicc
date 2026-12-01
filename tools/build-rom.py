@@ -51,8 +51,8 @@ LINK_SYMBOLS |= {f'__{name}_{suffix}__' for name in ('ZEROPAGE', 'DP_SCRATCH', '
                  for suffix in ('RUN', 'SIZE')}
 LINK_SYMBOLS |= cartridge_sram.LINK_SYMBOLS
 FAR_LIBRARY = {
-    'far-memory.c': ('_far_memcpy', '_far_memmove', '_far_memset'),
-    'far-heap.s': ('_far_heap_init', '_far_malloc', '_far_calloc', '_far_realloc', '_far_free'),
+    'far-memory.c': ('far_memcpy', 'far_memmove', 'far_memset'),
+    'far-heap.s': ('far_heap_init', 'far_malloc', 'far_calloc', 'far_realloc', 'far_free'),
 }
 
 
@@ -396,7 +396,7 @@ def config(units, placements, banks, nmi_parts, runtime_ram=None, near_objects=(
                ' __ARITH_BASE__: type=export, value=__SCRATCH_START__;',
                ' __dp_scratch: type=weak, value=__SCRATCH_START__, addrsize=zp;',
                ' __zicc_reset_offset__: type=weak, value=0, addrsize=far;']
-    symbols += [f' __vector_{n}: type=weak, value=unused_interrupt;' for n in ['nmi','irq','brk','cop']]
+    symbols += [f' __vector_{n}: type=weak, value=__unused_interrupt;' for n in ['nmi','irq','brk','cop']]
     if sram is not None:
         symbols.extend(sram.linker_symbols())
     memory = [' DP: start=$000022, size=$DE, type=rw, file="", define=yes;',
@@ -850,7 +850,7 @@ def interrupt_objects(inputs):
                 continue
             lvalues = set(re.findall(r'^; interrupt lvalue (\w+)$', body, re.M))
             operands = [symbol for immediate, symbol in re.findall(
-                r'^ +(?!(?:jmp|jsr|jml|jsl)\b)\w+ +(#?)(?:a:)?\.loword\((_\w+)[+\-)]', body, re.M)
+                r'^ +(?!(?:jmp|jsr|jml|jsl)\b)\w+ +(#?)(?:a:)?\.loword\(([A-Za-z_]\w*)[+\-)]', body, re.M)
                         if not immediate or symbol in lvalues]
             handlers.append((vector[2], ident, dict.fromkeys(operands)))
     candidates = {}
@@ -1010,7 +1010,7 @@ def emit_near_run(lines, run):
     direct, _, _ = run_cost(run)
     dest = f'__{first.name}_RUN__'
     lines.append(f'.import {dest}')
-    source = 'startup_zero'
+    source = '__startup_zero'
     if not first.clear:
         source = f'__{first.name}_LOAD__'
         lines.append(f'.import {source}')
@@ -1033,7 +1033,7 @@ def emit_near_run(lines, run):
 def assemble_ram_initializer(directory, runs, runtime_segments, log, variant="", expanded=None):
     asm = directory / f'ram-init{variant}.s'
     lines = ['.setcpu "65816"', '.include "runtime/startup-dma.inc"',
-             '.import startup_zero', '.a16', '.i16', '.segment "C_NEAR_INIT"',
+             '.import __startup_zero', '.a16', '.i16', '.segment "C_NEAR_INIT"',
              '.export __initialize_extra_ram', '__initialize_extra_ram:']
     lines.extend(f'    boot_clear "{name}"' for name in runtime_segments)
     for run_spans in runs:
@@ -1097,22 +1097,22 @@ def assemble_ram_initializer(directory, runs, runtime_segments, log, variant="",
 # In particular, importing any mode setter or decimal conversion defeats this
 # proof, including routines that change the mode only temporarily
 DEFAULT_ROUNDING_IMPORTS = {
-    'main_exit': 'runtime/startup.s',
-    '_abort': 'runtime/terminate.s',
-    '_exit': 'runtime/terminate.s',
+    '__main_exit': 'runtime/startup.s',
+    'abort': 'runtime/terminate.s',
+    'exit': 'runtime/terminate.s',
     '__fp_exceptions': 'runtime/ieee64/environment-state.s',
     '__fp_round_mode': 'runtime/ieee64/environment-state.s',
 }
 ROUNDING_READ = 'lda a:.loword(__fp_round_mode)'
 ROUNDING_SAFE_LINE = re.compile(
-    r'\.(?:setcpu "65816"|a16|i16|segment "(?:CODE|RODATA)"|export _main)'
-    r'|(?:_main|cg_\w+|return_\w+)?:'
-    r'|(?:cg_\w+|return_\w+) = \*|__size_main = \* - _main'
+    r'\.(?:setcpu "65816"|a16|i16|segment "(?:CODE|RODATA)"|export main)'
+    r'|(?:main|__cg_\w+|__return_\w+)?:'
+    r'|(?:__cg_\w+|__return_\w+) = \*|__size_main = \* - main'
     r'|(?:lda|ldx|ldy|cmp|cpx|cpy|bit) #(?:\$[0-9A-Fa-f]+|[0-9]+)'
     r'|(?:lsr|asl|inc|dec) a|clc|sec|tax|tay|txa|tya|rts|rtl'
-    r'|b(?:cc|cs|eq|mi|ne|pl|ra|vc|vs) (?:cg_\w+|:\+)'
-    r'|jmp \.loword\(cg_\w+\)|jml cg_\w+'
-    r'|(?:jmp|jsr) \.loword\(_(?:abort|exit)\)|(?:jml|jsl) _(?:abort|exit)'
+    r'|b(?:cc|cs|eq|mi|ne|pl|ra|vc|vs) (?:__cg_\w+|:\+)'
+    r'|jmp \.loword\(__cg_\w+\)|jml __cg_\w+'
+    r'|(?:jmp|jsr) \.loword\((?:abort|exit)\)|(?:jml|jsl) (?:abort|exit)'
     r'|tsb a:\.loword\(__fp_exceptions\)|' + re.escape(ROUNDING_READ)
 )
 
@@ -1162,9 +1162,9 @@ def specialize_default_rounding(inputs, application_compiles, runtime_providers,
 def transform_input(source, text, ident, owner, stage, runtime_symbols, candidates):
     if source.suffix == '.c':
         # The HiROM vector stub already establishes the handler bank
-        text = re.sub(r'(?m)^(\.export __vector_\w+ := _\w+\n'
-                      r'(?:\.export __nmi_entry := _\w+\n)?)'
-                      r'    jml (interrupt_body_\w+)\n(?=\2:$)', r'\1', text)
+        text = re.sub(r'(?m)^(\.export __vector_\w+ := \w+\n'
+                      r'(?:\.export __nmi_entry := \w+\n)?)'
+                      r'    jml (__interrupt_body_\w+)\n(?=\2:$)', r'\1', text)
     text, descriptions = transform(text, ident, owner, stage, runtime_symbols, candidates.get(ident))
     return text, descriptions
 
@@ -1184,7 +1184,7 @@ def resolve_objects(objects, mandatory, metadata, directory, stage, runtime_symb
             if provider is None and name.startswith(('__fnptr_', '__fnptr64_')):
                 wide_result = name.startswith('__fnptr64_')
                 prefix = '__fnptr64_' if wide_result else '__fnptr_'
-                target = '_' + name.removeprefix(prefix)
+                target = name.removeprefix(prefix)
                 entry = next((o for o in objects if target in o['exports']), None)
                 if entry is None and materialize_provider is not None:
                     entry = materialize_provider(target, objects, metadata)
@@ -1230,7 +1230,7 @@ def measure_wram(selected, sizes, aligns, near_objects, promoted, near_start):
         marker = f'__zicc_wram_{"X" if obj.crossing else "H"}_{obj.name}'
         for unit in selected:
             if (marker in exported and unit['source'].suffix == '.c'
-                    and '_' + obj.name in unit['imports'] and marker not in unit['imports']):
+                    and obj.name in unit['imports'] and marker not in unit['imports']):
                 raise ValueError(f"{unit['source']}: conflicting WRAM placement for '{obj.name}'")
     heap = any(o['owner'] == 'runtime' and o['exports'] & wram.HEAP_EXPORTS for o in selected)
     return runtime, spans, wram.place(expanded, near_start, near_end, runtime, heap)
@@ -1598,7 +1598,7 @@ def build_image(args, output, log):
                                       if size and wram.PART.fullmatch(name)}
                     for ram in expanded['objects']:
                         definition = defining_units[ram['parts'][0]['name']]
-                        symbol = '_' + ram['name']
+                        symbol = ram['name']
                         ram['definition'] = str(definition['source'])
                         ram['linkage'] = 'external' if symbol in definition['exports'] else 'internal'
                         ram['reference_units'] = [str(o['source']) for o in selected if symbol in o['imports']]
@@ -1722,7 +1722,7 @@ def build_image(args, output, log):
             linked = {name:(int(address,16),int(size,16)) for name,address,size in
                       re.findall(r'^(\w+)\s+([0-9A-F]+)\s+[0-9A-F]+\s+([0-9A-F]+)\s+[0-9A-F]+\s*$',map_text,re.M)}
             symbol_text = output.with_suffix('.labels').read_text()
-            symbols = {name:int(address,16) for address,name in re.findall(r'^al (\w+) \.(\S+)$',symbol_text,re.M)}
+            symbols = {name.removeprefix('__id_'):int(address,16) for address,name in re.findall(r'^al (\w+) \.(\S+)$',symbol_text,re.M)}
             for span in spans:
                 if linked.get(span.name) != (span.address, span.size):
                     raise RuntimeError(f'final WRAM placement differs for {span.name}')

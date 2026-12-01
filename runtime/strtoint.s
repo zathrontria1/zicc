@@ -2,9 +2,9 @@
 .setcpu "65816"
 .a16
 .i16
-.export _strtol, _strtoul, _atoi, _atol
+.export strtol, strtoul, atoi, atol
 .importzp __arith_lhs
-.import _errno
+.import errno
 .ifndef LIBC_RETURN_EXTRA
 LIBC_RETURN_EXTRA = 0
 .endif
@@ -32,10 +32,10 @@ automatic_base = 16
 .endmacro
 
 .segment "CODE"
-_strtol:
+strtol:
     stz z:flags
     bra explicit_base
-_strtoul:
+strtoul:
     ldx #unsigned_mode
     stx z:flags
 explicit_base:
@@ -43,8 +43,8 @@ explicit_base:
     lda 7+LIBC_RETURN_EXTRA,s
     sta z:radix
     bra read_input
-_atoi:
-_atol:
+atoi:
+atol:
     stz z:flags
     stz z:endptr
     lda #10
@@ -203,7 +203,7 @@ apply_sign:
     bra finish
 saturate:
     lda #34
-    sta a:.loword(_errno)
+    sta a:.loword(errno)
     lda z:flags
     bit #unsigned_mode
     beq signed_saturation
