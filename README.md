@@ -12,10 +12,10 @@ Check which C features zicc supports before you port an existing program.
 
 Install these tools on Windows.
 
-- MSVC with C17 support, discoverable through `vswhere`.
-- ca65/ld65 and the other cc65 tools (pointed to by `$CC65_BIN`).
-- A native Windows build of GNU Make on `PATH`. Check that `make --version` reports `Built for Windows32`.
-- Python 3 and PowerShell. Verification also uses Pillow and Mesen.
+- [MSVC](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with C17 support, discoverable through [`vswhere`](https://github.com/microsoft/vswhere).
+- `ca65`/`ld65` and the other [cc65](https://cc65.github.io/) tools (pointed to by `$CC65_BIN`).
+- A [native Windows build of GNU Make](https://sourceforge.net/projects/ezwinports/) on `PATH`. Check that `make --version` reports `Built for Windows32`.
+- [Python 3](https://www.python.org/downloads/) and [PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows). Verification also uses [Pillow](https://pypi.org/project/pillow/) and [MesenCE](https://github.com/nesdev-org/MesenCE).
 
 In PowerShell, open the folder containing this README and run `make`.
 
