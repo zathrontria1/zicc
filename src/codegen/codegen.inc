@@ -47,9 +47,7 @@ static int wide_address_expression_supported(Expr *e);
 static int wide_lvalue_address_supported(Expr *e);
 static int wide_discard_supported(Expr *e);
 static int narrow_wide_compound_supported(Expr *e);
-static int body_equal(Expr *a, Expr *b);
 static int body_effect(Expr *e);
-static InductionCursor *strength_pointer_plan(Expr *e, unsigned *delta);
 /* Named object fields and constant elements of declared arrays have fixed
  * addresses. Their bases cannot be changed by evaluating the RHS. */
 static Symbol *near_object_address(Expr *e, unsigned *offset);
@@ -218,32 +216,6 @@ static Symbol *near_object_address(Expr *e, unsigned *offset)
     return s && !s->function && !s->type.banked ? s : NULL;
 }
 
-static int wram_near(Symbol *s)
-{
-    return s->wram_near && cg.function && !cg.function->symbol->interrupt;
-}
-
-static void array_operand(Symbol *s, unsigned offset)
-{
-    require_frame_home(s);
-    s->used = 1;
-
-    if (s->owner && cg.stack_leaf)
-        code("%u,s", s->offset + offset + cg.stack_bias);
-    else if (s->owner)
-        code("%s", frame_operand(s->offset + offset));
-    else if (s->dpage) {
-        code("z:_%s", s->asm_name);
-
-        if (offset)
-            code("+$%04X", offset);
-    } else if (!offset && !s->type.array && !structure_object(s->type))
-        code(s->type.banked && !wram_near(s) ? "f:_%s" : "a:.loword(_%s)", s->asm_name);
-    else
-        code(s->type.banked && !wram_near(s) ? "f:_%s+$%04X" : "a:.loword(_%s+$%04X)", s->asm_name,
-             offset);
-}
-
 /* Collapse dotted nesting to one displacement. Arrow bases are evaluated as
  * pointer values; other roots supply an object address. Neither is re-evaluated. */
 static Expr *member_root(Expr *e, unsigned *offset, int *pointer)
@@ -272,42 +244,6 @@ static Expr *member_root(Expr *e, unsigned *offset, int *pointer)
     }
 }
 
-enum { CALL_LOW_BYTE = 2 };
-
-static int direct_operand(Expr *e, Type target, unsigned high, int emit);
-
-static unsigned char byte_symbols[1024];
-
-static int narrow_unsigned_value(Expr *e, unsigned bits)
-{
-    if (e->known.valid && e->known.min >= 0 && e->known.max < (int32_t)(1u << bits))
-        return 1;
-    if (e->kind == EX_BITFIELD)
-        return !e->op && e->type.bit_field_width <= bits;
-    if (e->kind == EX_CAST && !e->type.pointers && !e->type.is_bool && e->type.base == TY_INT)
-        return narrow_unsigned_value(e->left, bits);
-
-    return 0;
-}
-
-static int unsigned_byte_value(Expr *e)
-{
-    if (e->type.pointers || e->type.array || e->type.base == TY_FLOAT)
-        return 0;
-    if (narrow_unsigned_value(e, 8))
-        return 1;
-    if (e->type.base == TY_CHAR)
-        return e->type.is_unsigned;
-    if (e->kind == EX_INT)
-        return e->value <= 255;
-    if (e->kind == EX_OBJECT && byte_symbols[e->symbol - cg.parser->symbols])
-        return 1;
-
-    return e->kind == EX_CAST && e->type.base == TY_INT && unsigned_byte_value(e->left);
-}
-
-enum { MUL_TWO_BIT_RIGHT = 4, MUL_TWO_BIT_LEFT = 5, MUL_KNOWN_S8 = 6, MUL_INLINE_U8 = 7 };
-
 static Type binary_operands(Expr *left, Expr *right, int op)
 {
     Type t;
@@ -325,9 +261,14 @@ static Type binary_operands(Expr *left, Expr *right, int op)
 }
 
 #include "wide.inc"
-#include "word_expr.inc"
-#include "indexed_operands.inc"
 
+static int word_integer(Type t)
+{
+    return t.base == TY_INT && !t.pointers && !t.array;
+}
+
+static Expr *word_bits(Expr *e);
+#include "indexed_operands.inc"
 
 static Expr *word_bits(Expr *e)
 {
@@ -338,11 +279,6 @@ static Expr *word_bits(Expr *e)
     }
 
     return e;
-}
-
-static int reverse_order(int op)
-{
-    return op == '<' ? '>' : op == '>' ? '<' : op == TOK_LE ? TOK_GE : TOK_LE;
 }
 
 static unsigned increment_step(Type t)
@@ -403,53 +339,6 @@ static Symbol *function_address_relocation(Expr *e, uint32_t *offset)
     return address->kind == EX_OBJECT && address->symbol->function ? address->symbol : NULL;
 }
 
-/* Equality of equally signed byte values needs only their low bytes. The
- * usual signed-int promotion preserves that equality; mixed signedness and
- * other conversions retain full-word comparison. Never widen/narrow volatile
- * accesses or evaluate an arbitrary expression in byte accumulator mode. */
-static Expr *comparison_byte(Expr *e, int *is_unsigned)
-{
-    Symbol *home;
-
-    unsigned offset;
-
-    while (e->kind == EX_CAST && e->type.base == TY_INT && !e->type.pointers &&
-           !e->type.is_unsigned && e->left->type.base == TY_CHAR && !e->left->type.pointers) {
-        e = e->left;
-    }
-
-    if (e->type.pointers || e->type.array)
-        return NULL;
-    if (volatile_expression(e) &&
-        (e->type.base != TY_CHAR || e->type.is_bool ||
-         (e->kind != EX_OBJECT && e->kind != EX_MEMBER && e->kind != EX_DEREF)))
-        return NULL;
-    if (e->type.base != TY_CHAR && !unsigned_byte_value(e))
-        return NULL;
-
-    *is_unsigned = e->type.base == TY_CHAR ? e->type.is_unsigned : 1;
-    while (e->kind == EX_CAST && !e->left->type.pointers && reg_width(e->left->type) == 2 &&
-           (e->left->type.base == TY_CHAR || e->left->type.base == TY_INT)) {
-        e = e->left;
-    }
-
-    if (e->kind == EX_OBJECT && e->symbol == cg.retained_index &&
-        (cg.retained_y == 1 || cg.retained_y == 2))
-        return NULL;
-    if (e->kind == EX_OBJECT || e->kind == EX_INT)
-        return e;
-
-    home = fixed_memory_object(e, &offset);
-    return home && !home->type.banked ? e : NULL;
-}
-
-typedef struct {
-    Expr *value;
-    IndexedOperand indexed;
-    unsigned high;
-    int index;
-} ByteComparison;
-
 static int null_pointer_operand(Expr *e)
 {
     uint32_t bits;
@@ -464,115 +353,58 @@ static int null_pointer_operand(Expr *e)
 static String *scalar_string_offset(Expr *e, unsigned *offset);
 static String *scalar_string_address(Expr *e, unsigned *offset, int bounded);
 
-static Expr *binary32_compare_operand(Expr *e, Type t, Expr *literal)
-{
-    if (e->kind == EX_UNARY && (e->op == '+' || e->op == '-') && e->left->kind == EX_INT &&
-        e->left->type.base == TY_FLOAT && !e->left->type.pointers) {
-        *literal = *e->left;
-        if (e->op == '-')
-            literal->value ^= 0x80000000u;
-
-        return literal;
-    }
-
-    if (e->kind != EX_INT || e->type.pointers || e->type.array ||
-        (e->type.base != TY_CHAR && e->type.base != TY_INT && e->type.base != TY_LONG))
-        return e;
-
-    *literal = *e;
-    return convert(literal, t);
-}
-
 static int literal_integer_tree(Expr *e);
-
-/* Unsigned word shifts commute with an offset aligned to the discarded bits.
- * The shifted result wraps at 2^(16-count), even if the original sum wraps. */
-static int word_shift_pair(Expr *left, Expr *right, unsigned *delta, unsigned *mask)
-{
-    Expr *offset;
-    uint32_t count, other, amount;
-
-    if (cg.parser->no_strength_reduction || cg.parser->no_value_reuse || left->kind != EX_BINARY ||
-        right->kind != EX_BINARY || left->op != TOK_SHR || right->op != TOK_SHR ||
-        !word_integer(left->type) || !left->type.is_unsigned || !word_integer(right->type) ||
-        !right->type.is_unsigned || !integer_constant(left->right, &count) || count < 3 ||
-        count > 15 || !integer_constant(right->right, &other) || count != other)
-        return 0;
-
-    offset = word_bits(right->left);
-
-    if (offset->kind != EX_BINARY || (offset->op != '+' && offset->op != '-') ||
-        !word_integer(offset->type) || !integer_constant(offset->right, &amount) ||
-        (amount & ((1u << count) - 1)) ||
-        !body_equal(word_bits(left->left), word_bits(offset->left)) || body_effect(left) ||
-        body_effect(right))
-        return 0;
-
-    *mask = 65535u >> count;
-    *delta = ((offset->op == '+' ? amount : 0u - amount) & 65535u) >> count;
-    return 1;
-}
 
 static String *scalar_string_literal(Expr *e);
 
-static int call_register(Expr *e, unsigned i)
+// Split a word index expression into index + constant delta
+static int strength_affine(Expr *e, Symbol **index, unsigned *delta)
 {
-    if (e->left) {
-        FunctionType *t = value_type(e->left->type).signature;
-
-        return (!t->variadic || i < (unsigned)t->count) && register_parameter(i, e->args[i]->type);
+    if (e->kind == EX_CAST && value_width(e->type) == 2 && value_width(e->left->type) == 2)
+        return strength_affine(e->left, index, delta);
+    if (e->kind == EX_OBJECT && e->type.base == TY_INT && !e->type.pointers && !e->type.array) {
+        *index = e->symbol;
+        *delta = 0;
+        return 1;
+    }
+    if (e->kind == EX_BINARY && (e->op == '+' || e->op == '-') && reg_width(e->type) == 2 &&
+        e->right->kind == EX_INT && !e->right->type.pointers && e->right->type.base != TY_FLOAT &&
+        strength_affine(e->left, index, delta)) {
+        *delta = (*delta + (e->op == '+' ? e->right->value : 0u - e->right->value)) & 0xFFFF;
+        return 1;
     }
 
-    return register_argument(e->symbol, i, e->args[i]);
+    return 0;
 }
-
-#include "strength.inc"
-#include "lftr.inc"
+static int lftr_object(Expr *e, Symbol *v)
+{
+    return e && e->kind == EX_OBJECT && e->symbol == v;
+}
 static int loop_private(Symbol *s);
-static unsigned scalar_writes(Statement *s, Symbol *v);
 static unsigned scalar_writes_expr(Expr *e, Symbol *v);
 
 #include "shared_elements.inc"
-#include "aggregate_copy.inc"
-static int body_equal(Expr *a, Expr *b);
-static int body_effect(Expr *e);
-
-enum {
-    HW_BYTE_NONE,
-    HW_BYTE_IMM,
-    HW_BYTE_MEM,
-    HW_BYTE_INDEXED_READY,
-    HW_BYTE_INDEXED,
-    HW_BYTE_FAR_INDEXED
-};
-
-typedef struct {
-    int kind;
-    uint32_t imm;
-    Symbol *sym;
-    unsigned offset;
-    Expr *far_idx;
-    IndexedOperand iop;
-} HwByteOperand;
-
-
-static Expr *doubled_long_source(Expr *e)
+// Return the destination of a plain memset call the copy selector may expand
+static Expr *memset_destination(Expr *e)
 {
-    uint32_t factor;
+    Symbol *fn;
 
-    if (e->kind != EX_BINARY || e->type.base != TY_LONG || e->type.pointers)
+    if (e->kind != EX_CALL || e->left || e->string || cg.parser->no_copy_selection)
         return NULL;
-    if ((e->op == TOK_SHL || e->op == '*') && integer_constant(e->right, &factor) &&
-        factor == (e->op == TOK_SHL ? 1u : 2u))
-        return e->left;
-    if (e->op == '*' && integer_constant(e->left, &factor) && factor == 2)
-        return e->right;
 
-    return NULL;
+    fn = e->symbol;
+
+    if (strcmp(fn->asm_name, "memset") || fn->defined || fn->internal || fn->old_style ||
+        fn->variadic || fn->param_count != 3 || e->arg_count != 3 || fn->type.base != TY_VOID ||
+        fn->type.pointers != 1 || far_pointer(fn->type) ||
+        !same_type(value_type(fn->type), value_type(fn->params[0])) ||
+        !word_integer(fn->params[1]) || !word_integer(fn->params[2]))
+        return NULL;
+
+    return e->args[0];
 }
 
 static int body_discard_effect(Expr *e);
-static int body_pure_discard_call(Expr *e);
 
 static int contains_break(Statement *s)
 {
@@ -623,12 +455,25 @@ static unsigned statement_references(Statement *s, Symbol *v)
 }
 
 static Statement *body_single(Statement *s);
-#include "dp_counters.inc"
-#include "switch.inc"
-/* The statement being emitted and its predecessor: a loop's entry assignment
- * is whichever of them is immediately followed by the loop. */
-static Statement *loop_previous, *loop_current;
+// Pick the case a constant switch control reaches
+static Statement *switch_constant_case(Statement *s)
+{
+    Expr *control = s->expression;
+    uint64_t value =
+        initializer_cast64(((uint64_t)control->value_high << 32) | control->value, control->type);
+    unsigned low = (uint32_t)value,
+             high = reg_width(control->type) == 8 ? (uint32_t)(value >> 32) : 0;
+    Statement *item, *fallback = NULL;
 
+    for (item = s->cases; item; item = item->case_next) {
+        if (item->is_default)
+            fallback = item;
+        else if (item->case_value == low && item->case_value_high == high)
+            return item;
+    }
+
+    return fallback;
+}
 /* Case labels are entry points from an enclosing switch (Duff's device) */
 static int statement_has_case(Statement *s)
 {
@@ -643,8 +488,6 @@ static int statement_has_case(Statement *s)
 
     return 0;
 }
-
-#include "store_fusion.inc"
 
 static Statement *single_statement(Statement *s)
 {
@@ -664,36 +507,10 @@ static Expr *plain_assignment(Statement *s)
     return e && e->kind == EX_ASSIGN && !e->op && e->left->kind == EX_OBJECT ? e : NULL;
 }
 
-typedef struct {
-    Expr *address;
-    Symbol *value;
-    Statement *test;
-    unsigned limit;
-} ByteIncrement;
-
-typedef struct {
-    Expr *address;
-    Symbol *value;
-    Statement *tail;
-} ByteGuard;
-
-typedef struct {
-    ByteGuard guards[8];
-    int16_t delta[8];
-    Symbol *base;
-    Statement *last;
-    unsigned count, large_steps;
-    int min, max;
-} ByteGuardGroup;
-
-typedef struct {
-    Symbol *index, *array;
-    Symbol *values[8];
-    unsigned adjustment[8];
-    unsigned limit;
-} GuardRingTail;
-
-#include "word_rows.inc"
+static KnownValue known_type(Type t);
+static KnownValue known_constant(uint32_t n, Type t);
+static KnownValue known_cast(KnownValue v, Type t);
+static KnownValue known_binary(int op, KnownValue a, KnownValue b, Type t);
 
 /* Initial eight-byte value path: a value lives in arithmetic scratch +0..7.
  * Nested operands are saved on the CPU stack while the RHS is evaluated, so
@@ -706,8 +523,6 @@ static int wide_scalar(Type t)
 static int wide_call_supported(Expr *e);
 static int wide_assignment_supported(Expr *e);
 static int wide_update_supported(Expr *e);
-static int wide_narrow_supported(Expr *e);
-static int wide_compare_supported(Expr *e);
 static int wide_operand_compatible(Expr *e, Type target);
 
 static int wide_fixed_path_safe(Expr *e)
@@ -1095,8 +910,19 @@ static int wide_condition_supported(Expr *e)
     return wide_mixed_narrow_supported(e);
 }
 
-#include "wide_emit.inc"
+static int wide_integer_literal(Expr *e)
+{
+    return e->kind == EX_INT && numeric(e->type) && e->type.base != TY_FLOAT &&
+           e->type.base != TY_DOUBLE;
+}
 
-#include "loop_emit.inc"
+static Symbol *vr_base(Expr *e);
+
+static int body_step_direction(Expr *e, Symbol *v);
+static int body_asm_statements(Statement *s);
+
+static int reduction_statements(Statement *s, Statement **out, unsigned *count, unsigned limit);
+static int reduction_object(Expr *e, Symbol *s);
+static int reduction_zero(Expr *e);
 #include "function_emit.inc"
 #include "program_emit.inc"

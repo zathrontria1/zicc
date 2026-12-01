@@ -74,7 +74,7 @@ executes; it cannot hoist a potentially invalid memory access onto a new path.
 | Guide topics | Implementation | Detailed rules and verification |
 | --- | --- | --- |
 | Direct integer operands, native wide ALU, deferred commutative loads | [wide.inc](../../src/codegen/wide.inc), [codegen.inc](../../src/codegen/codegen.inc) | [expressions](operations.md#expressions); wide-codegen/word-expressions suites |
-| Word trees, constant coefficients and temporary scheduling | [word_expr.inc](../../src/codegen/word_expr.inc) | [word planner](word-expression-optimization.md); word-expressions suite |
+| Word trees, constant coefficients and temporary scheduling | [ir_gvn.c](../../src/ir/ir_gvn.c), [mir_isel.c](../../src/ir/mir_isel.c) | [word planner](word-expression-optimization.md); word-expressions suite |
 | Exact XBA/mask/shift sequences | `word_shifts.inc` | [word shifts](byte-shuffle-stores.md); byte-shuffles part |
 | Byte/mixed/word/wide helper selection | [codegen.inc](../../src/codegen/codegen.inc), [wide.inc](../../src/codegen/wide.inc), `runtime/integers.s` | [width selection](word-call-optimization.md), [arithmetic regions](arithmetic-regions.md), [wide products](widened-product-optimization.md); arithmetic and hardware suites |
 | Word-by-long multiplication and reduction corrections | [wide.inc](../../src/codegen/wide.inc), [counted_reductions.inc](../../src/codegen/counted_reductions.inc) | [mixed product](mul16x32-specialization.md); widened-products suite |
@@ -95,12 +95,12 @@ See the [C library math reference](../libc.md#mathh) for the assembly math funct
 
 | Guide topics | Implementation | Detailed rules and verification |
 | --- | --- | --- |
-| Function/loop cursors, row strides and structure strides | [strength.inc](../../src/codegen/strength.inc), `affine_loops.inc` | [affine arrays](affine-array-loops.md), [struct cursors](struct-loop-cursors.md); strength suite |
-| X-held loop cursors and address setup | [bound_cursors.inc](../../src/codegen/bound_cursors.inc) | [cursor allocation](operations.md#direct-page-homes-and-register-cursors), [setup](loop-address-setup.md); register-loops/frames checks |
-| X/Y retained indices; borrowed outer displacement | [index_retention.inc](../../src/codegen/index_retention.inc) | [retention](loop-index-retention.md), nested ownership; index-retention/private-cleanups parts |
-| Displacement-only termination and folded literal setup | [index_retention.inc](../../src/codegen/index_retention.inc) | gradient completion; gradient-codegen part |
-| Induction/sentinel test replacement | [lftr.inc](../../src/codegen/lftr.inc), `line_passes.inc` | [allocation rules](operations.md#direct-page-homes-and-register-cursors); index-elimination part |
-| Saved DP-zero counters and index recovery | [dp_counters.inc](../../src/codegen/dp_counters.inc) | [DP counters](dp-loop-counters.md); strength suite |
+| Function/loop cursors, row strides and structure strides | [ir_loops.c](../../src/ir/ir_loops.c) | [affine arrays](affine-array-loops.md), [struct cursors](struct-loop-cursors.md); strength suite |
+| X-held loop cursors and address setup | [mir_peephole.c](../../src/ir/mir_peephole.c), [mir_regalloc.c](../../src/ir/mir_regalloc.c) | [cursor allocation](operations.md#direct-page-homes-and-register-cursors), [setup](loop-address-setup.md); register-loops/frames checks |
+| X/Y retained indices; borrowed outer displacement | [mir_peephole.c](../../src/ir/mir_peephole.c) | [retention](loop-index-retention.md), nested ownership; index-retention/private-cleanups parts |
+| Displacement-only termination and folded literal setup | [ir_loops.c](../../src/ir/ir_loops.c), [mir_peephole.c](../../src/ir/mir_peephole.c) | gradient completion; gradient-codegen part |
+| Induction/sentinel test replacement | [ir_loops.c](../../src/ir/ir_loops.c), [mir_peephole.c](../../src/ir/mir_peephole.c) | [allocation rules](operations.md#direct-page-homes-and-register-cursors); index-elimination part |
+| Saved DP-zero counters and index recovery | [mir_peephole.c](../../src/ir/mir_peephole.c), [mir_regalloc.c](../../src/ir/mir_regalloc.c) | [DP counters](dp-loop-counters.md); strength suite |
 | Byte-bounded action-loop countdown | [body_opt.inc](../../src/codegen/body_opt.inc) | [control-flow rules](arithmetic-regions.md#scalar-control-flow); arithmetic-regions part |
 | Descending arithmetic register regions | `numeric_loops.inc` | [register regions](arithmetic-regions.md#register-resident-arithmetic-regions); arithmetic-regions part |
 | Near byte-loop IR, byte temporaries and predicates | [register_loops.inc](../../src/codegen/register_loops.inc) | [register loops](operations.md#register-loops-and-accumulator-width), [temporary lifetimes](operations.md#indexed-byte-cursors-and-temporary-lifetimes); register-loops/byte-predicates suites |
@@ -129,14 +129,14 @@ potentially wrapping C loop finite.
 | DP pointers and bank-zero fixed accesses | `dpage_access.inc`, [codegen.inc](../../src/codegen/codegen.inc) | [DP pointers](dpage-pointer-access.md), [machine/storage rules](operations.md#machine-and-storage); dpage-access/indexed-dpage checks |
 | Small wrapping near offsets | [codegen.inc](../../src/codegen/codegen.inc) | [structured codegen](structured-codegen.md); body-codegen part |
 | Direct scalar updates and pure-source stores | [codegen.inc](../../src/codegen/codegen.inc) | [home updates](scalar-home-updates.md); scalar-homes suite |
-| Neighboring RAM stores and byte regions | [store_fusion.inc](../../src/codegen/store_fusion.inc), `byte_regions.inc` | [store fusion](byte-shuffle-stores.md), byte-index regions; store-fusion/value-placement parts |
-| Aggregate transfer selection and discarded aggregate results | [aggregate_copy.inc](../../src/codegen/aggregate_copy.inc) | [copy contracts](operations.md#structure-and-union-assignment); structs/members suites |
-| Literal strcpy | [aggregate_copy.inc](../../src/codegen/aggregate_copy.inc) | [literal copies](literal-copies.md); literal-copies part |
-| Scalar return/store leaves and stack-relative leaves | [scalar_values.inc](../../src/codegen/scalar_values.inc), [word_expr.inc](../../src/codegen/word_expr.inc), [wide.inc](../../src/codegen/wide.inc) | [computed stores](computed-stores.md), [scalar leaves](scalar-values.md); scalar-values/stack-frames parts |
+| Neighboring RAM stores and byte regions | [mir_peephole.c](../../src/ir/mir_peephole.c) | [store fusion](byte-shuffle-stores.md), byte-index regions; store-fusion/value-placement parts |
+| Aggregate transfer selection and discarded aggregate results | [mir_isel.c](../../src/ir/mir_isel.c) | [copy contracts](operations.md#structure-and-union-assignment); structs/members suites |
+| Literal strcpy | [mir_isel.c](../../src/ir/mir_isel.c) | [literal copies](literal-copies.md); literal-copies part |
+| Scalar return/store leaves and stack-relative leaves | [scalar_values.inc](../../src/codegen/scalar_values.inc), [wide.inc](../../src/codegen/wide.inc), [mir_isel.c](../../src/ir/mir_isel.c) | [computed stores](computed-stores.md), [scalar leaves](scalar-values.md); scalar-values/stack-frames parts |
 | Guarded field-update leaf | `guarded_updates.inc` | [guarded updates](guarded-updates.md); frames suite |
 | Parameter homes, spills, stack reservations | [codegen.inc](../../src/codegen/codegen.inc) | [register homes](register-argument-homes.md), [stack reservations](stack-argument-reservations.md); frames suite |
 | Small frame allocation, result restoration and early guards | [codegen.inc](../../src/codegen/codegen.inc) | [tiny frames](word-call-optimization.md), [early guards](frame-optimization.md); frames suite |
-| Function/regional DP allocation and helper/callee summaries | `dp_homes.inc`, [region_homes.inc](../../src/codegen/region_homes.inc) | [allocation contracts](operations.md#direct-page-homes-and-register-cursors); dp-homes/region-homes parts |
+| Function/regional DP allocation and helper/callee summaries | [mir_regalloc.c](../../src/ir/mir_regalloc.c) | [allocation contracts](operations.md#direct-page-homes-and-register-cursors); dp-homes/region-homes parts |
 | Physical private-slot coloring | `frame_packing.inc`, [codegen.inc](../../src/codegen/codegen.inc) | packing and address relocation; private-cleanups/decimal-assembly/frame checks |
 | Dead-home word accumulation | [codegen.inc](../../src/codegen/codegen.inc) | gradient completion; gradient-codegen/private-cleanups parts |
 | Direct staging, fixed addresses and discarded call results | [codegen.inc](../../src/codegen/codegen.inc) | call setup, [argument scheduling](structured-codegen.md); private-cleanups/bank-pointers parts |

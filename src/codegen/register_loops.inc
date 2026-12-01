@@ -235,12 +235,6 @@ static int loop_counter(RegisterLoop *loop, Symbol *s, int delta)
     if (s->type.pointers || s->type.base != TY_INT || !loop_private(s))
         return 0;
 
-    /* Existing affine cursors must not be left stale by a deferred update */
-    for (i = 0; i < cg.cursor_count; ++i) {
-        if (cg.cursors[i].index == s)
-            return 0;
-    }
-
     for (i = 0; i < loop->counter_count; ++i) {
         if (loop->counters[i] == s)
             break;
@@ -544,11 +538,6 @@ static int loop_plan(RegisterLoop *loop, Statement *s)
         if (loop->indices[0] == loop->indices[1] || !loop_private(loop->indices[0]) ||
             !loop_private(loop->indices[1]))
             return 0;
-
-        for (i = 0; i < cg.cursor_count; ++i) {
-            if (cg.cursors[i].index == loop->indices[0] || cg.cursors[i].index == loop->indices[1])
-                return 0;
-        }
     } else if (condition->kind == EX_OBJECT && condition->type.base == TY_INT &&
                !condition->type.pointers && loop_private(condition->symbol))
         loop->remaining = condition->symbol;
@@ -637,11 +626,6 @@ static int loop_parameter(Function *f, Symbol *s)
 
     return -1;
 }
-
-typedef struct {
-    int parameter;
-    unsigned constant;
-} LoopBound;
 
 static int loop_initializers(Statement **statements, unsigned count, Symbol **symbols,
                              unsigned *values, unsigned *n)

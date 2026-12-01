@@ -264,7 +264,7 @@ work uses the hardware multiply registers at `$4202`, `$4203`, and `$4216`.
 The inputs must be supported signed-byte loads. Each coefficient must be a
 private signed word that stays constant throughout the loop, with values
 proven to lie from -255 through 255. The compiler must also be able to form
-the addresses without losing a partial sum. [Selection rules](../src/codegen/dot_products.inc).
+the addresses without losing a partial sum. [Selection rules](../src/ir/ir_loops.c).
 
 ### Widened word products and word-by-long multiplication
 
@@ -626,8 +626,8 @@ offsets, supported masks or shifts, and nonvolatile accesses through private
 pointers. A check on the destination chooses the wrapping path if an indexed
 store could cross the near-address boundary. Known source and destination
 arrays can use their labels directly. Suitable switch cases can share the
-wrapping path. [Implementation](../src/codegen/word_rows.inc),
-[test source](../tests/far_loop_kernels.c), and [assembly checks](../tests/check-far-loops.py).
+wrapping path. [Test source](../tests/far_loop_kernels.c) and
+[assembly checks](../tests/check-far-loops.py).
 
 ### Direct-page pointer and bank-zero accesses
 
@@ -837,7 +837,7 @@ terminating zero and return 2. It requires the standard external declaration,
 a near destination, and a literal format of at most 15 characters before
 the first zero. A percent sign before that zero, extra arguments, or volatile
 operands prevent the shortcut. Both selections honor `--no-copy-selection`.
-[String and fill implementations](../src/codegen/aggregate_copy.inc) and [library checks](../tests/check-libc.py).
+[String and fill implementations](../src/ir/mir_isel.c) and [library checks](../tests/check-libc.py).
 
 ### Literal strcpy selection
 
@@ -1103,8 +1103,7 @@ The source and destination must fit inside known objects, the byte ranges
 must be disjoint, and the count must fit the full-unroll limit. For a fill
 such as `bytes[i] = 0x5a`, the compiler can load `#$5A5A` once and write
 it to each pair of bytes. The fill also requires known bounds and
-nonvolatile byte storage. Copy rules (`byte_loop_regions.inc`)
-and [fill rules](../src/codegen/index_retention.inc).
+nonvolatile byte storage. See [loop passes](../src/ir/ir_loops.c).
 
 ### Combining independent loops
 
@@ -1708,7 +1707,7 @@ The compiler chooses a different test when the case labels have a useful pattern
   XOR and AND assignments. The unmatched path must leave the object alone.
 
 Other shapes use comparisons with the promoted input. Case bodies keep their
-source order so fallthrough works. [Switch selection](../src/codegen/switch.inc),
+source order so fallthrough works. [Switch lowering](../src/ir/ir_lower.c),
 [execution and assembly checks](../tests/check-switch.py).
 
 ### Register/address peepholes and dead assembly
@@ -1931,7 +1930,7 @@ remainder. A similar choice between two constant XOR masks can move outside
 a short loop whose cost justifies making two copies. A nested loop can skip
 repeated length checks when the same private parameter rules out all inner
 trips. Outer updates still happen.
-[Loop selection](../src/codegen/region_homes.inc),
+[Loop passes](../src/ir/ir_loops.c),
 [loop and branch simplification](../src/codegen/body_opt.inc).
 
 ### Reading a byte once on the way to a word store
@@ -1959,7 +1958,7 @@ This shape requires private pointers and a private unsigned word count.
 When the count starts at zero, it skips the first read. A zero byte ends
 the loop before the store. The source pointer advances across bank
 boundaries, and the exit keeps the final count and pointers.
-[Sentinel loop](../src/codegen/region_homes.inc).
+[Loop passes](../src/ir/ir_loops.c).
 
 ### Reusing register values after branches
 

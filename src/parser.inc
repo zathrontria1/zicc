@@ -1,7 +1,6 @@
 // Read C declarations, statements, and expressions into the compiler's internal form
 static Expr *expression(Parser *p);
 static Expr *expression_allow_sram_array(Parser *p);
-static Expr *assignment_expression(Parser *p);
 static Statement *object_initializer(Parser *p, Symbol *s, int automatic);
 static Symbol *new_symbol(Parser *p, const char *name, Type t, Location at);
 static Statement *statement(Parser *p);
@@ -19,13 +18,11 @@ static void enter_nested_parse(Parser *p)
 
 static uint32_t initializer_constant(Expr *e, int active);
 static uint32_t initializer_cast(uint32_t v, Type t);
-static uint64_t initializer_wide_constant(Expr *e, int active);
 static uint64_t initializer_cast64(uint64_t v, Type t);
 static const char *integer_binary_constant(int op, Type operands, uint64_t a, uint64_t b,
                                            uint64_t *result);
 static float initializer_float(uint32_t bits, Type t);
 static const char *binary32_constant_operation(int op, float x, float y, uint32_t *result);
-static void integer_constant_operands(Expr *e, const char *context);
 
 static int basic_asm_name(Parser *p)
 {
@@ -101,20 +98,6 @@ static Type default_argument_promoted(Type t)
         return type(TY_DOUBLE, 0);
 
     return t;
-}
-
-/* Scalar casts between integer types of the same representation preserve all bits */
-static int same_value_representation(Type a, Type b)
-{
-    a = unqualified_value(a);
-    b = unqualified_value(b);
-
-    if (!a.pointers && !b.pointers) {
-        a.is_short = b.is_short = 0;
-        a.is_plain_char = b.is_plain_char = 0;
-    }
-
-    return same_type(a, b);
 }
 
 static int numeric(Type t)
@@ -1631,8 +1614,6 @@ static int comparison(int op)
     return op == TOK_EQ || op == TOK_NE || op == '<' || op == '>' || op == TOK_LE || op == TOK_GE;
 }
 
-static uint32_t initializer_cast(uint32_t v, Type t);
-
 static uint32_t literal_integer(Expr *e, Type t)
 {
     return initializer_cast(initializer_cast(e->value, e->type), t);
@@ -3074,8 +3055,6 @@ static void skip_to_statement_sync(Parser *p, size_t start_position, int start_k
 
     active_recovery = saved;
 }
-
-static Statement *statement(Parser *p);
 
 static void parse_block_item(Parser *p, Statement ***tail)
 {

@@ -1313,8 +1313,6 @@ static void known_seed_loop(KnownFlow *inside, const KnownFlow *entry, Statement
     free(probe);
 }
 
-static int known_flow(KnownFlow *flow, Statement *s);
-
 static void known_reset_facts(KnownFlow *flow)
 {
     memset(flow->values, 0, sizeof flow->values);
@@ -1348,8 +1346,6 @@ static int known_structured_switch(Statement *s)
 
     return 1;
 }
-
-static int known_flow_one(KnownFlow *flow, Statement *s);
 
 static void known_flow_switch(KnownFlow *sw, Statement *s)
 {
@@ -1540,48 +1536,6 @@ static int known_flow(KnownFlow *flow, Statement *s)
     }
 
     return 1;
-}
-
-static int known_empty_loop_body(KnownFlow *flow, Statement *s)
-{
-    for (; s; s = s->next) {
-        if (s->kind == ST_EMPTY)
-            continue;
-
-        if (s->kind == ST_BLOCK) {
-            if (!known_empty_loop_body(flow, s->body))
-                return 0;
-        } else if (s->kind == ST_IF && literal_integer_tree(s->expression)) {
-            Expr *test = body_clone(s->expression);
-            KnownValue result = known_expression(flow, test, 0);
-
-            free_expression(test);
-
-            if (!result.valid || result.min != result.max ||
-                !known_empty_loop_body(flow, result.min ? s->body : s->alternate))
-                return 0;
-        } else
-            return 0;
-    }
-
-    return 1;
-}
-
-static int known_empty_loop_interval(Statement *s, Symbol *index, int32_t first, int32_t last)
-{
-    KnownFlow *flow = allocate(sizeof *flow);
-
-    unsigned slot = body_symbol(index);
-    KnownValue range = known_type(index->type);
-
-    range.min = first;
-    range.max = last;
-    flow->private[slot] = 1;
-    flow->values[slot] = known_bits(range, index->type);
-    int empty = known_empty_loop_body(flow, s);
-
-    free(flow);
-    return empty;
 }
 
 #include "range_values.inc"

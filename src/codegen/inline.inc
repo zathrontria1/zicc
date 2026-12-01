@@ -7,38 +7,12 @@ typedef struct {
 
 static InlinePreparation inl;
 
-static Statement *inl_statement(StatementKind k, Location at)
-{
-    Statement *s = allocate(sizeof *s);
-
-    s->kind = k;
-    s->location = at;
-    return s;
-}
-
-static Expr *inl_object(Symbol *v, Location at)
-{
-    Expr *e = new_expr(EX_OBJECT, at, v->type);
-
-    e->symbol = v;
-    return e;
-}
-
 static Expr *inl_number(unsigned n, Location at)
 {
     Expr *e = new_expr(EX_INT, at, type(TY_INT, 0));
 
     e->value = n;
     return e;
-}
-
-static Expr *inl_not(Expr *e)
-{
-    Expr *n = new_expr(EX_UNARY, e->location, type(TY_INT, 0));
-
-    n->op = '!';
-    n->left = e;
-    return n;
 }
 
 enum { INL_CALL_COST = 12 };
@@ -109,66 +83,6 @@ static int inl_compact_literal_guard(Function *f, Expr *test, Expr *yes, Expr *n
 }
 
 /* Two tail returns have a single scalar result and no exit flag */
-/* A terminal update of a private parameter needs only its expression value */
-static void inl_drop_final_updates(Function *f)
-{
-    if (f->jump_label_count || body_asm_statements(f->body) || f->body->kind != ST_BLOCK)
-        return;
-
-    Statement *last = f->body->body;
-
-    if (!last)
-        return;
-
-    while (last->next) {
-        last = last->next;
-    }
-
-    if (last->kind != ST_EXPR && last->kind != ST_RETURN)
-        return;
-
-    for (unsigned i = 0; i < (unsigned)f->symbol->param_count; ++i) {
-        Symbol *v = leaf_parameter(f, i);
-
-        if (!v || far_pointer(v->type) || object_volatile(v->type) ||
-            (!v->type.pointers && (last->kind != ST_RETURN || v->type.is_bool ||
-                                   (v->type.base != TY_INT && v->type.base != TY_LONG))) ||
-            loop_escapes(f->body, v) || expression_references(last->expression, v) != 1)
-            continue;
-
-        body_drop_private_update(&last->expression, v);
-    }
-}
-
-/* A final void return guard can guard the following call directly.
- * This exposes a bounded guarded-call specialization at local-address sites. */
-static void inl_guard_final_call(Function *f)
-{
-    if (f->symbol->type.base != TY_VOID || f->symbol->type.pointers || f->jump_label_count ||
-        f->body->kind != ST_BLOCK)
-        return;
-
-    for (Statement *s = f->body->body; s; s = s->next) {
-        Statement *tail = s->next, *ret = s->body;
-
-        if (s->kind != ST_IF || s->alternate || !tail || tail->next || tail->kind != ST_EXPR ||
-            !tail->expression || tail->expression->kind != EX_CALL || !ret || ret->next)
-            continue;
-        if (ret->kind == ST_BLOCK)
-            ret = ret->body;
-        if (!ret || ret->kind != ST_RETURN || ret->expression || ret->next)
-            continue;
-
-        Expr *neg = new_expr(EX_UNARY, s->location, type(TY_INT, 0));
-
-        neg->op = '!';
-        neg->left = s->expression;
-        s->expression = neg;
-        free_statements(s->body);
-        s->body = tail;
-        s->next = NULL;
-    }
-}
 
 static void inl_join_guarded_return(Function *f)
 {
@@ -219,18 +133,6 @@ static void inl_join_guarded_return(Function *f)
     guard->kind = ST_RETURN;
     guard->expression = choose;
     guard->body = guard->alternate = guard->next = NULL;
-}
-
-static int inl_structured_field_body(Statement *s)
-{
-    for (; s; s = s->next) {
-        if ((s->kind != ST_BLOCK && s->kind != ST_EXPR && s->kind != ST_IF &&
-             s->kind != ST_RETURN && s->kind != ST_EMPTY) ||
-            !inl_structured_field_body(s->body) || !inl_structured_field_body(s->alternate))
-            return 0;
-    }
-
-    return 1;
 }
 
 static int literal_integer_tree(Expr *e)
@@ -350,39 +252,6 @@ static void inl_drop_fallthrough_jumps(Statement *s, unsigned following)
     }
 }
 
-/* Recover a pretested loop from an entry jump and a guarded backedge */
-static void inl_recover_pretested_loop(Function *f)
-{
-    Statement *entry = body_single(f->body), *loop, *test, *guard, *back;
-
-    if (f->jump_label_count != 2 || !entry || entry->kind != ST_GOTO)
-        return;
-
-    loop = entry->next;
-    test = loop ? loop->next : NULL;
-
-    if (!test || test->next || loop->kind != ST_LABEL || test->kind != ST_LABEL ||
-        entry->jump_label != test->jump_label || !inl_labels_without_jumps(loop->body, 0))
-        return;
-
-    guard = body_single(test->body);
-    back = guard ? body_single(guard->body) : NULL;
-
-    if (!guard || guard->next || guard->kind != ST_IF || guard->alternate || !back || back->next ||
-        back->kind != ST_GOTO || back->jump_label != loop->jump_label)
-        return;
-
-    entry->kind = ST_WHILE;
-    entry->expression = guard->expression;
-    entry->body = loop->body;
-    entry->jump_label = 0;
-    entry->next = NULL;
-    guard->expression = NULL;
-    loop->body = NULL;
-    free_statements(loop);
-    f->jump_label_count = 0;
-}
-
 static Expr **inl_offset_post_dereference(Expr **at, Symbol *cursor)
 {
     Expr *e = *at;
@@ -495,88 +364,6 @@ static void inl_forward_return_temporary(Function *f)
     free_expression(store);
 }
 
-/* A contiguous set of identical assignment arms can use a single
- * unsigned range test before inlining binds the selector. */
-static void inl_uniform_switch(Statement *s)
-{
-    Expr *control = s->expression, *assignment = NULL, *fallback = NULL;
-    Statement *items = s->body;
-
-    unsigned lo = 65535, hi = 0, count = 0;
-
-    if (!control || !word_integer(control->type) || !items || items->kind != ST_BLOCK || items->next)
-        return;
-
-    for (Statement *item = items->body; item; item = item->next) {
-        Statement *arm = item->body;
-
-        if (item->kind != ST_CASE || !arm || arm->next || arm->kind != ST_EXPR || !arm->expression)
-            return;
-        if (item->is_default) {
-            if (item->next)
-                return;
-
-            fallback = arm->expression;
-            continue;
-        }
-
-        Expr *action = arm->expression;
-
-        if (action->kind != EX_ASSIGN || action->op || action->left->kind != EX_OBJECT ||
-            action->left->symbol->owner != cg.function->id || !action->left->symbol->scope ||
-            volatile_expression(action) || (assignment && !body_equal(action, assignment)) ||
-            !item->next || item->next->kind != ST_BREAK)
-            return;
-
-        assignment = action;
-        unsigned key = item->case_value & 65535;
-
-        if (key < lo)
-            lo = key;
-        if (key > hi)
-            hi = key;
-        if (++count > 64)
-            return;
-
-        item = item->next;
-    }
-
-    if (count < 3 || hi - lo + 1 != count)
-        return;
-
-    Type u = type(TY_INT, 0);
-
-    u.is_unsigned = 1;
-    Expr *index = convert(control, u);
-
-    if (lo) {
-        Expr *offset = new_expr(EX_BINARY, s->location, u);
-
-        offset->op = '-';
-        offset->left = index;
-        offset->right = body_literal(u, lo, s->location);
-        index = offset;
-    }
-
-    Expr *test = new_expr(EX_BINARY, s->location, type(TY_INT, 0));
-
-    test->op = '<';
-    test->left = index;
-    test->right = body_literal(u, count, s->location);
-    s->kind = ST_IF;
-    s->expression = test;
-    s->cases = NULL;
-    s->body = inl_statement(ST_EXPR, assignment->location);
-    s->body->expression = body_clone(assignment);
-
-    if (fallback) {
-        s->alternate = inl_statement(ST_EXPR, fallback->location);
-        s->alternate->expression = body_clone(fallback);
-    }
-
-    free_statements(items);
-}
-
 /* Dead local tables should not make a private, once-called leaf look
  * expensive to clone. A discarded table may expose another dead home. */
 static void inl_prepare_local_tables(Function *f)
@@ -599,7 +386,6 @@ static void inl_prepare_local_tables(Function *f)
 
         if (f->slots < slots) {
             body_drop_unused_homes(f);
-            scalar_propagate(f);
             body_optimize(f);
         }
 
@@ -626,16 +412,12 @@ static void prepare_zir_bodies(Parser *p)
 
                 body_simplify_branches(f->body, f->symbol->type);
                 inl_drop_fallthrough_jumps(f->body, 0);
-                inl_recover_pretested_loop(f);
                 inl_literal_return_labels(f);
 
                 if (f->jump_label_count && inl_labels_without_jumps(f->body, 0)) {
                     inl_labels_without_jumps(f->body, 1);
                     f->jump_label_count = 0;
                 }
-
-                if (!f->jump_label_count && !statement_has_case(f->body))
-                    body_trim_after_exit(f->body);
             }
         }
 
@@ -646,35 +428,13 @@ static void prepare_zir_bodies(Parser *p)
 
                 if (!p->no_inline && !f->symbol->interrupt) {
                     cg.function = f;
-
-                    for (Statement *s = body_single(f->body); s; s = s->next) {
-                        if (s->kind == ST_SWITCH)
-                            inl_uniform_switch(s);
-                    }
-                }
-
-                if (!p->no_inline && !f->symbol->interrupt)
                     inl_forward_return_temporary(f);
-
-                if (!p->no_inline && f->uses_bitfields && !f->uses_wide && !f->symbol->interrupt &&
-                    inl_structured_field_body(f->body) && !volatile_statements(f->body)) {
-                    BodyFacts *facts = allocate(sizeof *facts);
-
-                    cg.function = f;
-                    body_narrow_far_locals(f);
-                    body_flow(f->body, facts);
-                    body_clear(facts);
-                    free(facts);
                 }
             }
         }
 
     if (!p->no_inline && !p->no_body_optimizations)
         for (f = p->functions; f; f = f->next) {
-            if (f->symbol->param_count > 0)
-                inl_drop_final_updates(f);
-
-            inl_guard_final_call(f);
             inl_join_guarded_return(f);
         }
 
@@ -714,7 +474,6 @@ static void prepare_zir_bodies(Parser *p)
                 integer_constant(guarded->expression->right, &bound) &&
                 bound <= FIXED_STORE_TRIPS) {
                 cg.function = f;
-                scalar_propagate(f);
                 body_optimize(f);
                 continue;
             }
@@ -744,7 +503,6 @@ static void prepare_zir_bodies(Parser *p)
             }
 
             cg.function = f;
-            scalar_propagate(f);
             body_optimize(f);
         }
 
@@ -753,7 +511,6 @@ static void prepare_zir_bodies(Parser *p)
 static int prepare_zir_inline_caller(Function *f)
 {
     cg.function = f;
-    scalar_propagate(f);
     body_optimize(f);
     f->frame = f->slots ? f->slots + 4 : 0;
     return 1;

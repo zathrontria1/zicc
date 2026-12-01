@@ -1358,14 +1358,6 @@ static int register_parameter(unsigned index, Type t)
     return index < 2 && !structure_object(value_type(t)) && reg_width(t) == 2;
 }
 
-static int register_argument(Symbol *s, unsigned index, Expr *value)
-{
-    if (s->variadic && index >= (unsigned)s->param_count)
-        return 0;
-
-    return register_parameter(index, value->type);
-}
-
 #include "parser.inc"
 
 /* Volatile accesses are observable even when their result is discarded.
@@ -1554,33 +1546,9 @@ static void reset_compiler_state(void)
     batch_open_deps = NULL;
     batch_open_out = NULL;
     memset(&bank_state, 0, sizeof bank_state);
-    memset(byte_symbols, 0, sizeof byte_symbols);
-    loop_previous = NULL;
-    loop_current = NULL;
     memset(&cg, 0, sizeof cg);
-    memset(&divmod_state, 0, sizeof divmod_state);
-    memset(&dot_state, 0, sizeof dot_state);
-    memset(&lftr_state, 0, sizeof lftr_state);
-    memset(&bound_state, 0, sizeof bound_state);
-    memset(&dp_state, 0, sizeof dp_state);
-    scalar_live_budget = 0;
-    scalar_live_target = NULL;
-    scalar_live_captured = 0;
-    scalar_live_after = 0;
     memset(&inl, 0, sizeof inl);
     dp_summary_count = 0;
-    region_loop = NULL;
-    region_initializers = NULL;
-    memset(region_words, 0, sizeof region_words);
-    memset(region_slots, 0, sizeof region_slots);
-    region_count = 0;
-    memset(region_in, 0, sizeof region_in);
-    memset(region_out, 0, sizeof region_out);
-    region_begin = 0;
-    region_end = 0;
-    region_entered = 0;
-    memset(scalar_skipped, 0, sizeof scalar_skipped);
-    scalar_skipped_count = 0;
     ir_driver_reset_caches();
 }
 
@@ -1669,22 +1637,16 @@ static int compile_one(int argc, char **argv)
             p->no_divmod_reuse = 1;
         else if (!strcmp(argv[i], "--no-register-loops"))
             p->no_register_loops = 1;
-        else if (!strcmp(argv[i], "--no-dp-counters"))
-            p->no_dp_counters = 1;
         else if (!strcmp(argv[i], "--no-dp-homes"))
             p->no_dp_homes = 1;
         else if (!strcmp(argv[i], "--no-stack-frames"))
             p->no_stack_frames = 1;
         else if (!strcmp(argv[i], "--no-line-passes"))
             p->no_line_passes = 1;
-        else if (!strcmp(argv[i], "--no-register-cursors"))
-            p->no_register_cursors = 1;
         else if (!strcmp(argv[i], "--no-dp-summaries"))
             p->no_dp_summaries = 1;
         else if (!strcmp(argv[i], "--no-index-elimination"))
             p->no_index_elimination = 1;
-        else if (!strcmp(argv[i], "--no-region-homes"))
-            p->no_region_homes = 1;
         else if (!strcmp(argv[i], "--no-loop-unroll"))
             p->no_loop_unroll = 1;
         else if (!strcmp(argv[i], "--no-body-optimizations"))
@@ -1695,12 +1657,14 @@ static int compile_one(int argc, char **argv)
             p->no_byte_shuffles = 1;
         else if (!strcmp(argv[i], "--no-store-fusion"))
             p->no_store_fusion = 1;
-        else if (!strcmp(argv[i], "--no-private-regions"))
-            p->no_private_regions = 1;
         else if (!strcmp(argv[i], "--no-value-reuse"))
             p->no_value_reuse = 1;
         else if (!strcmp(argv[i], "--no-inline"))
             p->no_inline = 1;
+        // Switches of retired legacy passes are still accepted so old scripts keep working
+        else if (!strcmp(argv[i], "--no-dp-counters") || !strcmp(argv[i], "--no-register-cursors") ||
+                 !strcmp(argv[i], "--no-region-homes") || !strcmp(argv[i], "--no-private-regions"))
+            continue;
         else if (!strcmp(argv[i], "--c89-keywords"))
             p->c89_keywords = 1;
         else if (!strcmp(argv[i], "--lto"))

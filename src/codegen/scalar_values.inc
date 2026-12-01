@@ -33,19 +33,6 @@ static unsigned scalar_writes(Statement *s, Symbol *v)
     return n;
 }
 
-static int scalar_copy_source(Function *f, Expr *e)
-{
-    if (e->type.array || structure_object(e->type) || volatile_expression(e))
-        return 0;
-    if (e->kind == EX_CAST)
-        return scalar_copy_source(f, e->left);
-    if (e->kind == EX_INT)
-        return 1;
-
-    return e->kind == EX_OBJECT && e->symbol->owner == f->id &&
-           !scalar_writes(f->body, e->symbol) && !loop_escapes(f->body, e->symbol);
-}
-
 static Expr *scalar_clone(Expr *e)
 {
     Expr *copy = allocate(sizeof *copy);
@@ -59,117 +46,6 @@ static Expr *scalar_clone(Expr *e)
         copy->third = scalar_clone(e->third);
 
     return copy;
-}
-
-/* Computed values are forwarded only once, into the next executable consumer.
- * This avoids duplicating work in loops or moving it across calls/stores. */
-static int scalar_computed_source(Function *f, Expr *e)
-{
-    if (e->type.pointers || e->type.array || reg_width(e->type) != 2 ||
-        (e->type.base != TY_INT && e->type.base != TY_CHAR))
-        return 0;
-    if (scalar_copy_source(f, e))
-        return 1;
-    if (e->kind == EX_CAST)
-        return scalar_computed_source(f, e->left);
-    if (e->kind == EX_UNARY && (e->op == '+' || e->op == '-' || e->op == '~'))
-        return scalar_computed_source(f, e->left);
-
-    return e->kind == EX_BINARY && basic_integer_op(e->op) && scalar_computed_source(f, e->left) &&
-           scalar_computed_source(f, e->right);
-}
-
-static int scalar_has_call(Expr *e)
-{
-    unsigned i;
-
-    if (!e)
-        return 0;
-    if (e->kind == EX_CALL)
-        return 1;
-    if (scalar_has_call(e->left) || scalar_has_call(e->right) || scalar_has_call(e->third))
-        return 1;
-
-    for (i = 0; i < e->arg_count; ++i) {
-        if (scalar_has_call(e->args[i]))
-            return 1;
-    }
-
-    return 0;
-}
-
-static int scalar_narrow_use(Expr *e, Symbol *v)
-{
-    if (!e)
-        return 0;
-
-    if (e->kind == EX_CAST && known_integer(e->type) && !e->type.is_bool) {
-        Expr *source = e->left;
-
-        while (source->kind == EX_CAST && !source->type.pointers && source->type.base == TY_LONG) {
-            source = source->left;
-        }
-
-        if (source->kind == EX_OBJECT && source->symbol == v)
-            return 1;
-    }
-
-    return scalar_narrow_use(e->left, v) || scalar_narrow_use(e->right, v) ||
-           scalar_narrow_use(e->third, v);
-}
-
-static int scalar_next_use(Statement *s, Statement *definition, Symbol *v, int *seen,
-                           int movable_load)
-{
-    for (; s; s = s->next) {
-        int found;
-
-        if (s == definition) {
-            *seen = 1;
-            continue;
-        }
-        if (s->kind == ST_EMPTY)
-            continue;
-        if (s->kind == ST_BLOCK) {
-            found = scalar_next_use(s->body, definition, v, seen, movable_load);
-
-            if (found)
-                return found;
-
-            continue;
-        }
-
-        if (*seen) {
-            Expr *use = s->expression;
-
-            if (s->kind != ST_EXPR && s->kind != ST_RETURN && s->kind != ST_IF)
-                return -1;
-            if (movable_load && s->kind == ST_EXPR && use && use->kind == EX_ASSIGN && !use->op &&
-                use->left->kind == EX_OBJECT)
-                use = use->right;
-
-            return expression_references(use, v) == 1 &&
-                           (movable_load ? (!body_effect(use) && scalar_narrow_use(use, v))
-                                         : !scalar_has_call(use))
-                       ? 1
-                       : -1;
-        }
-    }
-
-    return 0;
-}
-
-/* Forward a mutable long load only when the next use drops the high word */
-static int scalar_movable_load(Expr *e)
-{
-    if (volatile_expression(e))
-        return 0;
-
-    while (e->kind == EX_CAST && !e->type.pointers && e->type.base == TY_LONG) {
-        e = e->left;
-    }
-
-    return e->kind == EX_OBJECT && !e->type.pointers && !e->type.array && e->type.base == TY_LONG;
 }
 
 static void scalar_replace_expr(Expr **at, Symbol *v, Expr *value)
@@ -204,104 +80,6 @@ static void scalar_replace(Statement *s, Symbol *v, Expr *value)
         scalar_replace(s->body, v, value);
         scalar_replace(s->alternate, v, value);
     }
-}
-
-/* Straight-line prefix statements that were not propagated. They run before
- * later candidates, so a candidate they reference is not replaced. */
-static Statement *scalar_skipped[64];
-static unsigned scalar_skipped_count;
-
-static int scalar_skipped_reference(Symbol *v)
-{
-    unsigned i;
-
-    for (i = 0; i < scalar_skipped_count; ++i) {
-        if (expression_references(scalar_skipped[i]->expression, v))
-            return 1;
-    }
-
-    return 0;
-}
-
-static int scalar_propagate_prefix(Function *f, Statement *s)
-{
-    unsigned i;
-
-    for (; s; s = s->next) {
-        Expr *e;
-        Symbol *v;
-
-        unsigned offset, bytes;
-        int seen = 0, movable_load = 0;
-
-        if (s->kind == ST_EMPTY)
-            continue;
-        if (s->kind == ST_BLOCK) {
-            if (!scalar_propagate_prefix(f, s->body))
-                return 0;
-
-            continue;
-        }
-        if (s->kind != ST_EXPR || !s->expression)
-            return 0;
-
-        e = s->expression;
-
-        if (e->kind == EX_ASSIGN && !e->op && e->left->kind == EX_OBJECT) {
-            v = e->left->symbol;
-
-            for (i = 0; i < (unsigned)(f->symbol->param_count < 0 ? 0 : f->symbol->param_count);
-                 ++i) {
-                if (v == leaf_parameter(f, i))
-                    break;
-            }
-
-            if (i < (unsigned)(f->symbol->param_count < 0 ? 0 : f->symbol->param_count))
-                v = NULL;
-        } else
-            v = NULL;
-
-        if (!v || v->owner != f->id || v->type.array || structure_object(v->type) ||
-            object_volatile(v->type) || loop_escapes(f->body, v) ||
-            scalar_writes(f->body, v) != 1 || scalar_skipped_reference(v) ||
-            !(scalar_copy_source(f, e->right) ||
-              (statement_references(f->body, v) == 2 &&
-               (scalar_computed_source(f, e->right) ||
-                (movable_load = scalar_movable_load(e->right))) &&
-               scalar_next_use(f->body, s, v, &seen, movable_load) == 1))) {
-            /* An ordinary statement stays in place; the prefix continues */
-            if (scalar_skipped_count == sizeof scalar_skipped / sizeof *scalar_skipped)
-                return 0;
-
-            scalar_skipped[scalar_skipped_count++] = s;
-            continue;
-        }
-
-        /* The prefix dominates every replacement, including nested branches
-         * and loops. Neither the copied source nor destination can alias. */
-        /* Declaration initializers live in nested statement blocks. Earlier
-         * prefix statements have already vanished; replace all remaining uses
-         * outside this definition as well as those in its enclosing block. */
-        s->expression = NULL;
-        scalar_replace(f->body, v, e->right);
-        offset = v->offset;
-        bytes = (width(v->type) + 1) & ~1u;
-
-        for (i = 0; i < cg.parser->symbol_count; ++i) {
-            Symbol *other = &cg.parser->symbols[i];
-
-            if (other->owner == f->id && other->offset > offset)
-                other->offset -= bytes;
-        }
-
-        v->offset = 0;
-        f->slots -= bytes;
-        free_expression(e);
-        s->expression = NULL;
-        s->kind = ST_EMPTY;
-    }
-
-    return 1;
 }
 
 static Symbol *body_rom_home(Expr *e, int address, int64_t *offset);
@@ -359,116 +137,6 @@ static int same_fixed_address(Expr *a, Expr *b)
 
     home = near_object_address(a, &first);
     return home && near_object_address(b, &second) == home && first == second;
-}
-
-static Expr *bit_mask_operand(Expr *e, uint32_t *mask)
-{
-    if (integer_constant(e->right, mask))
-        return e->left;
-    if (integer_constant(e->left, mask))
-        return e->right;
-
-    return NULL;
-}
-
-static void scalar_combine_bit_masks(Expr *e)
-{
-    uint32_t outer, inner, sign, width_mask;
-    Type t = common_type(e->left->type, e->right->type);
-    Expr *nested, *value, *literal;
-
-    if (t.pointers || (t.base != TY_INT && t.base != TY_LONG) || volatile_expression(e))
-        return;
-
-    if (e->op == '+' || e->op == '-') {
-        sign = UINT32_C(1) << (width(t) * 8 - 1);
-        width_mask = sign | (sign - 1);
-
-        if ((integer_constant(e->right, &outer) && (outer & width_mask) == sign) ||
-            (e->op == '+' && integer_constant(e->left, &outer) && (outer & width_mask) == sign))
-            e->op = '^';
-    }
-
-    if (e->op != '&' && e->op != '|' && e->op != '^')
-        return;
-
-    nested = bit_mask_operand(e, &outer);
-
-    if (e->op == '&' && nested && nested->kind == EX_BINARY && nested->op == TOK_SHR &&
-        nested->type.is_unsigned && width(nested->type) == width(t) &&
-        integer_constant(nested->right, &inner) && inner < 8 * width(t)) {
-        uint32_t possible = UINT32_MAX >> (32 - 8 * width(t) + inner);
-
-        if ((outer & possible) == possible) {
-            Location location = e->location;
-
-            free_expression(nested == e->left ? e->right : e->left);
-            value = convert(nested, e->type);
-            *e = *value;
-            e->location = location;
-            free(value);
-            return;
-        }
-    }
-
-    if (e->op == '&' && nested && nested->kind == EX_BINARY &&
-        (nested->op == '^' || nested->op == '|') && nested->type.base == TY_LONG &&
-        !nested->type.pointers && t.base == TY_LONG && outer <= 65535u) {
-        Type word = type(TY_INT, 0);
-        Expr *low = new_expr(EX_BINARY, e->location, word);
-
-        word.is_unsigned = 1;
-        nested->type = low->type = word;
-        nested->left = convert(nested->left, word);
-        nested->right = convert(nested->right, word);
-        low->op = '&';
-        low->left = nested;
-        low->right = convert(nested == e->left ? e->right : e->left, word);
-        value = convert(low, e->type);
-        *e = *value;
-        free(value);
-        return;
-    }
-
-    if (!nested || nested->kind != EX_BINARY || nested->op != e->op ||
-        width(nested->type) != width(t) || (value = bit_mask_operand(nested, &inner)) == NULL)
-        return;
-
-    literal = nested->left == value ? nested->right : nested->left;
-
-    if (e->left == nested)
-        free_expression(e->right);
-    else
-        free_expression(e->left);
-
-    free_expression(literal);
-    free(nested);
-    e->left = value;
-    e->right = new_expr(EX_INT, e->location, t);
-    e->right->value = initializer_cast(e->op == '&'   ? outer & inner
-                                       : e->op == '|' ? outer | inner
-                                                      : outer ^ inner,
-                                       t);
-}
-
-static void scalar_complement_mask(Expr *e)
-{
-    Expr * xor = e->left, *value;
-    uint32_t mask;
-    Type t = e->type;
-
-    if (e->op != '~' || t.pointers || (t.base != TY_INT && t.base != TY_LONG) ||
-        volatile_expression(e) || xor->kind != EX_BINARY || xor->op != '^' ||
-        width(xor->type) != width(t) || !(value = bit_mask_operand(xor, &mask)))
-        return;
-
-    free_expression(xor->left == value ? xor->right : xor->left);
-    free(xor);
-    e->kind = EX_BINARY;
-    e->op = '^';
-    e->left = value;
-    e->right = new_expr(EX_INT, e->location, t);
-    e->right->value = initializer_cast(~mask, t);
 }
 
 static int scalar_literal_truth(Expr *e)
@@ -1036,8 +704,6 @@ static void scalar_refold_expr(Expr *e)
                 }
             }
 
-            scalar_combine_bit_masks(e);
-
             if (e->kind == EX_BINARY && (e->op == '-' || e->op == '^') &&
                 e->left->kind == EX_OBJECT && e->right->kind == EX_OBJECT &&
                 e->left->symbol == e->right->symbol && same_type(e->left->type, e->right->type) &&
@@ -1208,10 +874,6 @@ static void scalar_refold_expr(Expr *e)
         free(sequence);
         return;
     }
-
-    if (e->kind == EX_UNARY && !cg.parser->no_body_optimizations &&
-        !cg.parser->no_strength_reduction)
-        scalar_complement_mask(e);
 
     if (e->kind == EX_CHOOSE && (taken = scalar_literal_truth(e->left)) >= 0) {
         Expr *chosen = taken ? e->right : e->third;
@@ -1407,13 +1069,6 @@ static void scalar_refold(Statement *s)
         scalar_refold(s->body);
         scalar_refold(s->alternate);
     }
-}
-
-static void scalar_propagate(Function *f)
-{
-    scalar_skipped_count = 0;
-    scalar_propagate_prefix(f, f->body);
-    scalar_refold(f->body);
 }
 
 /* General scalar leaves use the public inputs directly or invocation-owned

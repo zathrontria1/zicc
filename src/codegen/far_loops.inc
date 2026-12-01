@@ -30,7 +30,7 @@ static int far_leaf_plan(Function *f, FarLeafPlan *plan)
 
     if (cg.parser->no_register_loops || !strcmp(f->symbol->name, "main") ||
         f->symbol->param_count < 0 || reg_width(f->symbol->type) != 2 ||
-        f->symbol->type.base == TY_FLOAT || cg.cursor_count || divmod_state.count)
+        f->symbol->type.base == TY_FLOAT)
         return 0;
     if (!loop_flatten(f->body, statements, &count))
         return 0;
