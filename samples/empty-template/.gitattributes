@@ -6,10 +6,7 @@
 
 # Generated and authored binaries must never undergo text conversion
 *.bin binary
-*.cgr binary
 *.chr binary
-*.col binary
 *.dbg binary
-*.mpd binary
 *.png binary
 *.sfc binary
