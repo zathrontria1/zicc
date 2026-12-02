@@ -178,6 +178,36 @@ __noinline void volatile_pair_clear(volatile uint16_t *p, unsigned count)
     }
 }
 
+__noinline void dom_switch_clear(uint16_t *p, unsigned count)
+{
+    p[0] = 0;
+    p[8] = 0;
+
+    switch (count) {
+    case 4: p[3] = 0; p[11] = 0;
+    case 3: p[2] = 0; p[10] = 0;
+    case 2: p[1] = 0; p[9] = 0;
+    }
+}
+
+__noinline void sibling_branch_clear(uint16_t *p, unsigned cond)
+{
+    if (cond) {
+        p[0] = 0;
+    } else {
+        p[8] = 0;
+    }
+}
+
+__noinline void volatile_dom_clear(volatile uint16_t *p, unsigned cond)
+{
+    p[0] = 0;
+
+    if (cond) {
+        p[8] = 0;
+    }
+}
+
 __noinline int check_object_folds(void)
 {
     actors[2].kind = 9;
@@ -233,6 +263,33 @@ __noinline int check_object_folds(void)
 
     if (glyph_rows[16] != 0 || glyph_rows[24] != 0) {
         return 8;
+    }
+
+    for (unsigned i = 0; i < 32; ++i) {
+        glyph_rows[i] = 0x55AAU;
+    }
+
+    dom_switch_clear(glyph_rows + 16, 4);
+
+    if (glyph_rows[16] != 0 || glyph_rows[19] != 0 || glyph_rows[20] != 0x55AAU ||
+        glyph_rows[24] != 0 || glyph_rows[27] != 0 || glyph_rows[28] != 0x55AAU) {
+        return 9;
+    }
+
+    glyph_rows[16] = 0x1111U;
+    glyph_rows[24] = 0x2222U;
+    sibling_branch_clear(glyph_rows + 16, 0);
+
+    if (glyph_rows[16] != 0x1111U || glyph_rows[24] != 0) {
+        return 10;
+    }
+
+    glyph_rows[16] = 0x3333U;
+    glyph_rows[24] = 0x4444U;
+    volatile_dom_clear(glyph_rows + 16, 1);
+
+    if (glyph_rows[16] != 0 || glyph_rows[24] != 0) {
+        return 11;
     }
 
     return 0;
@@ -405,6 +462,15 @@ def main():
    assert 'adc #$0010' not in mask_text, mask_text
 
    assert 'stz a:$0010,x' not in body(assembly, 'volatile_pair_clear')
+
+   dom_text = body(assembly, 'dom_switch_clear')
+   assert 'stz a:$0006,x' in dom_text, dom_text
+   assert 'stz a:$0016,x' in dom_text, dom_text
+   assert 'adc #$0006' not in dom_text, dom_text
+   assert 'adc #$0016' not in dom_text, dom_text
+
+   assert 'stz a:$0010,x' not in body(assembly, 'sibling_branch_clear')
+   assert 'stz a:$0010,x' not in body(assembly, 'volatile_dom_clear')
 
    for fn in ('unknown_origin', 'signed_back'):
     assert 'a:$0000,' in body(assembly, fn), fn

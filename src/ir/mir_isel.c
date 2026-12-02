@@ -5511,6 +5511,24 @@ static int near_ptr_only_mem_uses(const IrFunc *f, const IrInst *consumer, IrVal
     return mem_uses == v->use_count;
 }
 
+static int near_ptr_dereferenced_in_block(const IrBlock *block, const IrInst *stop, IrValId base,
+                                          int require_declared_array)
+{
+    if (!block) {
+        return 0;
+    }
+
+    for (const IrInst *inst = block->first; inst && inst != stop; inst = inst->next) {
+        if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->ops[0] == base &&
+            !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) &&
+            (!require_declared_array || inst->u.mem.declared_array_element)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 static int near_ptr_dereferenced_before(const IrFunc *f, const IrInst *consumer, IrValId base,
                                         int require_declared_array)
 {
@@ -5522,10 +5540,30 @@ static int near_ptr_dereferenced_before(const IrFunc *f, const IrInst *consumer,
 
     block = f->blocks[consumer->block_id];
 
-    for (const IrInst *inst = block->first; inst && inst != consumer; inst = inst->next) {
-        if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->ops[0] == base &&
-            !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) &&
-            (!require_declared_array || inst->u.mem.declared_array_element)) {
+    if (near_ptr_dereferenced_in_block(block, consumer, base, require_declared_array)) {
+        return 1;
+    }
+
+    // Check dominating blocks (entry block 0 dominates every reachable block)
+    if (f->dom_valid) {
+        IrBlockId dom_id = block->idom;
+
+        for (unsigned steps = 0u; steps < 8u && dom_id != IR_BLOCK_NONE &&
+             dom_id < f->block_count && dom_id != block->id; ++steps) {
+            const IrBlock *dom = f->blocks[dom_id];
+
+            if (near_ptr_dereferenced_in_block(dom, NULL, base, require_declared_array)) {
+                return 1;
+            }
+
+            if (!dom || dom->idom == dom_id) {
+                break;
+            }
+
+            dom_id = dom->idom;
+        }
+    } else if (consumer->block_id != 0u) {
+        if (near_ptr_dereferenced_in_block(f->blocks[0], NULL, base, require_declared_array)) {
             return 1;
         }
     }
@@ -5952,7 +5990,7 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
             offsets_fit = upper + (uint32_t)extra_off + access_bytes <= 65536u;
         }
 
-        // A prior dereference of the base in the same block proves both accesses stay in bank $7E
+        // A prior dereference of the base in the same or a dominating block proves both accesses stay in bank $7E
         if (!offsets_fit && extra_off > 0 && consumer && access &&
             !(access->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) &&
             near_ptr_only_mem_uses(ic->ir, consumer, ptr)) {
