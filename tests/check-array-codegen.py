@@ -447,7 +447,7 @@ def main():
   part=transfers.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]
   assert re.search(r'lda [az]:\$[0-9A-F]+,x\n    asl a\n    sta .*\n    lda [az]:\$[0-9A-F]+,x\n    rol a\n    sta ',part),part
  pair=transfers.split('\ndouble_pair:\n',1)[1].split('__size_double_pair',1)[0]
- assert pair.count('    asl a:$0000,x\n    rol a:$0002,x\n')==2,pair
+ assert len(re.findall(r'    asl a:\$(?:0000|0004),x\n    rol a:\$(?:0002|0006),x\n',pair))==2,pair
  subscript=(OUT/'assigned_subscript.s').read_text()
  for name in ('private_index','folded_updates'):
   assigned=subscript.split('\n'+name+':\n',1)[1].split('__size_'+name,1)[0]

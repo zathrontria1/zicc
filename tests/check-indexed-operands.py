@@ -146,6 +146,38 @@ __noinline uint8_t wrapped_index(unsigned k)
     return wrap_bytes[(uint16_t)(k + 40U)];
 }
 
+__noinline void strided_clear_loop(unsigned offset, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i, ++offset) {
+        glyph_rows[offset] = 0;
+        glyph_rows[offset + 8] = 0;
+    }
+}
+
+__noinline void strided_mask_loop(unsigned offset, unsigned count, uint16_t mask)
+{
+    for (unsigned i = 0; i < count; ++i, ++offset) {
+        glyph_rows[offset] &= mask;
+        glyph_rows[offset + 8] &= mask;
+    }
+}
+
+__noinline void ptr_pair_clear(uint16_t *p, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i, ++p) {
+        p[0] = 0;
+        p[8] = 0;
+    }
+}
+
+__noinline void volatile_pair_clear(volatile uint16_t *p, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i, ++p) {
+        p[0] = 0;
+        p[8] = 0;
+    }
+}
+
 __noinline int check_object_folds(void)
 {
     actors[2].kind = 9;
@@ -166,7 +198,44 @@ __noinline int check_object_folds(void)
     if (wrapped_index(65530U) != 77)
         return 3;
 
-    return unknown_origin(glyph_rows + 1, 7) != 0x30;
+    if (unknown_origin(glyph_rows + 1, 7) != 0x30)
+        return 4;
+
+    for (unsigned i = 0; i < 32; ++i) {
+        glyph_rows[i] = 0x55AAU;
+    }
+
+    strided_clear_loop(2, 3);
+
+    if (glyph_rows[1] != 0x55AAU || glyph_rows[2] != 0 || glyph_rows[4] != 0 ||
+        glyph_rows[5] != 0x55AAU || glyph_rows[10] != 0 || glyph_rows[12] != 0 ||
+        glyph_rows[13] != 0x55AAU) {
+        return 5;
+    }
+
+    strided_mask_loop(16, 2, 0x0F0FU);
+
+    if (glyph_rows[15] != 0x55AAU || glyph_rows[16] != 0x050AU || glyph_rows[17] != 0x050AU ||
+        glyph_rows[18] != 0x55AAU || glyph_rows[24] != 0x050AU || glyph_rows[25] != 0x050AU ||
+        glyph_rows[26] != 0x55AAU) {
+        return 6;
+    }
+
+    ptr_pair_clear(glyph_rows + 16, 2);
+
+    if (glyph_rows[16] != 0 || glyph_rows[17] != 0 || glyph_rows[24] != 0 || glyph_rows[25] != 0) {
+        return 7;
+    }
+
+    glyph_rows[16] = 0x1234U;
+    glyph_rows[24] = 0x5678U;
+    volatile_pair_clear(glyph_rows + 16, 1);
+
+    if (glyph_rows[16] != 0 || glyph_rows[24] != 0) {
+        return 8;
+    }
+
+    return 0;
 }
 extern uint16_t cursor_positions[4], cursor_ages[4], cursor_velocities[4];
 uint16_t *volatile cursor_end_pointer;
@@ -322,6 +391,20 @@ def main():
    assert 'a:.loword(group+$0002),x' in body(assembly, 'gather')
 
    assert 'wrap_bytes+$0028),x' not in body(assembly, 'wrapped_index')
+
+   for fn in ('strided_clear_loop', 'ptr_pair_clear'):
+    text = body(assembly, fn)
+    assert 'stz a:$0010,x' in text, fn + '\n' + text
+    assert 'dey' in text, fn + '\n' + text
+    assert 'adc #$0010' not in text, fn + '\n' + text
+
+   mask_text = body(assembly, 'strided_mask_loop')
+   assert 'and a:$0010,x' in mask_text, mask_text
+   assert 'sta a:$0010,x' in mask_text, mask_text
+   assert 'dey' in mask_text, mask_text
+   assert 'adc #$0010' not in mask_text, mask_text
+
+   assert 'stz a:$0010,x' not in body(assembly, 'volatile_pair_clear')
 
    for fn in ('unknown_origin', 'signed_back'):
     assert 'a:$0000,' in body(assembly, fn), fn

@@ -915,6 +915,22 @@ static void lower_discarded_expr(LowerCtx *lc, Expr *e)
     lower_expr(lc, e);
 }
 
+static int is_declared_array_deref(const Expr *lhs, const IrInst *def, uint32_t mflags)
+{
+    const Expr *address;
+
+    if (mflags || !lhs || lhs->kind != EX_DEREF || !lhs->left) {
+        return 0;
+    }
+
+    address = lhs->left;
+
+    return address->kind == EX_BINARY && address->op == '+' &&
+           address->left && address->left->kind == EX_OBJECT && address->left->type.array &&
+           def && def->op == IR_PTR_ADD &&
+           (def->addr_space == AS_NEAR || def->addr_space == AS_ROM);
+}
+
 static IrValId lower_assign(LowerCtx *lc, Expr *e)
 {
     // Aggregate struct/union copy assignment
@@ -1024,6 +1040,14 @@ static IrValId lower_assign(LowerCtx *lc, Expr *e)
             }
         }
 
+        int declared_array = 0;
+
+        if (is_local_slot) {
+            // Already resolved to local slot
+        } else {
+            declared_array = is_declared_array_deref(e->left, lc->ir->values[addr].def_inst, mem_flags);
+        }
+
         if (!e->op) {
             rhs_val = lower_expr(lc, e->right);
 
@@ -1039,8 +1063,14 @@ static IrValId lower_assign(LowerCtx *lc, Expr *e)
                 lhs_val = ir_build_slot_load(lc->ir, lc->cur, dst_type, dst_as,
                                              sid, 0, mem_flags)->result;
             } else {
-                lhs_val = ir_build_load(lc->ir, lc->cur, dst_type, dst_as, addr, mem_as, mem_flags,
-                                        (uint8_t)ir_type_bytes(dst_type))->result;
+                IrInst *load = ir_build_load(lc->ir, lc->cur, dst_type, dst_as, addr, mem_as, mem_flags,
+                                             (uint8_t)ir_type_bytes(dst_type));
+
+                if (declared_array) {
+                    load->u.mem.declared_array_element = 1;
+                }
+
+                lhs_val = load->result;
             }
 
             rhs_val = lower_expr(lc, e->right);
@@ -1081,8 +1111,12 @@ static IrValId lower_assign(LowerCtx *lc, Expr *e)
         if (is_local_slot) {
             ir_build_slot_store(lc->ir, lc->cur, sid, 0, result_val, mem_flags);
         } else {
-            ir_build_store(lc->ir, lc->cur, addr, result_val, mem_as, mem_flags,
-                           (uint8_t)ir_type_bytes(dst_type));
+            IrInst *store = ir_build_store(lc->ir, lc->cur, addr, result_val, mem_as, mem_flags,
+                                           (uint8_t)ir_type_bytes(dst_type));
+
+            if (declared_array) {
+                store->u.mem.declared_array_element = 1;
+            }
         }
 
         return result_val;

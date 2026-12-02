@@ -106,7 +106,10 @@ def check_ir_cursor(name, pair):
         return
     else:
         stride = 6 if name.endswith('_six') else 8
-        assert f'adc #${stride:04X}' in body(assembly, 'run'), name
+        run_body = body(assembly, 'run')
+        folded = (f'lda a:${stride:04X},x' in run_body and
+                  f'lda a:${stride * 2:04X},x' in run_body)
+        assert f'adc #${stride:04X}' in run_body or folded, name
 
     assert pair['on']['master_clocks'] <= pair['off']['master_clocks'], name
 

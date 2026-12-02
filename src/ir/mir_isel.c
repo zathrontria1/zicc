@@ -5482,6 +5482,150 @@ static int shared_local_address_pair(const IrValue *value)
     return 0;
 }
 
+static int near_ptr_only_mem_uses(const IrFunc *f, const IrInst *consumer, IrValId ptr)
+{
+    const IrValue *v;
+    const IrBlock *block;
+    uint32_t mem_uses = 0u;
+
+    if (!f || !consumer || ptr == IR_VAL_NONE || ptr >= f->value_count ||
+        consumer->block_id >= f->block_count) {
+        return 0;
+    }
+
+    v = &f->values[ptr];
+
+    if (v->use_count == 1u) {
+        return 1;
+    }
+
+    block = f->blocks[consumer->block_id];
+
+    for (const IrInst *inst = block->first; inst; inst = inst->next) {
+        if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->ops[0] == ptr &&
+            !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
+            ++mem_uses;
+        }
+    }
+
+    return mem_uses == v->use_count;
+}
+
+static int near_ptr_dereferenced_before(const IrFunc *f, const IrInst *consumer, IrValId base,
+                                        int require_declared_array)
+{
+    const IrBlock *block;
+
+    if (!f || !consumer || base == IR_VAL_NONE || consumer->block_id >= f->block_count) {
+        return 0;
+    }
+
+    block = f->blocks[consumer->block_id];
+
+    for (const IrInst *inst = block->first; inst && inst != consumer; inst = inst->next) {
+        if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->ops[0] == base &&
+            !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) &&
+            (!require_declared_array || inst->u.mem.declared_array_element)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static uint32_t near_ptr_declared_array_size(const IselCtx *ic, IrValId base)
+{
+    const IrFunc *f = ic->ir;
+    IrValId cur = base;
+
+    if (!ic->parser || !f) {
+        return 0u;
+    }
+
+    for (unsigned steps = 0u; steps < 6u && cur != IR_VAL_NONE && cur < f->value_count; ++steps) {
+        const IrValue *v = &f->values[cur];
+
+        if (v->is_param) {
+            const IrBlock *block = v->def_block < f->block_count ? f->blocks[v->def_block] : NULL;
+            uint32_t param_index = v->def_param_index;
+            IrValId init_val = IR_VAL_NONE;
+            int found_init = 0;
+
+            if (!block || param_index >= block->param_count) {
+                return 0u;
+            }
+
+            // Follow a loop pointer cursor back to its single entry address
+            for (uint32_t p = 0u; p < block->pred_count; ++p) {
+                const IrBlock *pred = f->blocks[block->preds[p]];
+                const IrInst *term = pred ? pred->last : NULL;
+                IrValId arg = IR_VAL_NONE;
+
+                if (!term) {
+                    return 0u;
+                }
+
+                if (term->op == IR_BR && term->u.br.target == block->id &&
+                    param_index < term->u.br.args.count) {
+                    arg = term->u.br.args.items[param_index];
+                } else if (term->op == IR_COND_BR) {
+                    if (term->u.cond_br.true_target == block->id &&
+                        param_index < term->u.cond_br.true_args.count) {
+                        arg = term->u.cond_br.true_args.items[param_index];
+                    } else if (term->u.cond_br.false_target == block->id &&
+                               param_index < term->u.cond_br.false_args.count) {
+                        arg = term->u.cond_br.false_args.items[param_index];
+                    }
+                }
+
+                if (arg == IR_VAL_NONE) {
+                    return 0u;
+                }
+
+                // Skip the loop back-edge step that advances this cursor
+                if (arg < f->value_count && !f->values[arg].is_param &&
+                    f->values[arg].def_inst && f->values[arg].def_inst->op == IR_PTR_ADD &&
+                    f->values[arg].def_inst->ops[0] == cur) {
+                    continue;
+                }
+
+                if (found_init && init_val != arg) {
+                    return 0u;
+                }
+
+                init_val = arg;
+                found_init = 1;
+            }
+
+            if (!found_init) {
+                return 0u;
+            }
+
+            cur = init_val;
+            continue;
+        }
+
+        if (!v->def_inst) {
+            return 0u;
+        }
+
+        if (v->def_inst->op == IR_PTR_ADD) {
+            cur = v->def_inst->ops[0];
+            continue;
+        }
+
+        if (v->def_inst->op == IR_SYM_ADDR && !v->def_inst->u.sym.is_func_adapter &&
+            v->def_inst->u.sym.sym && v->def_inst->u.sym.sym->type.array &&
+            v->def_inst->addr_space != AS_FAR) {
+            return ast_type_width(ic->parser, v->def_inst->u.sym.sym->type);
+        }
+
+        return 0u;
+    }
+
+    return 0u;
+}
+
 static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32_t access_bytes,
                                           const IrInst *consumer, const IrInst *access, AddrTile *out)
 {
@@ -5489,6 +5633,7 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
     int is_far = (pval->type == IR_PTR24);
     int32_t extra_off = 0;
     int offsets_in_object = 1;
+    int peeled_index_wrap = 0;
     IrValId cur = ptr;
     char dp_name[140];
     int dp_far = 0;
@@ -5522,6 +5667,10 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
             if (next_off >= 0 && next_off <= 0xFFF0) {
                 if (!(v->def_inst->u.ptr_add.flags & IR_MEM_NOWRAP)) {
                     offsets_in_object = 0;
+                }
+
+                if (v->def_inst->u.ptr_add.flags & IR_MEM_INDEX_WRAP) {
+                    peeled_index_wrap = 1;
                 }
 
                 extra_off = (int32_t)next_off;
@@ -5801,6 +5950,21 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
             uint64_t upper = unsigned_max_at(ic, cur, consumer->block_id);
 
             offsets_fit = upper + (uint32_t)extra_off + access_bytes <= 65536u;
+        }
+
+        // A prior dereference of the base in the same block proves both accesses stay in bank $7E
+        if (!offsets_fit && extra_off > 0 && consumer && access &&
+            !(access->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) &&
+            near_ptr_only_mem_uses(ic->ir, consumer, ptr)) {
+            if (!peeled_index_wrap) {
+                offsets_fit = near_ptr_dereferenced_before(ic->ir, consumer, cur, 0);
+            } else if (access->u.mem.declared_array_element &&
+                       near_ptr_dereferenced_before(ic->ir, consumer, cur, 1)) {
+                uint32_t obj_size = near_ptr_declared_array_size(ic, cur);
+
+                offsets_fit = obj_size > 0u &&
+                              (uint64_t)obj_size + (uint32_t)extra_off <= 65536u;
+            }
         }
 
         out->kind = ADDR_TILE_NEAR_PTR;
