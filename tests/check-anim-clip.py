@@ -20,8 +20,9 @@ support.OUT = OUT
 
 SOURCE = (ROOT / 'tests/anim_clip_cases.c').read_text()
 
-# Adding the clips pointer's low word is the last step of building one far clip address
-BUILD = r'^    adc \d+,s$'
+# Count both a computed far address and a base staged for an indexed load
+BUILD = (r'^(?:    adc \d+,s$|'
+         r'    lda \d+,s\n    sta z:__arith_lhs\n    lda \d+,s\n    sta z:__arith_lhs\+2$)')
 
 
 def body(assembly, name):

@@ -9073,6 +9073,85 @@ static int drop_loop_stores_overwritten_at_exit(GvnCtx *gc)
     return changed;
 }
 
+static int specialize_two_pred_shifts(IrFunc *f)
+{
+    int changed = 0;
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *b = f->blocks[bi];
+
+        if (b->pred_count != 2u || b->loop_depth != 0u) {
+            continue;
+        }
+
+        IrBlock *p0 = f->blocks[b->preds[0]];
+        IrBlock *p1 = f->blocks[b->preds[1]];
+
+        if (!p0->last || p0->last->op != IR_BR || p0->last->u.br.target != b->id ||
+            !p1->last || p1->last->op != IR_BR || p1->last->u.br.target != b->id ||
+            p0 == b || p1 == b) {
+            continue;
+        }
+
+        for (IrInst *inst = b->first; inst; ) {
+            IrInst *next = inst->next;
+
+            if ((inst->op == IR_SHL || inst->op == IR_LSHR || inst->op == IR_ASHR) &&
+                inst->op_count == 2u && ir_type_bytes(inst->type) == 2u) {
+                IrValId lhs = inst->ops[0];
+                IrValId rhs = inst->ops[1];
+                const IrValue *rv = (rhs < f->value_count) ? &f->values[rhs] : NULL;
+
+                if (rv && rv->is_param && rv->def_block == b->id && rv->use_count == 1u) {
+                    uint32_t pi = rv->def_param_index;
+                    uint64_t c0 = 0;
+                    uint64_t c1 = 0;
+
+                    if (pi < p0->last->u.br.args.count && pi < p1->last->u.br.args.count &&
+                        is_const_val(f, p0->last->u.br.args.items[pi], &c0) && c0 < 16u &&
+                        is_const_val(f, p1->last->u.br.args.items[pi], &c1) && c1 < 16u) {
+                        const IrValue *lv = (lhs < f->value_count) ? &f->values[lhs] : NULL;
+                        int lhs_ok = lv && (lv->is_param
+                            ? (lv->def_block != b->id)
+                            : (lv->def_inst && (lv->def_inst->op == IR_CONST ||
+                               lv->def_block != b->id)));
+
+                        if (lhs_ok) {
+                            IrInst *k0 = insert_const_before(f, p0, p0->last, f->values[rhs].type, c0);
+                            IrInst *s0 = ir_inst_create(f, inst->op, inst->type, AS_NONE);
+                            IrInst *k1 = insert_const_before(f, p1, p1->last, f->values[rhs].type, c1);
+                            IrInst *s1 = ir_inst_create(f, inst->op, inst->type, AS_NONE);
+                            IrValId merged = ir_block_add_param(f, b, inst->type, AS_NONE);
+
+                            s0->op_count = 2u;
+                            s0->ops[0] = lhs;
+                            s0->ops[1] = k0->result;
+                            ir_block_insert_before(p0, p0->last, s0);
+                            f->values[s0->result].def_block = p0->id;
+
+                            s1->op_count = 2u;
+                            s1->ops[0] = lhs;
+                            s1->ops[1] = k1->result;
+                            ir_block_insert_before(p1, p1->last, s1);
+                            f->values[s1->result].def_block = p1->id;
+
+                            ir_vallist_push(f, &p0->last->u.br.args, s0->result);
+                            ir_vallist_push(f, &p1->last->u.br.args, s1->result);
+                            ir_func_replace_all_uses(f, inst->result, merged);
+                            ir_block_remove(b, inst);
+                            changed = 1;
+                        }
+                    }
+                }
+            }
+
+            inst = next;
+        }
+    }
+
+    return changed;
+}
+
 int ir_gvn_optimize(IrFunc *f, const Parser *p)
 {
     GvnCtx gc;
@@ -9454,6 +9533,7 @@ int ir_gvn_optimize(IrFunc *f, const Parser *p)
 
     if (!p || (!p->no_value_reuse && !p->no_body_optimizations)) {
         alg_changed |= drop_loop_stores_overwritten_at_exit(&gc);
+        alg_changed |= specialize_two_pred_shifts(f);
     }
 
     if (alg_changed || gc.changed) {

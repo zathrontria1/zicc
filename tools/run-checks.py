@@ -57,6 +57,7 @@ SUITES = [
     ('codegen-optimizations', []),
     ('correlated-branches', []),
     ('opt-flags', []),
+    ('overlay-codegen', []),
     ('ir', []),
 ]
 
