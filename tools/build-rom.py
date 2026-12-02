@@ -51,7 +51,7 @@ LINK_SYMBOLS |= {f'__{name}_{suffix}__' for name in ('ZEROPAGE', 'DP_SCRATCH', '
                  for suffix in ('RUN', 'SIZE')}
 LINK_SYMBOLS |= cartridge_sram.LINK_SYMBOLS
 FAR_LIBRARY = {
-    'far-memory.c': ('far_memcpy', 'far_memmove', 'far_memset'),
+    'far-memory.s': ('far_memcpy', 'far_memmove', 'far_memset'),
     'far-heap.s': ('far_heap_init', 'far_malloc', 'far_calloc', 'far_realloc', 'far_free'),
 }
 
@@ -785,7 +785,7 @@ def runtime_long(text, source):
         text = 'MATH_RETURN_EXTRA=1\n' + text
     if source.parent.name in {'strings', 'bitops'} or source.stem in {
         'sprintf', 'qsort', 'bsearch', 'strtoint', 'strto64', 'strcmp',
-        'abs', 'labs', 'fabs', 'fabsf', 'ldexp', 'ldexpf', 'sram',
+        'abs', 'labs', 'fabs', 'fabsf', 'ldexp', 'ldexpf', 'sram', 'far-memory',
     }:
         text = 'LIBC_RETURN_EXTRA=1\n' + text
     # Only caller-owned argument offsets change. Local stack saves and the
@@ -1329,6 +1329,7 @@ def build_image(args, output, log):
                          ['startup', 'vectors', 'rom_header', 'nmi', 'nmi-bank', 'clock', 'clock_rate', 'dp-scratch',
                           'malloc', 'free', 'strcpy', 'strcmp', 'memcpy', 'memcpy-near', 'memset', 'memmove',
                           'terminate', 'sprintf', 'fabs', 'fabsf', 'ldexp', 'ldexpf', 'errno', 'sram']]
+        runtime_paths += [ROOT / 'runtime' / file for file in FAR_LIBRARY]
         runtime_paths += sorted((ROOT / 'runtime/integers').glob('*.s'))
         runtime_paths += sorted((ROOT / 'runtime/conversions').glob('*.s'))
         runtime_paths += sorted((ROOT / 'runtime/math').glob('*.s'))
@@ -1365,9 +1366,6 @@ def build_image(args, output, log):
                 runtime_exports[p] = exports
                 for symbol in exports:
                     runtime_providers.setdefault(symbol, []).append(p)
-        for file, names in FAR_LIBRARY.items():
-            for name in names:
-                runtime_providers[name] = [ROOT / 'runtime' / file]
         runtime_symbols = set(runtime_providers)
         cached_manifest = (runtime_paths, runtime_texts, runtime_exports, runtime_providers, runtime_symbols)
         _RUNTIME_MANIFEST_CACHE[manifest_key] = cached_manifest
@@ -1375,7 +1373,6 @@ def build_image(args, output, log):
         runtime_paths, runtime_texts, runtime_exports, runtime_providers, runtime_symbols = cached_manifest
     input_copy = evidence/'input.bin'
     input_copy.write_bytes(args.input.read_bytes().replace(b'\r\n', b'\n') if args.input else b'')
-    far_import = re.compile(r'\b(?:' + '|'.join(name for names in FAR_LIBRARY.values() for name in names) + r')\b')
     compile_cache = getattr(args, 'compile_cache', None) if not args.lto else None
     cache_dir = compile_cache.resolve() if compile_cache else None
     compile_dependencies = {}
@@ -1487,17 +1484,6 @@ def build_image(args, output, log):
                     inputs.append((source, owner, ident, long_return, text, resources))
                 if compile_errors:
                     raise RuntimeError('\n'.join(compile_errors))
-                if any(far_import.search(text) for _, owner, _, _, text, _ in inputs if owner == 'application'):
-                    for file in FAR_LIBRARY:
-                        source = ROOT / 'runtime' / file
-                        ident = f'{len(inputs)}_' + source.stem.replace('-', '_')
-                        long_return = stage >= 3
-                        if source.suffix == '.c':
-                            flags = ['--long-return'] if long_return else []
-                            text, _ = compile_unit(source, directory / (ident + '.s'), flags, cache_dir, stage, show, log)
-                        else:
-                            text = source.read_text()
-                        inputs.append((source, 'runtime', ident, long_return, text, set()))
                 if can_prove_rounding:
                     inputs = specialize_default_rounding(inputs, application_compiles, runtime_providers,
                                                          directory, cache_dir, stage, show, log)
@@ -1547,10 +1533,6 @@ def build_image(args, output, log):
                             unit_exports = _parse_exports(text)
                         for sym in unit_exports:
                             pending_by_symbol.setdefault(sym, []).append(idx)
-                        for file, names in FAR_LIBRARY.items():
-                            if source == ROOT / 'runtime' / file:
-                                for sym in names:
-                                    pending_by_symbol.setdefault(sym, []).append(idx)
 
                 if len(eager_units) >= 2:
                     workers = min(len(eager_units), max(4, (os.cpu_count() or 1) - 2))

@@ -4,7 +4,7 @@
 .a16
 .i16
 .export memory_preserve, __vector_nmi
-.import memcpy, memset, memmove
+.import memcpy, memset, memmove, far_memcpy, far_memmove, far_memset
 .segment "BSS"
 saved_sp: .res 2
 nmi_count: .res 2
@@ -84,6 +84,40 @@ memory_preserve:
         plx
         check
     .endrepeat
+    ; Far calls preserve the same machine state and return a padded far pointer
+    .repeat 3, count
+        pea 0
+        pea count
+        pea $007E
+        pea .loword(buffer)
+        lda #$12A5
+        jsr .loword(far_memset)
+        cpx #$007E
+        require_equal
+        .repeat 4
+            plx
+        .endrepeat
+        check
+        .repeat 2, moving
+            pea 0
+            pea count
+            pea .bankbyte(text)
+            pea .loword(text)
+            pea $007E
+            pea .loword(buffer)
+            .if moving
+                jsr .loword(far_memmove)
+            .else
+                jsr .loword(far_memcpy)
+            .endif
+            cpx #$007E
+            require_equal
+            .repeat 6
+                plx
+            .endrepeat
+            check
+        .endrepeat
+    .endrepeat
     .repeat 2, extra
         pea 2+extra
         pea $007E
@@ -161,6 +195,43 @@ memory_preserve:
     plx
     cmp #$3000
     require_equal
+    .repeat 2, moving
+        stz a:.loword(nmi_in_block)
+        pea 0
+        .if moving
+            pea 49998
+        .else
+            pea 49999
+        .endif
+        .if moving
+            pea $007E
+            pea $3000
+            pea $007E
+            pea $3002
+            jsr .loword(far_memmove)
+        .else
+            pea $007F
+            pea $0000
+            pea $007E
+            pea $3000
+            jsr .loword(far_memcpy)
+        .endif
+        cpx #$007E
+        require_equal
+        .repeat 6
+            plx
+        .endrepeat
+        .if moving
+            dec a
+            dec a
+        .endif
+        cmp #$3000
+        require_equal
+        lda a:.loword(nmi_in_block)
+        bne :+
+        jmp failed
+:
+    .endrepeat
     sep #$20
 .a8
     lda #0
@@ -191,6 +262,47 @@ memory_preserve:
     inx
     cpx #$F350
     bne @copied
+    ; Interrupt a full-bank fill and verify every byte after nested calls
+    stz a:.loword(nmi_in_block)
+    sep #$20
+.a8
+    lda #$80
+    sta f:$004200
+    rep #$20
+.a16
+    pea 1
+    pea 0
+    pea $007F
+    pea 0
+    lda #$1A5
+    jsr .loword(far_memset)
+    cpx #$007F
+    require_equal
+    .repeat 4
+        plx
+    .endrepeat
+    cmp #0
+    require_equal
+    sep #$20
+.a8
+    lda #0
+    sta f:$004200
+    rep #$20
+.a16
+    lda a:.loword(nmi_in_block)
+    bne :+
+    jmp failed
+:
+    lda #.loword(buffer)
+    check
+    ldx #0
+@filled:
+    lda f:$7F0000,x
+    cmp #$A5A5
+    require_equal
+    inx
+    inx
+    bne @filled
     lda #0
     ply
     rts
@@ -206,11 +318,6 @@ nmi_body:
     phx
     phy
     phb
-    lda 11,s                    ; Hardware-saved PBR: bank $00 is the MVN thunk
-    and #$00FF
-    bne :+
-    inc a:.loword(nmi_in_block)
-:
     sep #$20
 .a8
     lda #$7E
@@ -219,6 +326,11 @@ nmi_body:
     lda f:$004210
     rep #$20
 .a16
+    lda 11,s                    ; Hardware-saved PBR: bank $00 is the MVN thunk
+    and #$00FF
+    bne :+
+    inc a:.loword(nmi_in_block)
+:
     inc a:.loword(nmi_count)
     pea 32
     lda #$AA
@@ -241,6 +353,35 @@ nmi_body:
     plx
     plx
     plx
+    pea 0
+    pea 32
+    pea $007E
+    pea .loword(nested)
+    lda #$AA
+    jsr .loword(far_memset)
+    .repeat 4
+        plx
+    .endrepeat
+    pea 0
+    pea 8
+    pea .bankbyte(text)
+    pea .loword(text)
+    pea $007E
+    pea .loword(nested)
+    jsr .loword(far_memcpy)
+    .repeat 6
+        plx
+    .endrepeat
+    pea 0
+    pea 8
+    pea $007E
+    pea .loword(nested)
+    pea $007E
+    pea .loword(nested+1)
+    jsr .loword(far_memmove)
+    .repeat 6
+        plx
+    .endrepeat
     plb
     ply
     plx

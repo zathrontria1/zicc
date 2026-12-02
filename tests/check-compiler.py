@@ -648,6 +648,7 @@ PARTS = [
     ('scalar-values', 600),
     ('literal-copies', 600),
     ('libc', 120),
+    ('memory-functions', 180),
     ('libc-new', 600),
     ('printf-cursor', 120),
     ('assembly-match', 600),

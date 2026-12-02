@@ -301,10 +301,6 @@ build/libc-new:
 build/libc-new/%.o: runtime/%.s | build/libc-new
 	"$(CA65)" --cpu 65816 -g -I "$(NATIVE_ROOT)/runtime" -o "$@" "$(NATIVE_ROOT)/$<"
 
-build/libc-new/far-memory.o: build/libc-new/%.o: runtime/%.c build/zicc$(EXE) include/string.h | build/libc-new
-	$(ZICC) "$<" -o "$(@:.o=.s)" -I include
-	"$(CA65)" --cpu 65816 -g -o "$@" "$(NATIVE_ROOT)/$(@:.o=.s)"
-
 build/libc-new/strings-%.o: runtime/strings/%.s runtime/strings/common.inc | build/libc-new
 	"$(CA65)" --cpu 65816 -g -I "$(NATIVE_ROOT)/runtime/strings" -o "$@" "$(NATIVE_ROOT)/$<"
 

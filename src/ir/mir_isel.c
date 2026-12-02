@@ -88,7 +88,7 @@ static int folded_byte_load_uses_x(IselCtx *ic, IrValId vid);
 static int emit_loaded_wide_argument(IselCtx *ic, const IrInst *call, IrValId value);
 static int emit_indexed_word_equality(IselCtx *ic, const IrInst *cmp, MirBlock *target);
 static int emit_long_memory_equality(IselCtx *ic, const IrInst *cmp, MirBlock *target);
-static int match_inline_near_memcpy(const IselCtx *ic, const IrInst *inst,
+static int match_near_memcpy(const IselCtx *ic, const IrInst *inst,
                                     IrValId *out_dst, IrValId *out_src, uint32_t *out_count);
 
 // Unwrap zero-cost same-width integer/pointer casts (e.g. u16 <-> i16, ptr16 <-> u16)
@@ -3967,7 +3967,7 @@ static void emit_mvn_copy(IselCtx *ic, IrValId dst, IrValId src, uint32_t size, 
     }
 }
 
-static int match_inline_near_memcpy(const IselCtx *ic, const IrInst *inst,
+static int match_near_memcpy(const IselCtx *ic, const IrInst *inst,
                                     IrValId *out_dst, IrValId *out_src, uint32_t *out_count)
 {
     uint16_t cnt = 0;
@@ -3985,7 +3985,7 @@ static int match_inline_near_memcpy(const IselCtx *ic, const IrInst *inst,
         return 0;
     }
 
-    if (!get_const_word(ic, inst->u.call.args.items[2], 0, &cnt) || cnt == 0u) {
+    if (get_const_word(ic, inst->u.call.args.items[2], 0, &cnt) && cnt == 0u) {
         return 0;
     }
 
@@ -4577,12 +4577,36 @@ static void emit_runtime_call(IselCtx *ic, const IrInst *inst)
         return;
     }
 
-    // Inline near-to-near memcpy(dst, src, const_count) with hardware MVN
-    // Guard arbitrary far-origin near sources against 64-KiB bank crossing ($7EFFFF -> $7F0000)
-    if (match_inline_near_memcpy(ic, inst, &mc_dst, &mc_src, &mc_count)) {
+    // Use a near helper for variable counts and inline constant counts with MVN
+    // Guard constant copies whose widened near source might cross a bank
+    if (match_near_memcpy(ic, inst, &mc_dst, &mc_src, &mc_count)) {
         int src_was_far = (ic->ir->values[inst->u.call.args.items[1]].type == IR_PTR24);
         int need_guard = (src_was_far && mc_count >= 2u && mc_count <= 65535u &&
                           !near_ptr_proven_in_bank7e(ic, mc_src));
+
+        if (mc_count == 0u) {
+            MirInst *ci;
+
+            if (ic->cb && ic->cb->need_helper) {
+                ic->cb->need_helper(ic->cb_ctx, "__zicc_memcpy_near");
+            }
+
+            // The near helper accepts the original source without far widening
+            emit_load_word_a(ic, inst->u.call.args.items[2], 0);
+            mir_emit(ic->mf, ic->cur, M65_PHA, AM_IMP, MW_A16, mop_none());
+            emit_load_word_a(ic, mc_src, 0);
+            emit_load_word_x(ic, mc_dst);
+            ci = mir_emit_call(ic->mf, ic->cur, "__zicc_memcpy_near", inst->u.call.is_long_call,
+                               MR_A | MR_X | MR_FLAGS | MR_MEM | MR_ALL_DP);
+            ci->aux = 0x100u | MR_A | MR_X;
+            mir_emit(ic->mf, ic->cur, M65_PLX, AM_IMP, MW_ANY, mop_none());
+
+            if (keep_result) {
+                emit_store_a_word(ic, inst->result, 0);
+            }
+
+            return;
+        }
 
         if (!need_guard) {
             emit_mvn_copy(ic, mc_dst, mc_src, mc_count, IR_VAL_NONE, "#$7E", "#$7E");
@@ -10188,13 +10212,17 @@ static void mark_folded_insts(IselCtx *ic)
                 IrValId mc_src = IR_VAL_NONE;
                 uint32_t mc_count = 0;
 
-                if (match_inline_near_memcpy(ic, inst, &mc_dst, &mc_src, &mc_count)) {
+                if (match_near_memcpy(ic, inst, &mc_dst, &mc_src, &mc_count)) {
                     if (mc_dst < nv) {
                         ++non_addr_uses[mc_dst];
                     }
 
                     if (mc_src < nv) {
                         ++non_addr_uses[mc_src];
+                    }
+
+                    if (mc_count == 0u && inst->u.call.args.items[2] < nv) {
+                        ++non_addr_uses[inst->u.call.args.items[2]];
                     }
 
                     continue;

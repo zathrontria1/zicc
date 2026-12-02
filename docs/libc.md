@@ -285,3 +285,47 @@ fractional Payneâ€“Hanek reduction. Function scratch supports ordinary nested ca
 
 For the complete language subset and target restrictions, see
 [supported C features and target rules](operations.md).
+
+## Memory transfer paths
+
+`memcpy`, `memmove`, and `memset` return their original near destination and
+accept a 16-bit `size_t` count. The destination must fit entirely in WRAM bank
+`$7E`. Copy sources can be near WRAM or far RAM/ROM, including physical bank
+crossings. `memcpy` requires disjoint ranges; `memmove` supports overlap and
+retains its handling of the low-WRAM mirrors in banks `$00`–`$3F` and
+`$80`–`$BF`.
+
+`far_memcpy`, `far_memmove`, and `far_memset` return their original far
+destination and take a 32-bit `unsigned long` count. Both copy cursors can cross
+physical banks. Far moves handle overlap by comparing linear 24-bit addresses,
+including `$7E` to `$7F` crossings. Overlap through different mirror addresses
+is outside the far-move contract. Near pointers widen under the usual pointer
+conversion rules.
+
+The runtime uses `MVN` for forward copies and `MVP` for backward moves. Each
+chunk stops at the first source boundary, destination boundary, or count limit.
+A whole 65,536-byte chunk is supported. Far fills seed each destination bank
+separately and repeat the seed with overlapping `MVN`. Standard fills retain
+their existing seeded block move. Header-based near-to-near copies with a
+variable count select `__zicc_memcpy_near`; its bank-crossing fallback preserves
+physical source progression. Eligible constant copies can still expand inline. `--no-copy-selection` disables compiler copy selection.
+
+A zero count returns without touching the source or destination, and null
+pointers are allowed in this case. Exact bank endings are valid. Fill values
+use their low byte. Address progression follows physical 24-bit addresses;
+it does not skip unmapped regions or follow a logical ROM asset layout.
+Callers must provide valid readable and writable spans. These routines are for
+ordinary memory and do not supply volatile or device-register semantics.
+The standard count remains 16-bit, so passing `65536UL` still narrows to zero.
+
+The assembly preserves Y, D, DBR, reserved scratch and the required 16-bit
+register widths. Far routines keep their cursors, counters, and executable
+block-move thunk in a private 22-byte stack frame, in addition to saved Y/DBR.
+An assembly interrupt handler can make nested memory calls when it preserves
+the interrupted CPU state and establishes the data bank it needs. Existing C
+interrupt restrictions still apply. Allow stack room for the nested frames.
+
+Run `python tools/run-checks.py --part memory-functions --part libc --part application-wram`
+for focused correctness, calling-convention, mirror, interrupt and staged-link
+coverage. See [the memory timing report](technical/memory-functions.md) for
+repeatable performance measurements and their limits.

@@ -352,7 +352,7 @@ def manual_checks(report, directory):
     reject(command, 'bare-ld65', 'ZWRAM_')
     raw, command = manual('wrong-decl', 'lorom32', [wrong, defs, *libs])
     reject(command, 'wrong-decl', 'conflicting WRAM placement')
-    memory = compile_object(ROOT / 'runtime/far-memory.c', directory)
+    memory = assemble(ROOT / 'runtime/far-memory.s', directory)
     for mapping in ('lorom128', 'hirom128'):
         raw, command = manual('cross-'+mapping, mapping, [cross, memory, *libs])
         c.run(command)
