@@ -115,6 +115,7 @@ static void lto_free(Parser *p)
         p->embeds = next;
     }
 
+    parser_release_tables(p);
     free(p);
 }
 
@@ -129,8 +130,9 @@ typedef struct {
 typedef struct {
     Parser *program, **units;
     unsigned count, external_count;
-    unsigned parent[2049], function_base[32];
-    Symbol *map[32][1024];
+    unsigned *parent, function_base[32];
+    unsigned tag_stride; // tag numbers per unit, at least 64 so small programs keep their old numbers
+    Symbol **map[32]; // each unit's symbol index -> merged symbol
     LtoExternal external[1024];
     Structure *left[128], *right[128];
     unsigned pairs;
@@ -149,13 +151,13 @@ static unsigned lto_root(LtoMerge *m, unsigned id)
 
 static unsigned lto_structure_id(LtoMerge *m, Structure *s)
 {
-    unsigned u, i;
+    unsigned u;
 
     for (u = 0; u < m->count; ++u) {
-        for (i = 0; i < m->units[u]->tag_count; ++i) {
-            if (s == &m->units[u]->tags[i])
-                return u * 64 + i + 1;
-        }
+        Structure *tags = m->units[u]->tags;
+
+        if (tags && s >= tags && s < tags + m->units[u]->tag_count)
+            return u * m->tag_stride + (unsigned)(s - tags) + 1;
     }
 
     error_at(m->at, "source LTO encountered an unowned aggregate type");
@@ -352,10 +354,10 @@ static Type lto_type(LtoMerge *m, Type t, unsigned unit)
     if (t.structure)
         t.tag = lto_root(m, lto_structure_id(m, t.structure));
     else if (t.tag)
-        t.tag += unit * 64;
+        t.tag += unit * m->tag_stride;
 
     if (t.enum_tag)
-        t.enum_tag += unit * 64;
+        t.enum_tag += unit * m->tag_stride;
     if (t.element)
         t.element = type_copy(lto_type(m, *t.element, unit));
 
@@ -380,10 +382,7 @@ static Symbol *lto_copy_symbol(LtoMerge *m, Symbol *old, unsigned unit)
     unsigned i;
     Symbol *s;
 
-    if (m->program->symbol_count == 1024)
-        error_at(m->at, "source LTO combined symbol budget exceeds 1024");
-
-    s = &m->program->symbols[m->program->symbol_count++];
+    s = parser_new_symbol_slot(m->program, m->at);
     symbol_copy(s, old);
     s->type = lto_type(m, s->type, unit);
 
@@ -406,13 +405,13 @@ static Symbol *lto_copy_symbol(LtoMerge *m, Symbol *old, unsigned unit)
 
 static unsigned lto_symbol_unit(LtoMerge *m, Symbol *s)
 {
-    unsigned u, i;
+    unsigned u;
 
     for (u = 0; u < m->count; ++u) {
-        for (i = 0; i < m->units[u]->symbol_count; ++i) {
-            if (s == &m->units[u]->symbols[i])
-                return u;
-        }
+        Symbol *symbols = m->units[u]->symbols;
+
+        if (symbols && s >= symbols && s < symbols + m->units[u]->symbol_count)
+            return u;
     }
 
     error_at(m->at, "source LTO encountered an unowned symbol");
@@ -461,6 +460,7 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
     EmbeddedRange **embeds = &p->embeds;
 
     *p = *options;
+    parser_detach_tables(p);
     p->source = NULL;
     p->path = units[0]->path;
     m->program = p;
@@ -469,7 +469,18 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
     m->at = (Location){p->path, 1, 1};
     strcpy(p->unit, count == 1 ? units[0]->unit : "lto_program");
 
-    for (i = 0; i < 2049; ++i) {
+    m->tag_stride = 64;
+
+    for (u = 0; u < count; ++u) {
+        if (units[u]->tag_count > m->tag_stride)
+            m->tag_stride = units[u]->tag_count;
+
+        m->map[u] = allocate((units[u]->symbol_count + 1) * sizeof *m->map[u]);
+    }
+
+    m->parent = allocate(((size_t)count * m->tag_stride + 1) * sizeof *m->parent);
+
+    for (i = 0; i <= count * m->tag_stride; ++i) {
         m->parent[i] = i;
     }
 
@@ -652,6 +663,12 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
 
     p->function_tail = tail;
     p->string_tail = strings;
+
+    for (u = 0; u < count; ++u) {
+        free(m->map[u]);
+    }
+
+    free(m->parent);
     free(m);
     return p;
 }

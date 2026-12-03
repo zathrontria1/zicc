@@ -1,8 +1,9 @@
 // Normalize source bodies before ZIR plans call expansion
 typedef struct {
     Parser *p;
-    Function *by_symbol[1024];
-    unsigned calls[1024];
+    Function **by_symbol; // defined function for each symbol present when preparation began
+    unsigned symbol_limit;
+    unsigned *calls; // call count for each function id
 } InlinePreparation;
 
 static InlinePreparation inl;
@@ -40,6 +41,14 @@ static unsigned inl_expr_cost(Expr *e)
     return n;
 }
 
+// Temporaries made after preparation began are never functions
+static Function *inl_definition(const Symbol *s)
+{
+    unsigned index = (unsigned)(s - inl.p->symbols);
+
+    return index < inl.symbol_limit ? inl.by_symbol[index] : NULL;
+}
+
 static void inl_count_calls_expr(Expr *e)
 {
     unsigned i;
@@ -47,8 +56,8 @@ static void inl_count_calls_expr(Expr *e)
     if (!e)
         return;
 
-    if (e->kind == EX_CALL && e->symbol && inl.by_symbol[e->symbol - inl.p->symbols]) {
-        Function *f = inl.by_symbol[e->symbol - inl.p->symbols];
+    if (e->kind == EX_CALL && e->symbol && inl_definition(e->symbol)) {
+        Function *f = inl_definition(e->symbol);
 
         ++inl.calls[f->id - 1];
     }
@@ -399,6 +408,9 @@ static void prepare_zir_bodies(Parser *p)
 
     memset(&inl, 0, sizeof inl);
     inl.p = p;
+    inl.symbol_limit = p->symbol_count;
+    inl.by_symbol = allocate((p->symbol_count + 1) * sizeof *inl.by_symbol);
+    inl.calls = allocate((p->function_count + 1) * sizeof *inl.calls);
 
     for (f = p->functions; f; f = f->next) {
         inl.by_symbol[f->symbol - p->symbols] = f;
@@ -506,6 +518,10 @@ static void prepare_zir_bodies(Parser *p)
             body_optimize(f);
         }
 
+    free(inl.by_symbol);
+    free(inl.calls);
+    inl.by_symbol = NULL;
+    inl.calls = NULL;
 }
 
 static int prepare_zir_inline_caller(Function *f)

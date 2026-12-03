@@ -19,7 +19,8 @@ typedef struct {
 
 typedef struct {
     Parser *parser;
-    InlineBody *bodies;
+    InlineBody *bodies; // one per symbol present when planning began, plus one spare
+    unsigned body_count;
     void (*diagnose)(Location, const char *, ...);
 } InlineUnit;
 
@@ -30,7 +31,17 @@ static void report_forced_failure(const InlineUnit *unit, const Expr *site, cons
 
 static InlineBody *inline_symbol(const InlineUnit *unit, const Symbol *symbol)
 {
-    return &unit->bodies[symbol - unit->parser->symbols];
+    unsigned index = (unsigned)(symbol - unit->parser->symbols);
+
+    // Temporaries made while planning are never functions, so they share an empty spare entry
+    if (index >= unit->body_count) {
+        InlineBody *spare = &unit->bodies[unit->body_count];
+
+        memset(spare, 0, sizeof *spare);
+        return spare;
+    }
+
+    return &unit->bodies[index];
 }
 
 static InlineBody *inline_target(const InlineUnit *unit, const IrInst *inst)
@@ -1055,7 +1066,8 @@ void ir_prepare_inlining(Parser *p, int (*prepare)(Function *),
         return;
     }
 
-    unit.bodies = calloc(sizeof p->symbols / sizeof p->symbols[0], sizeof *unit.bodies);
+    unit.body_count = p->symbol_count;
+    unit.bodies = calloc(unit.body_count + 1, sizeof *unit.bodies);
     if (!unit.bodies) {
         fputs("zicc: out of memory planning ZIR inlining\n", stderr);
         exit(EXIT_FAILURE);
@@ -1072,7 +1084,7 @@ void ir_prepare_inlining(Parser *p, int (*prepare)(Function *),
 
     keep_out_of_line_bodies(&unit);
 
-    for (unsigned i = 0; i < p->symbol_count; ++i) {
+    for (unsigned i = 0; i < unit.body_count; ++i) {
         if (unit.bodies[i].body) {
             ir_func_destroy(unit.bodies[i].body);
         }

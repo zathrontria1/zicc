@@ -194,6 +194,10 @@ struct Symbol {
     Type *params;
     char (*param_names)[64];
     unsigned param_capacity;
+
+    // Number of this symbol inside the function the AST passes are working on
+    // Only valid while body_serial matches the passes' current numbering
+    unsigned body_slot, body_serial;
 };
 
 typedef struct {
@@ -356,14 +360,18 @@ typedef struct {
     int line, column;
     unsigned next_id;
     Token token;
-    Symbol symbols[1024];
-    unsigned symbol_count;
-    Alias aliases[64];
-    unsigned alias_count;
-    Structure tags[64];
-    unsigned tag_count;
-    char *paths[128];
-    unsigned path_count;
+
+    // Growable tables whose entries never move, because code keeps pointers into them
+    // Grow them with parser_new_symbol_slot, parser_new_alias and parser_new_tag
+    Symbol *symbols;
+    unsigned symbol_count, symbol_capacity;
+    Alias *aliases;
+    unsigned alias_count, alias_capacity;
+    Structure *tags;
+    unsigned tag_count, tag_capacity;
+
+    char **paths;
+    unsigned path_count, path_capacity;
     String *strings, **string_tail;
     unsigned string_count;
     Function *functions, **function_tail, *current;

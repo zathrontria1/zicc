@@ -1,8 +1,22 @@
 /* Bounded structured IR simplification. Facts describe only unescaped private
  * scalar objects: indirect stores and arbitrary callees cannot change them.
  * No object names, dimensions or benchmark inputs participate in selection. */
+
+// The AST passes keep per-symbol facts in fixed tables. Instead of numbering every symbol
+// in the file, they number only the symbols one function owns or mentions, so the tables
+// stay small however large the file is
+enum {
+    BODY_SLOTS = 1024,
+    BODY_SLOT_SPARE = 64 // room for temporaries the passes create after numbering
+};
+
+static struct {
+    Symbol *symbols[BODY_SLOTS]; // slot -> symbol, in symbol table order
+    unsigned count, serial;
+} body_slots = {.serial = 1}; // fresh symbols hold serial 0, so they never look numbered
+
 typedef struct {
-    Expr *value[1024];
+    Expr *value[BODY_SLOTS];
 } BodyFacts;
 
 static int body_private(Symbol *v)
@@ -11,9 +25,114 @@ static int body_private(Symbol *v)
            !v->type.array && value_width(v->type) <= 2;
 }
 
+static void body_slots_add(Symbol *v)
+{
+    if (body_slots.count == BODY_SLOTS) {
+        fputs("zicc: internal error: AST pass symbol numbering overflowed\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    v->body_serial = body_slots.serial;
+    v->body_slot = body_slots.count;
+    body_slots.symbols[body_slots.count++] = v;
+}
+
 static unsigned body_symbol(Symbol *v)
 {
-    return (unsigned)(v - cg.parser->symbols);
+    // A symbol made after numbering (a new temporary) joins at the end, which keeps table order
+    if (v->body_serial != body_slots.serial)
+        body_slots_add(v);
+
+    return v->body_slot;
+}
+
+static int body_slot_room(void)
+{
+    return body_slots.count < BODY_SLOTS;
+}
+
+static void body_slots_expr(Expr *e, Symbol **found, unsigned *count, unsigned limit)
+{
+    unsigned i;
+
+    if (!e)
+        return;
+
+    if (e->symbol && e->symbol->body_serial != body_slots.serial) {
+        e->symbol->body_serial = body_slots.serial;
+
+        if (*count < limit)
+            found[*count] = e->symbol;
+
+        ++*count;
+    }
+
+    body_slots_expr(e->left, found, count, limit);
+    body_slots_expr(e->right, found, count, limit);
+    body_slots_expr(e->third, found, count, limit);
+
+    for (i = 0; i < e->arg_count; ++i) {
+        body_slots_expr(e->args[i], found, count, limit);
+    }
+}
+
+static void body_slots_statements(Statement *s, Symbol **found, unsigned *count, unsigned limit)
+{
+    for (; s; s = s->next) {
+        body_slots_expr(s->expression, found, count, limit);
+        body_slots_expr(s->step, found, count, limit);
+        body_slots_statements(s->initial, found, count, limit);
+        body_slots_statements(s->body, found, count, limit);
+        body_slots_statements(s->alternate, found, count, limit);
+    }
+}
+
+static int body_slot_order(const void *a, const void *b)
+{
+    const Symbol *x = *(Symbol *const *)a, *y = *(Symbol *const *)b;
+
+    return x < y ? -1 : x > y;
+}
+
+/* Number the symbols f owns plus every symbol its body mentions, in symbol table order.
+ * Returns 0 when f uses too many symbols for the tables, and the caller then skips it */
+static int body_slots_begin(Function *f)
+{
+    unsigned limit = BODY_SLOTS - BODY_SLOT_SPARE, count = 0, i;
+    Symbol **found = body_slots.symbols;
+
+    ++body_slots.serial;
+    body_slots.count = 0;
+
+    for (i = 0; i < cg.parser->symbol_count; ++i) {
+        Symbol *v = &cg.parser->symbols[i];
+
+        if (v->owner == f->id) {
+            v->body_serial = body_slots.serial;
+
+            if (count < limit)
+                found[count] = v;
+
+            ++count;
+        }
+    }
+
+    body_slots_statements(f->body, found, &count, limit);
+
+    if (count > limit) {
+        // Leave nothing half numbered so a later lookup cannot match this attempt
+        ++body_slots.serial;
+        return 0;
+    }
+
+    qsort(found, count, sizeof *found, body_slot_order);
+
+    for (i = 0; i < count; ++i) {
+        found[i]->body_slot = i;
+    }
+
+    body_slots.count = count;
+    return 1;
 }
 
 static Expr *body_clone(Expr *e)
@@ -191,7 +310,7 @@ static void body_forget(BodyFacts *facts, Symbol *v)
 {
     unsigned i;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (facts->value[i] && (i == body_symbol(v) || body_fact_reads(facts->value[i], v))) {
             free_expression(facts->value[i]);
             facts->value[i] = NULL;
@@ -202,7 +321,7 @@ static void body_forget(BodyFacts *facts, Symbol *v)
 static void body_clear(BodyFacts *facts)
 {
     unsigned i;
-    unsigned limit = cg.parser->symbol_count;
+    unsigned limit = body_slots.count;
 
     for (i = 0; i < limit; ++i) {
         free_expression(facts->value[i]);
@@ -214,7 +333,7 @@ static BodyFacts *body_copy_facts(BodyFacts *facts)
 {
     BodyFacts *copy = allocate(sizeof *copy);
     unsigned i;
-    unsigned limit = cg.parser->symbol_count;
+    unsigned limit = body_slots.count;
 
     for (i = 0; i < limit; ++i) {
         if (facts->value[i]) {
@@ -1904,7 +2023,7 @@ static void body_flow_until(Statement *s, Statement *end, BodyFacts *facts)
             body_flow(s->alternate, other);
 
             // Keep only the facts both arms agree on
-            for (unsigned i = 0; i < 1024; ++i) {
+            for (unsigned i = 0; i < BODY_SLOTS; ++i) {
                 if (!body_equal(facts->value[i], other->value[i])) {
                     free_expression(facts->value[i]);
                     facts->value[i] = NULL;
@@ -2470,7 +2589,7 @@ static void body_share_cursors(Function *f, Statement **head)
                 cursors[count++] = v;
         }
 
-        if (count < 2 || cg.parser->symbol_count == 1024 || f->slots + 2 > 768)
+        if (count < 2 || !body_slot_room() || f->slots + 2 > 768)
             continue;
 
         for (i = 0; i < count; ++i) {
@@ -3453,17 +3572,17 @@ static void body_narrow_far_statements(Statement *s, const unsigned char *live)
 
 static void body_narrow_far_locals(Function *f)
 {
-    unsigned char live[1024] = {0};
+    unsigned char live[BODY_SLOTS] = {0};
 
-    unsigned uses[1024] = {0};
+    unsigned uses[BODY_SLOTS] = {0};
     unsigned i;
     int changed, any = 0;
 
     if (body_asm_statements(f->body))
         return;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
-        Symbol *v = &cg.parser->symbols[i];
+    for (i = 0; i < body_slots.count; ++i) {
+        Symbol *v = body_slots.symbols[i];
 
         if (v->owner == f->id && v->offset && !scalar_leaf_parameter(f, v) && !v->storage &&
             !v->type.array && !v->type.element && !object_volatile(v->type) &&
@@ -3480,9 +3599,9 @@ static void body_narrow_far_locals(Function *f)
             body_far_stmt_check(f->body, live, uses, &changed);
         } while (changed);
 
-        for (i = 0; i < cg.parser->symbol_count; ++i) {
+        for (i = 0; i < body_slots.count; ++i) {
             if (live[i]) {
-                Symbol *v = &cg.parser->symbols[i];
+                Symbol *v = body_slots.symbols[i];
 
                 v->type.far_pointers &= ~pointer_bit(v->type.pointers);
                 v->near_nowrap = 1;
@@ -4229,6 +4348,9 @@ static void body_optimize(Function *f)
 
     if (cg.parser->no_strength_reduction || cg.parser->no_body_optimizations ||
         f->symbol->interrupt || statement_has_case(f->body))
+        return;
+
+    if (!body_slots_begin(f))
         return;
 
     body_narrow_far_locals(f);

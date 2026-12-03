@@ -2,11 +2,11 @@
  * homes in this environment. Bit facts describe normalized register values,
  * never the unused byte beside a byte object in memory. */
 typedef struct {
-    KnownValue values[1024], element_values[32];
+    KnownValue values[BODY_SLOTS], element_values[32];
     Expr *elements[32];
     unsigned element_count;
     VrEffects expression_effects;
-    unsigned char private[1024], near_ptr[1024], nonnull[1024];
+    unsigned char private[BODY_SLOTS], near_ptr[BODY_SLOTS], nonnull[BODY_SLOTS];
     int probing;
 } KnownFlow;
 
@@ -1077,9 +1077,9 @@ static void known_merge(KnownFlow *to, KnownFlow *other)
 {
     unsigned i, j;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (to->private[i])
-            to->values[i] = known_join(to->values[i], other->values[i], cg.parser->symbols[i].type);
+            to->values[i] = known_join(to->values[i], other->values[i], body_slots.symbols[i]->type);
         if (to->near_ptr[i])
             to->nonnull[i] &= (unsigned char)(other->nonnull[i] != 0);
     }
@@ -1203,12 +1203,12 @@ static void known_seed_loop(KnownFlow *inside, const KnownFlow *entry, Statement
     if (!known_loop_body(s->body))
         return;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (entry->private[i] && entry->values[i].valid && !inside->values[i].valid)
             break;
     }
 
-    if (i == cg.parser->symbol_count)
+    if (i == body_slots.count)
         return;
 
     probe = allocate(sizeof *probe);
@@ -1224,23 +1224,23 @@ static void known_seed_loop(KnownFlow *inside, const KnownFlow *entry, Statement
     known_kill_expr(probe, s->step);
     known_kill_expr(probe, s->expression);
 
-    for (; i < cg.parser->symbol_count; ++i) {
+    for (; i < body_slots.count; ++i) {
         if (entry->private[i] && entry->values[i].valid && !inside->values[i].valid &&
             probe->values[i].valid)
             inside->values[i] =
-                known_join(entry->values[i], probe->values[i], cg.parser->symbols[i].type);
+                known_join(entry->values[i], probe->values[i], body_slots.symbols[i]->type);
     }
 
     /* If any private variable remained wider than entry (e.g. shrinking
      * signed-widened byte shifts), check inductive invariance from entry. */
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (entry->private[i] && entry->values[i].valid &&
             (!inside->values[i].valid || entry->values[i].min > inside->values[i].min ||
              entry->values[i].max < inside->values[i].max))
             break;
     }
 
-    if (i == cg.parser->symbol_count) {
+    if (i == body_slots.count) {
         free(probe);
         return;
     }
@@ -1249,7 +1249,7 @@ static void known_seed_loop(KnownFlow *inside, const KnownFlow *entry, Statement
     *base = *entry;
     base->element_count = 0;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (base->private[i] && inside->values[i].valid &&
             (!base->values[i].valid || inside->values[i].min > base->values[i].min ||
              inside->values[i].max < base->values[i].max))
@@ -1277,16 +1277,16 @@ static void known_seed_loop(KnownFlow *inside, const KnownFlow *entry, Statement
             known_flow_one(probe, &step);
         }
 
-        for (i = 0; i < cg.parser->symbol_count; ++i) {
+        for (i = 0; i < body_slots.count; ++i) {
             KnownValue joined, top;
 
             if (!base->private[i] || !base->values[i].valid)
                 continue;
 
             top = inside->values[i].valid ? inside->values[i]
-                                          : known_type(cg.parser->symbols[i].type);
+                                          : known_type(body_slots.symbols[i]->type);
             joined = probe->values[i].valid
-                         ? known_join(base->values[i], probe->values[i], cg.parser->symbols[i].type)
+                         ? known_join(base->values[i], probe->values[i], body_slots.symbols[i]->type)
                          : top;
 
             if (!joined.valid || joined.min != base->values[i].min ||
@@ -1298,7 +1298,7 @@ static void known_seed_loop(KnownFlow *inside, const KnownFlow *entry, Statement
         }
 
         if (stable) {
-            for (i = 0; i < cg.parser->symbol_count; ++i) {
+            for (i = 0; i < body_slots.count; ++i) {
                 if (base->private[i] && base->values[i].valid &&
                     (!inside->values[i].valid || base->values[i].min > inside->values[i].min ||
                      base->values[i].max < inside->values[i].max))
@@ -1550,11 +1550,14 @@ static void known_prepare(Function *f)
         cg.parser->no_strength_reduction || f->symbol->interrupt || statement_has_case(f->body))
         return;
 
+    if (!body_slots_begin(f))
+        return;
+
     range_prepare(f);
     flow = allocate(sizeof *flow);
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
-        Symbol *s = &cg.parser->symbols[i];
+    for (i = 0; i < body_slots.count; ++i) {
+        Symbol *s = body_slots.symbols[i];
         int priv = s->owner == f->id && body_private(s);
 
         flow->private[i] = (unsigned char)(priv && known_integer(s->type));

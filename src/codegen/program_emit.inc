@@ -2,12 +2,14 @@
 
 #include "../ir/ir_backend.h"
 
-static struct {
+typedef struct {
     char name[132];
     uint32_t writes;
-} dp_summaries[1024];
+} DpSummary;
 
-static unsigned dp_summary_count;
+// Direct-page write summaries of emitted functions, grown as functions are emitted
+static DpSummary *dp_summaries;
+static unsigned dp_summary_count, dp_summary_capacity;
 
 static void ir_cb_append_asm(void *ctx, const char *text, size_t len)
 {
@@ -94,12 +96,22 @@ static void ir_cb_record_dp_summary(void *ctx, const char *name, uint32_t writes
         }
     }
 
-    if (dp_summary_count < 1024) {
-        snprintf(dp_summaries[dp_summary_count].name, sizeof dp_summaries[dp_summary_count].name,
-                 "%s", name);
-        dp_summaries[dp_summary_count].writes = writes;
-        ++dp_summary_count;
+    if (dp_summary_count == dp_summary_capacity) {
+        unsigned capacity = dp_summary_capacity ? dp_summary_capacity * 2 : 256;
+        DpSummary *grown = allocate(capacity * sizeof *grown);
+
+        if (dp_summary_count)
+            memcpy(grown, dp_summaries, dp_summary_count * sizeof *grown);
+
+        free(dp_summaries);
+        dp_summaries = grown;
+        dp_summary_capacity = capacity;
     }
+
+    snprintf(dp_summaries[dp_summary_count].name, sizeof dp_summaries[dp_summary_count].name,
+             "%s", name);
+    dp_summaries[dp_summary_count].writes = writes;
+    ++dp_summary_count;
 }
 
 static const IrEmitCallbacks ir_cb = {

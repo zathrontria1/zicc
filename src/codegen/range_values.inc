@@ -18,7 +18,7 @@ typedef struct {
 
 typedef struct {
     int alive;
-    RvValue vars[1024], cells[RV_CELLS];
+    RvValue vars[BODY_SLOTS], cells[RV_CELLS];
 } RvFlow;
 typedef struct RvLoop RvLoop;
 
@@ -36,7 +36,7 @@ typedef struct {
     Function *function;
     unsigned serial, budget;
     int failed;
-    unsigned char private[1024];
+    unsigned char private[BODY_SLOTS];
     Symbol *bases[RV_CELLS];
     unsigned indices[RV_CELLS], cells;
     RvNote *notes;
@@ -146,9 +146,9 @@ static void rv_merge(RvContext *c, RvFlow *to, const RvFlow *from)
         return;
     }
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (c->private[i])
-            to->vars[i] = rv_join(c, to->vars[i], from->vars[i], cg.parser->symbols[i].type);
+            to->vars[i] = rv_join(c, to->vars[i], from->vars[i], body_slots.symbols[i]->type);
     }
 
     for (i = 0; i < c->cells; ++i) {
@@ -162,7 +162,7 @@ static void rv_forget(RvContext *c, RvFlow *f, VrEffects *effects)
 {
     unsigned i;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
+    for (i = 0; i < body_slots.count; ++i) {
         if (effects->symbols[i])
             memset(&f->vars[i], 0, sizeof f->vars[i]);
     }
@@ -925,10 +925,10 @@ static void range_prepare(Function *f)
     flow->alive = 1;
     rv_clear(f->body);
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
-        c->private[i] = (unsigned char)(cg.parser->symbols[i].owner == f->id &&
-                                        body_private(&cg.parser->symbols[i]) &&
-                                        known_integer(cg.parser->symbols[i].type));
+    for (i = 0; i < body_slots.count; ++i) {
+        c->private[i] = (unsigned char)(body_slots.symbols[i]->owner == f->id &&
+                                        body_private(body_slots.symbols[i]) &&
+                                        known_integer(body_slots.symbols[i]->type));
     }
 
     rv_statements(c, flow, f->body, NULL);

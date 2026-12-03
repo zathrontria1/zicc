@@ -2205,10 +2205,7 @@ static Symbol *new_symbol(Parser *p, const char *name, Type t, Location at)
 {
     Symbol *s;
 
-    if (p->symbol_count == 1024)
-        error_at(at, "too many symbols");
-
-    s = &p->symbols[p->symbol_count++];
+    s = parser_new_symbol_slot(p, at);
     strcpy(s->name, name);
     zicc_asm_name(s->asm_name, sizeof s->asm_name, name);
     s->type = t;
@@ -2241,10 +2238,7 @@ static void add_alias(Parser *p, const char *name, Type t, Location at)
 
     ordinary_name_available(p, name, at);
 
-    if (p->alias_count == 64)
-        error_at(at, "too many typedefs");
-
-    a = &p->aliases[p->alias_count++];
+    a = parser_new_alias(p, at);
     strcpy(a->name, name);
     a->type = t;
     a->owner = p->current ? p->current->id : 0;
@@ -3406,10 +3400,7 @@ static Type enum_specifier(Parser *p)
             record = NULL;
         if (record)
             error_at(at, "duplicate or conflicting enum tag '%s'", name);
-        if (p->tag_count == 64)
-            error_at(at, "too many tags");
-
-        record = &p->tags[p->tag_count++];
+        record = parser_new_tag(p, at);
         strcpy(record->name, name);
         record->owner = owner;
         record->scope = p->scope;

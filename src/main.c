@@ -16,7 +16,13 @@
 #ifdef _WIN32
 #include <direct.h>
 #define ZICC_CHDIR _chdir
+
+// Declared here instead of including windows.h, whose near and far macros clash with this code
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, size_t size, unsigned long type,
+                                                  unsigned long protect);
+__declspec(dllimport) int __stdcall VirtualFree(void *address, size_t size, unsigned long type);
 #else
+#include <sys/mman.h>
 #include <unistd.h>
 #define ZICC_CHDIR chdir
 #endif
@@ -40,6 +46,7 @@ static Type type(BaseType base, unsigned pointers)
 }
 
 static void *allocate(size_t size);
+static void enter_nested_parse(Parser *p);
 
 /* Derived types keep their immediate element when arrays occur inside the
  * declarator. Plain scalar pointers retain the compact depth representation. */
@@ -386,6 +393,148 @@ static void *allocate(size_t size)
     return memory;
 }
 
+// Upper bounds for the parser tables, far beyond any real program
+enum {
+    MAX_SYMBOLS = 1 << 20,
+    MAX_ALIASES = 1 << 16,
+    MAX_TAGS = 1 << 16
+};
+
+static void stable_out_of_memory(void)
+{
+    fputs("zicc: out of memory\n", stderr);
+    exit(EXIT_FAILURE);
+}
+
+// Reserve address space only, so an unused table costs no memory
+static void *stable_reserve(size_t bytes)
+{
+#ifdef _WIN32
+    void *base = VirtualAlloc(NULL, bytes, 0x2000 /* MEM_RESERVE */, 0x04 /* PAGE_READWRITE */);
+#else
+    void *base = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (base == MAP_FAILED)
+        base = NULL;
+#endif
+
+    if (!base)
+        stable_out_of_memory();
+
+    return base;
+}
+
+// Make the first bytes of a reserved table usable, new memory reads as zero
+static void stable_commit(void *base, size_t bytes)
+{
+#ifdef _WIN32
+    if (!VirtualAlloc(base, bytes, 0x1000 /* MEM_COMMIT */, 0x04 /* PAGE_READWRITE */))
+        stable_out_of_memory();
+#else
+    if (mprotect(base, bytes, PROT_READ | PROT_WRITE))
+        stable_out_of_memory();
+#endif
+}
+
+static void stable_release(void *base, size_t bytes)
+{
+    if (!base)
+        return;
+
+#ifdef _WIN32
+    (void)bytes;
+    VirtualFree(base, 0, 0x8000 /* MEM_RELEASE */);
+#else
+    munmap(base, bytes);
+#endif
+}
+
+/* Make room for needed entries in a table whose entries never move. Address space for
+ * max_entries is reserved on first use and memory is committed in doubling steps, so
+ * pointers into the table stay valid as it grows. Returns 0 past max_entries */
+static int stable_grow(void **base, size_t entry_size, unsigned max_entries, unsigned *capacity,
+                       unsigned needed)
+{
+    unsigned grown = *capacity ? *capacity : 64;
+
+    if (needed <= *capacity)
+        return 1;
+
+    if (needed > max_entries)
+        return 0;
+
+    if (!*base)
+        *base = stable_reserve(entry_size * max_entries);
+
+    while (grown < needed) {
+        grown *= 2;
+    }
+
+    if (grown > max_entries)
+        grown = max_entries;
+
+    stable_commit(*base, entry_size * grown);
+    *capacity = grown;
+    return 1;
+}
+
+static Symbol *parser_new_symbol_slot(Parser *p, Location at)
+{
+    void *base = p->symbols;
+
+    if (!stable_grow(&base, sizeof *p->symbols, MAX_SYMBOLS, &p->symbol_capacity,
+                     p->symbol_count + 1))
+        error_at(at, "too many symbols (limit %u)", (unsigned)MAX_SYMBOLS);
+
+    p->symbols = base;
+    return &p->symbols[p->symbol_count++];
+}
+
+static Alias *parser_new_alias(Parser *p, Location at)
+{
+    void *base = p->aliases;
+
+    if (!stable_grow(&base, sizeof *p->aliases, MAX_ALIASES, &p->alias_capacity,
+                     p->alias_count + 1))
+        error_at(at, "too many typedefs (limit %u)", (unsigned)MAX_ALIASES);
+
+    p->aliases = base;
+    return &p->aliases[p->alias_count++];
+}
+
+static Structure *parser_new_tag(Parser *p, Location at)
+{
+    void *base = p->tags;
+
+    if (!stable_grow(&base, sizeof *p->tags, MAX_TAGS, &p->tag_capacity, p->tag_count + 1))
+        error_at(at, "too many aggregate tags (limit %u)", (unsigned)MAX_TAGS);
+
+    p->tags = base;
+    return &p->tags[p->tag_count++];
+}
+
+// A copied parser starts with empty tables of its own instead of sharing the original's
+static void parser_detach_tables(Parser *p)
+{
+    p->symbols = NULL;
+    p->symbol_count = p->symbol_capacity = 0;
+    p->aliases = NULL;
+    p->alias_count = p->alias_capacity = 0;
+    p->tags = NULL;
+    p->tag_count = p->tag_capacity = 0;
+    p->paths = NULL;
+    p->path_count = p->path_capacity = 0;
+}
+
+static void parser_release_tables(Parser *p)
+{
+    stable_release(p->symbols, (size_t)MAX_SYMBOLS * sizeof *p->symbols);
+    stable_release(p->aliases, (size_t)MAX_ALIASES * sizeof *p->aliases);
+    stable_release(p->tags, (size_t)MAX_TAGS * sizeof *p->tags);
+    free(p->paths);
+    parser_detach_tables(p);
+}
+
 // Make room for at least count parameters, keeping the ones already stored
 static void symbol_reserve_params(Symbol *s, unsigned count)
 {
@@ -485,8 +634,17 @@ static const char *intern_path(Parser *p, const char *path)
             return p->paths[i];
     }
 
-    if (p->path_count == 128)
-        error_at(here(p), "too many source files");
+    if (p->path_count == p->path_capacity) {
+        unsigned capacity = p->path_capacity ? p->path_capacity * 2 : 16;
+        char **paths = allocate(capacity * sizeof *paths);
+
+        if (p->path_count)
+            memcpy(paths, p->paths, p->path_count * sizeof *paths);
+
+        free(p->paths);
+        p->paths = paths;
+        p->path_capacity = capacity;
+    }
 
     p->paths[p->path_count] = allocate(strlen(path) + 1);
     strcpy(p->paths[p->path_count], path);
@@ -1371,10 +1529,7 @@ static Type declaration_base_with_storage(Parser *p, int *storage, int local, in
                          record->is_union ? "union" : "struct");
 
             if (!record) {
-                if (p->tag_count == 64)
-                    error_at(p->token.location, "too many aggregate tags");
-
-                record = &p->tags[p->tag_count++];
+                record = parser_new_tag(p, p->token.location);
                 strcpy(record->name, name);
                 record->owner = owner;
                 record->scope = p->scope;
@@ -1385,8 +1540,12 @@ static Type declaration_base_with_storage(Parser *p, int *storage, int local, in
             result.tag = (unsigned)(record - p->tags) + 1;
             result.structure = record;
 
-            if (p->token.kind == '{')
+            if (p->token.kind == '{') {
+                // Nested definitions recurse, so they share the parser's nesting limit
+                enter_nested_parse(p);
                 structure_definition(p, record);
+                --p->parse_depth;
+            }
         }
     } else if (p->token.kind == TOK_NAME) {
         Alias *a = find_alias(p, p->token.name);
@@ -1903,6 +2062,7 @@ static int compile_one(int argc, char **argv)
             Parser *unit = allocate(sizeof *unit);
 
             *unit = *options;
+            parser_detach_tables(unit);
             lto_parse(unit, lto_sources[i], include_directory, dependencies);
             lto_units[lto_units_count++] = unit;
         }

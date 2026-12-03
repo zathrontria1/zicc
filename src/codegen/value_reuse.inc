@@ -1,7 +1,7 @@
 /* Typed dominated value reuse. Bind at the original evaluation, never hoist a
  * mutable load across a loop or speculate a read onto a new path. */
 typedef struct {
-    unsigned char symbols[1024], bases[1024];
+    unsigned char symbols[BODY_SLOTS], bases[BODY_SLOTS];
     int unknown;
 } VrEffects;
 

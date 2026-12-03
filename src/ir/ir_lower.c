@@ -7,12 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-    MAX_LOOP_NEST = 64,
-    MAX_LOCAL_SLOTS = 512,
-    MAX_CASE_MAP = 512
-};
-
 typedef struct {
     Statement *stmt;
     IrBlock *block;
@@ -28,21 +22,77 @@ typedef struct {
     char *reason;
     size_t reason_cap;
 
-    Symbol *slot_syms[MAX_LOCAL_SLOTS];
-    IrSlotId slot_ids[MAX_LOCAL_SLOTS];
-    uint32_t slot_map_count;
+    // Growable arrays, released by lower_free
+    Symbol **slot_syms;
+    IrSlotId *slot_ids;
+    uint32_t slot_map_count, slot_sym_capacity, slot_id_capacity;
 
-    IrBlock *break_stack[MAX_LOOP_NEST];
-    uint32_t break_depth;
-    IrBlock *continue_stack[MAX_LOOP_NEST];
-    uint32_t continue_depth;
+    IrBlock **break_stack;
+    uint32_t break_depth, break_capacity;
+    IrBlock **continue_stack;
+    uint32_t continue_depth, continue_capacity;
 
     IrBlock **goto_blocks; // indexed by jump_label (0..jump_label_count-1)
     uint32_t goto_count;
 
-    CaseBlockMap case_map[MAX_CASE_MAP];
-    uint32_t case_map_count;
+    CaseBlockMap *case_map;
+    uint32_t case_map_count, case_map_capacity;
 } LowerCtx;
+
+// Grow a lowering array so it holds at least needed entries
+static void *lower_grow(void *items, uint32_t *capacity, uint32_t needed, size_t entry_size)
+{
+    uint32_t grown = *capacity ? *capacity * 2u : 16u;
+    void *bigger;
+
+    if (needed <= *capacity) {
+        return items;
+    }
+
+    while (grown < needed) {
+        grown *= 2u;
+    }
+
+    bigger = realloc(items, grown * entry_size);
+
+    if (!bigger) {
+        fputs("zicc: out of memory lowering to ZIR\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    *capacity = grown;
+    return bigger;
+}
+
+static void lower_push_break(LowerCtx *lc, IrBlock *target)
+{
+    lc->break_stack = lower_grow(lc->break_stack, &lc->break_capacity, lc->break_depth + 1u,
+                                 sizeof *lc->break_stack);
+    lc->break_stack[lc->break_depth++] = target;
+}
+
+static void lower_push_continue(LowerCtx *lc, IrBlock *target)
+{
+    lc->continue_stack = lower_grow(lc->continue_stack, &lc->continue_capacity,
+                                    lc->continue_depth + 1u, sizeof *lc->continue_stack);
+    lc->continue_stack[lc->continue_depth++] = target;
+}
+
+static void lower_free(LowerCtx *lc)
+{
+    free(lc->goto_blocks);
+    free(lc->slot_syms);
+    free(lc->slot_ids);
+    free(lc->break_stack);
+    free(lc->continue_stack);
+    free(lc->case_map);
+    lc->goto_blocks = NULL;
+    lc->slot_syms = NULL;
+    lc->slot_ids = NULL;
+    lc->break_stack = NULL;
+    lc->continue_stack = NULL;
+    lc->case_map = NULL;
+}
 
 static void lower_fail(LowerCtx *lc, const char *fmt, ...)
 {
@@ -2190,13 +2240,8 @@ static void lower_stmt(LowerCtx *lc, Statement *s)
 
         ir_build_cond_br(lc->ir, lc->cur, cond, body_bb->id, NULL, 0, exit_bb->id, NULL, 0);
 
-        if (lc->break_depth >= MAX_LOOP_NEST || lc->continue_depth >= MAX_LOOP_NEST) {
-            lower_fail(lc, "loop nesting exceeds limit");
-            return;
-        }
-
-        lc->break_stack[lc->break_depth++] = exit_bb;
-        lc->continue_stack[lc->continue_depth++] = head_bb;
+        lower_push_break(lc, exit_bb);
+        lower_push_continue(lc, head_bb);
 
         lc->cur = body_bb;
         lower_stmt_list(lc, s->body);
@@ -2243,13 +2288,8 @@ static void lower_stmt(LowerCtx *lc, Statement *s)
             ir_build_br(lc->ir, lc->cur, body_bb->id, NULL, 0);
         }
 
-        if (lc->break_depth >= MAX_LOOP_NEST || lc->continue_depth >= MAX_LOOP_NEST) {
-            lower_fail(lc, "loop nesting exceeds limit");
-            return;
-        }
-
-        lc->break_stack[lc->break_depth++] = exit_bb;
-        lc->continue_stack[lc->continue_depth++] = step_bb;
+        lower_push_break(lc, exit_bb);
+        lower_push_continue(lc, step_bb);
 
         lc->cur = body_bb;
         lower_stmt_list(lc, s->body);
@@ -2282,13 +2322,8 @@ static void lower_stmt(LowerCtx *lc, Statement *s)
 
         ir_build_br(lc->ir, lc->cur, body_bb->id, NULL, 0);
 
-        if (lc->break_depth >= MAX_LOOP_NEST || lc->continue_depth >= MAX_LOOP_NEST) {
-            lower_fail(lc, "loop nesting exceeds limit");
-            return;
-        }
-
-        lc->break_stack[lc->break_depth++] = exit_bb;
-        lc->continue_stack[lc->continue_depth++] = cond_bb;
+        lower_push_break(lc, exit_bb);
+        lower_push_continue(lc, cond_bb);
 
         lc->cur = body_bb;
         lower_stmt_list(lc, s->body);
@@ -2323,20 +2358,12 @@ static void lower_stmt(LowerCtx *lc, Statement *s)
             return;
         }
 
-        if (lc->break_depth >= MAX_LOOP_NEST) {
-            lower_fail(lc, "switch nesting exceeds limit");
-            return;
-        }
-
         // Pre-allocate one IrBlock per case/default label attached to this switch
         for (item = s->cases; item; item = item->case_next) {
             IrBlock *cbb;
 
-            if (lc->case_map_count >= MAX_CASE_MAP) {
-                lower_fail(lc, "too many switch cases");
-                return;
-            }
-
+            lc->case_map = lower_grow(lc->case_map, &lc->case_map_capacity, lc->case_map_count + 1u,
+                                      sizeof *lc->case_map);
             cbb = ir_func_add_block(lc->ir, item->is_default ? "sw_def" : "sw_case");
             lc->case_map[lc->case_map_count].stmt = item;
             lc->case_map[lc->case_map_count].block = cbb;
@@ -2368,7 +2395,7 @@ static void lower_stmt(LowerCtx *lc, Statement *s)
             }
         }
 
-        lc->break_stack[lc->break_depth++] = exit_bb;
+        lower_push_break(lc, exit_bb);
         lc->cur = ir_func_add_block(lc->ir, "sw_body");
         lower_stmt_list(lc, s->body);
         --lc->break_depth;
@@ -2518,13 +2545,6 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
             continue;
         }
 
-        if (lc.slot_map_count >= MAX_LOCAL_SLOTS) {
-            lower_fail(&lc, "too many local slots");
-            free(lc.goto_blocks);
-            ir_func_destroy(lc.ir);
-            return NULL;
-        }
-
         sz = ast_type_width(p, s->type);
         align = ast_type_alignment(s->type);
         is_agg = s->type.array || ast_structure_object(s->type);
@@ -2535,7 +2555,7 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
 
         if (!is_agg) {
             if (!lower_type(&lc, s->type, &stype, &sas)) {
-                free(lc.goto_blocks);
+                lower_free(&lc);
                 ir_func_destroy(lc.ir);
                 return NULL;
             }
@@ -2562,6 +2582,10 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
             lc.ir->slots[sid].param_index = param_idx;
         }
 
+        lc.slot_syms = lower_grow(lc.slot_syms, &lc.slot_sym_capacity, lc.slot_map_count + 1u,
+                                  sizeof *lc.slot_syms);
+        lc.slot_ids = lower_grow(lc.slot_ids, &lc.slot_id_capacity, lc.slot_map_count + 1u,
+                                 sizeof *lc.slot_ids);
         lc.slot_syms[lc.slot_map_count] = s;
         lc.slot_ids[lc.slot_map_count] = sid;
         ++lc.slot_map_count;
@@ -2581,7 +2605,7 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
 
         if (sid == IR_SLOT_NONE) {
             lower_fail(&lc, "parameter %u slot not found", i);
-            free(lc.goto_blocks);
+            lower_free(&lc);
             ir_func_destroy(lc.ir);
             return NULL;
         }
@@ -2595,7 +2619,7 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
 
             // K&R functions receive promoted ABI parameter types (fsym->params[i])
             if (!lower_type(&lc, fsym->params[i], &param_t, &param_as)) {
-                free(lc.goto_blocks);
+                lower_free(&lc);
                 ir_func_destroy(lc.ir);
                 return NULL;
             }
@@ -2614,7 +2638,7 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
                                       slot->scalar_addr_space);
 
             if (lc.failed) {
-                free(lc.goto_blocks);
+                lower_free(&lc);
                 ir_func_destroy(lc.ir);
                 return NULL;
             }
@@ -2624,7 +2648,7 @@ static IrFunc *lower_function(Parser *p, Function *f, char *reason, size_t reaso
     }
 
     lower_stmt_list(&lc, f->body);
-    free(lc.goto_blocks);
+    lower_free(&lc);
 
     if (lc.failed) {
         ir_func_destroy(lc.ir);

@@ -191,7 +191,7 @@ static void narrow_rodata_struct_arrays(Parser *p)
             s->type.array == ~0u || s->type.pointers ||
             (s->type.element && s->type.element->array) || s->type.base != TY_STRUCT ||
             !s->type.structure || !s->type.structure->complete || s->type.structure->is_union ||
-            s->type.structure->is_enum || p->tag_count >= 64)
+            s->type.structure->is_enum)
             continue;
 
         old_st = s->type.structure;
@@ -274,7 +274,7 @@ static void narrow_rodata_struct_arrays(Parser *p)
             continue;
 
         unsigned new_tag = p->tag_count + 1;
-        new_st = &p->tags[p->tag_count++];
+        new_st = parser_new_tag(p, (Location){p->path, 1, 1});
         *new_st = *old_st;
         new_st->members = NULL;
         Member **tail = &new_st->members;
