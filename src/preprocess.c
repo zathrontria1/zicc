@@ -13,13 +13,18 @@ enum {
     PP_MACROS = 4092 + 6,
     PP_HIDE_WORDS = (PP_MACROS + 63) / 64,
     PP_PARAMS = 127,
-    PP_DEPTH = 64
+    PP_DEPTH = 64,
+    PP_INCLUDE_DEPTH = 200
 };
 
 typedef struct {
     char *data;
     size_t size, capacity;
 } Text;
+
+typedef struct {
+    int parent, taken, had_else; // state of one open #if: outer active, branch taken, #else seen
+} Conditional;
 
 typedef struct {
     char *text;
@@ -99,9 +104,6 @@ static void *allocate(size_t n)
 
 static void append(Text *text, const char *data, size_t size)
 {
-    if (size > 8 * 1024 * 1024 - text->size)
-        pp_error("<preprocessor>", 1, "expanded source exceeds 8 MiB");
-
     if (text->size + size + 1 > text->capacity) {
         char *p;
 
@@ -1558,10 +1560,12 @@ static void embed(Preprocessor *pp, Tokens *line)
     free_embed(&e);
 }
 
-static int read_physical_line(FILE *input, char *buffer, size_t capacity, size_t *out_length,
+// Reads one physical line into a buffer that grows as needed
+static int read_physical_line(FILE *input, char **line, size_t *capacity, size_t *out_length,
                               int *had_newline)
 {
     size_t length = 0;
+    char *buffer = *line;
     int c;
 
     *had_newline = 0;
@@ -1584,10 +1588,17 @@ static int read_physical_line(FILE *input, char *buffer, size_t capacity, size_t
             *out_length = length;
             return 1;
         }
-        if (length + 1 >= capacity) {
-            buffer[length] = 0;
-            *out_length = length;
-            return 1;
+        if (length + 1 >= *capacity) {
+            char *grown;
+
+            *capacity *= 2;
+            grown = realloc(buffer, *capacity);
+
+            if (!grown)
+                pp_error("<preprocessor>", 1, "out of memory");
+
+            buffer = grown;
+            *line = buffer;
         }
 
         buffer[length++] = (char)c;
@@ -1608,10 +1619,12 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
     const char *saved_logical_file = pp->logical_file;
     char *logical_file = NULL;
     int saved_line = pp->line, line = 0, comment = 0, active = 1, level = 0;
-    int parent[32], taken[32], had_else[32];
-    size_t total = 0;
+    Conditional *frames = NULL; // one entry per open #if
+    unsigned frame_capacity = 0;
     Tokens pending = {0};
-    char physical[4096];
+    long pending_depth = 0; // open parentheses in pending, so a macro call may continue
+    size_t physical_capacity = 256;
+    char *physical;
     size_t length = 0;
     int had_newline = 0;
 
@@ -1619,8 +1632,9 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
     pp->logical_file = NULL;
     pp->line = 1;
 
-    if (depth > 16)
-        fail(pp, "include nesting exceeds 16");
+    // Deep enough for real code, small enough to stop a header that includes itself forever
+    if (depth > PP_INCLUDE_DEPTH)
+        fail(pp, "include nesting exceeds 200");
 
     input = fopen(path, "rb");
 
@@ -1630,23 +1644,23 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
         record_dependency(pp, path, 1);
 
     {
-        unsigned char block[4096];
+        unsigned char *block = allocate(65536);
         size_t count;
 
-        while ((count = fread(block, 1, sizeof block, input)) != 0) {
-            total += count;
-
-            if (total > 1048576)
-                fail(pp, "source/header exceeds 1 MiB");
+        while ((count = fread(block, 1, 65536, input)) != 0) {
             if (memchr(block, 0, count))
                 fail(pp, "embedded NUL in source/header");
         }
+
+        free(block);
 
         if (ferror(input) || fseek(input, 0, SEEK_SET))
             fail(pp, "source read failed");
     }
 
-    while (read_physical_line(input, physical, sizeof physical, &length, &had_newline)) {
+    physical = allocate(physical_capacity);
+
+    while (read_physical_line(input, &physical, &physical_capacity, &length, &had_newline)) {
         Text logical = {0};
         Tokens ts = {0};
         int continued;
@@ -1666,14 +1680,11 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
 
             if (ferror(input))
                 fail(pp, "source read failed");
-            if (!had_newline && !feof(input))
-                fail(pp, "source line exceeds 4095 bytes");
-
             continued = had_newline && length && physical[length - 1] == '\\';
             append(&logical, physical, continued ? length - 1 : length);
 
             if (continued &&
-                !read_physical_line(input, physical, sizeof physical, &length, &had_newline))
+                !read_physical_line(input, &physical, &physical_capacity, &length, &had_newline))
                 fail(pp, ferror(input) ? "source read failed" : "unterminated line continuation");
         } while (continued);
 
@@ -1687,6 +1698,7 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
             if (pending.count)
                 emit(pp, &pending);
 
+            pending_depth = 0;
             pp->line = start;
 
             if (ts.count == 1) {
@@ -1700,8 +1712,13 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                 !strcmp(directive, "ifndef")) {
                 int test = 0;
 
-                if (level == 32)
-                    fail(pp, "conditional nesting exceeds 32");
+                if ((unsigned)level == frame_capacity) {
+                    frame_capacity = frame_capacity ? frame_capacity * 2 : 16;
+                    frames = realloc(frames, frame_capacity * sizeof *frames);
+
+                    if (!frames)
+                        fail(pp, "out of memory");
+                }
 
                 if (!strcmp(directive, "if")) {
                     if (active)
@@ -1713,20 +1730,20 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                     test = (macro_defined(pp, ts.items[2].text)) == !strcmp(directive, "ifdef");
                 }
 
-                parent[level] = active;
-                taken[level] = test;
-                had_else[level++] = 0;
+                frames[level].parent = active;
+                frames[level].taken = test;
+                frames[level++].had_else = 0;
                 active = active && test;
             } else if (!strcmp(directive, "elif") || !strcmp(directive, "elifdef") ||
                        !strcmp(directive, "elifndef")) {
                 int test;
 
-                if (!level || had_else[level - 1])
+                if (!level || frames[level - 1].had_else)
                     fail(pp, "unmatched #elif or #elif after #else");
 
                 test = 0;
 
-                if (parent[level - 1] && !taken[level - 1]) {
+                if (frames[level - 1].parent && !frames[level - 1].taken) {
                     if (!strcmp(directive, "elif"))
                         test = condition(pp, &ts, 2);
                     else {
@@ -1737,24 +1754,24 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                     }
                 }
 
-                active = parent[level - 1] && !taken[level - 1] && test;
-                taken[level - 1] |= test;
+                active = frames[level - 1].parent && !frames[level - 1].taken && test;
+                frames[level - 1].taken |= test;
             } else if (!strcmp(directive, "else")) {
-                if (!level || had_else[level - 1])
+                if (!level || frames[level - 1].had_else)
                     fail(pp, "unmatched/duplicate #else");
                 if (ts.count != 2)
                     fail(pp, "unexpected token after #else");
 
-                had_else[level - 1] = 1;
-                active = parent[level - 1] && !taken[level - 1];
-                taken[level - 1] = 1;
+                frames[level - 1].had_else = 1;
+                active = frames[level - 1].parent && !frames[level - 1].taken;
+                frames[level - 1].taken = 1;
             } else if (!strcmp(directive, "endif")) {
                 if (!level)
                     fail(pp, "unmatched #endif");
                 if (ts.count != 2)
                     fail(pp, "unexpected token after #endif");
 
-                active = parent[--level];
+                active = frames[--level].parent;
             } else if (active && !strcmp(directive, "define"))
                 define(pp, &ts);
             else if (active && !strcmp(directive, "undef")) {
@@ -1854,8 +1871,23 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                 file(pp, joined, depth + 1);
             } else if (active)
                 fail(pp, "unsupported preprocessor directive");
-        } else if (active)
+        } else if (active && ts.count) {
+            size_t i;
+
+            // Expand finished code line by line so long files never build one huge token list.
+            // Keep collecting while a function-like macro call could still reach into this line
+            if (pending.count && !pending_depth && !equal(&ts.items[0], "("))
+                emit(pp, &pending);
+
+            for (i = 0; i < ts.count; ++i) {
+                if (equal(&ts.items[i], "("))
+                    ++pending_depth;
+                else if (equal(&ts.items[i], ")"))
+                    --pending_depth;
+            }
+
             copy_tokens(&pending, &ts, 0, ts.count);
+        }
 
         clear_tokens(&ts);
     }
@@ -1864,6 +1896,8 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
         fail(pp, "source read failed");
 
     fclose(input);
+    free(physical);
+    free(frames);
     pp->line = line;
 
     if (level)

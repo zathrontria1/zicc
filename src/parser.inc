@@ -1279,20 +1279,26 @@ static Expr *unary_expression(Parser *p)
         lex(p);
     } else if (p->token.kind == TOK_STRING) {
         String *string = allocate(sizeof *string);
+        size_t capacity = 0;
 
-        string->bytes = allocate(4096);
         string->id = ++p->string_count;
 
         do {
-            if (string->size + p->token.length + 1 > 4096)
-                error_at(at, "concatenated string too long");
+            if (string->size + p->token.length > MAX_STRING_BYTES - 1)
+                error_at(at, "string literal exceeds %u bytes", MAX_STRING_BYTES);
+
+            // Room for this piece and the final terminating zero
+            if (string->size + p->token.length + 1 > capacity) {
+                capacity = (string->size + p->token.length + 1) * 2;
+                string->bytes = reallocate(string->bytes, capacity);
+            }
 
             memcpy(string->bytes + string->size, p->token.bytes, p->token.length);
             string->size += p->token.length;
             lex(p);
         } while (p->token.kind == TOK_STRING);
 
-        ++string->size;
+        string->bytes[string->size++] = 0;
         *p->string_tail = string;
         p->string_tail = &string->next;
         e = new_expr(EX_STRING, at, far_type(type(TY_CHAR, 1)));
@@ -2566,20 +2572,21 @@ static void structure_definition(Parser *p, Structure *record)
 static Symbol *linked_symbol(Parser *p, const char *name)
 {
     unsigned i;
-    Symbol *hidden = NULL;
+    Symbol *found = NULL, *hidden = NULL;
 
-    for (i = 0; i < p->symbol_count; ++i) {
-        Symbol *s = &p->symbols[i];
+    // The chain runs newest first, so keep the oldest real match and the newest library one
+    for (i = symbol_chain(p, name); i; i = p->symbols[i - 1].name_next) {
+        Symbol *s = &p->symbols[i - 1];
 
         if (!s->owner && !strcmp(s->name, name)) {
             if (!s->implicit_library)
-                return s;
-
-            hidden = s;
+                found = s;
+            else if (!hidden)
+                hidden = s;
         }
     }
 
-    return hidden;
+    return found ? found : hidden;
 }
 
 static void merge_object_type(Symbol *s, Type *candidate, Location at)

@@ -149,7 +149,7 @@ typedef struct {
     uint32_t number, number_high;
     Type number_type;
     char name[64];
-    unsigned char bytes[1024];
+    unsigned char *bytes; // string literal bytes, kept in the parser's token buffer
     size_t length;
 } Token;
 
@@ -168,6 +168,7 @@ struct Relocation {
 enum {
     MAX_PARAMETERS = 127,
     MAX_ARGUMENTS = 256,
+    MAX_STRING_BYTES = 65535, // one string literal, even after joining, must fit in one ROM bank
     STACK_BYTES = 1024,
     MAX_RETURN_ADDRESS_BYTES = 3
 };
@@ -198,6 +199,7 @@ struct Symbol {
     // Number of this symbol inside the function the AST passes are working on
     // Only valid while body_serial matches the passes' current numbering
     unsigned body_slot, body_serial;
+    unsigned name_next; // previous symbol (index + 1) in the same name-hash bucket, 0 at the end
 };
 
 typedef struct {
@@ -360,6 +362,10 @@ typedef struct {
     int line, column;
     unsigned next_id;
     Token token;
+    unsigned *symbol_buckets; // name hash -> newest symbol index + 1, chained through name_next
+    unsigned symbol_bucket_mask, symbols_indexed;
+    unsigned char *token_text; // grows to hold the longest string literal seen
+    size_t token_text_capacity;
 
     // Growable tables whose entries never move, because code keeps pointers into them
     // Grow them with parser_new_symbol_slot, parser_new_alias and parser_new_tag

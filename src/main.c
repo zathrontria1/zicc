@@ -46,6 +46,7 @@ static Type type(BaseType base, unsigned pointers)
 }
 
 static void *allocate(size_t size);
+static void *reallocate(void *memory, size_t size);
 static void enter_nested_parse(Parser *p);
 
 /* Derived types keep their immediate element when arrays occur inside the
@@ -393,6 +394,18 @@ static void *allocate(size_t size)
     return memory;
 }
 
+static void *reallocate(void *memory, size_t size)
+{
+    void *grown = realloc(memory, size);
+
+    if (!grown) {
+        fputs("zicc: out of memory\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    return grown;
+}
+
 // Upper bounds for the parser tables, far beyond any real program
 enum {
     MAX_SYMBOLS = 1 << 20,
@@ -524,6 +537,10 @@ static void parser_detach_tables(Parser *p)
     p->tag_count = p->tag_capacity = 0;
     p->paths = NULL;
     p->path_count = p->path_capacity = 0;
+    p->token_text = NULL;
+    p->token_text_capacity = 0;
+    p->symbol_buckets = NULL;
+    p->symbol_bucket_mask = p->symbols_indexed = 0;
 }
 
 static void parser_release_tables(Parser *p)
@@ -532,6 +549,8 @@ static void parser_release_tables(Parser *p)
     stable_release(p->aliases, (size_t)MAX_ALIASES * sizeof *p->aliases);
     stable_release(p->tags, (size_t)MAX_TAGS * sizeof *p->tags);
     free(p->paths);
+    free(p->token_text);
+    free(p->symbol_buckets);
     parser_detach_tables(p);
 }
 
@@ -578,8 +597,10 @@ static void symbol_copy(Symbol *dst, const Symbol *src)
 {
     Type *old_params = dst->params;
     char (*old_names)[64] = dst->param_names;
+    unsigned name_next = dst->name_next; // dst keeps its own place in the name index
 
     *dst = *src;
+    dst->name_next = name_next;
     dst->params = NULL;
     dst->param_names = NULL;
     dst->param_capacity = 0;
@@ -744,6 +765,52 @@ static unsigned escaped_byte(Parser *p)
     }
 }
 
+// Reads the start of a preprocessor marker '#line N "' and returns how many bytes it used,
+// or 0 if it is not one. Done by hand because sscanf measures the whole rest of the source
+// first, which made every marker cost the length of the remaining file
+static int line_marker(const char *s, int *line)
+{
+    const char *start = s;
+    long value = 0;
+    int negative = 0, digits = 0;
+
+    if (strncmp(s, "#line", 5))
+        return 0;
+
+    s += 5;
+
+    while (isspace((unsigned char)*s)) {
+        ++s;
+    }
+
+    if (*s == '+' || *s == '-')
+        negative = *s++ == '-';
+
+    while (isdigit((unsigned char)*s)) {
+        if (value < INT_MAX)
+            value = value * 10 + (*s - '0');
+
+        ++s;
+        ++digits;
+    }
+
+    if (!digits)
+        return 0;
+
+    while (isspace((unsigned char)*s)) {
+        ++s;
+    }
+
+    if (*s != '"')
+        return 0;
+
+    if (value > INT_MAX)
+        value = INT_MAX;
+
+    *line = (int)(negative ? -value : value);
+    return (int)(s + 1 - start);
+}
+
 static void lex(Parser *p)
 {
     Token *t = &p->token;
@@ -758,8 +825,9 @@ static void lex(Parser *p)
             int line, consumed = 0;
             size_t length = 0;
 
-            if (sscanf(p->source + p->position, "#line %d \"%n", &line, &consumed) != 1 ||
-                !consumed)
+            consumed = line_marker(p->source + p->position, &line);
+
+            if (!consumed)
                 error_at(here(p), "invalid source location marker");
 
             p->position += (size_t)consumed;
@@ -905,12 +973,18 @@ static void lex(Parser *p)
         t->kind = TOK_STRING;
 
         while (peek(p) != '"') {
-            if (t->length + 1 >= sizeof t->bytes)
-                error_at(t->location, "string literal too long");
+            if (t->length == MAX_STRING_BYTES)
+                error_at(t->location, "string literal exceeds %u bytes", MAX_STRING_BYTES);
 
-            t->bytes[t->length++] = (unsigned char)escaped_byte(p);
+            if (t->length == p->token_text_capacity) {
+                p->token_text_capacity = p->token_text_capacity ? p->token_text_capacity * 2 : 256;
+                p->token_text = reallocate(p->token_text, p->token_text_capacity);
+            }
+
+            p->token_text[t->length++] = (unsigned char)escaped_byte(p);
         }
 
+        t->bytes = p->token_text;
         advance(p);
         return;
     }
@@ -1121,15 +1195,60 @@ static void expect(Parser *p, int kind, const char *description)
         error_at(p->token.location, "expected %s", description);
 }
 
+static unsigned symbol_name_hash(const char *name)
+{
+    unsigned hash = 2166136261u;
+
+    while (*name) {
+        hash = (hash ^ (unsigned char)*name++) * 16777619u;
+    }
+
+    return hash;
+}
+
+// Adds symbols created since the last lookup to the name index. Names are filled in right
+// after a slot is made and never change, so indexing at lookup time sees the final name
+static void symbol_index_update(Parser *p)
+{
+    if ((size_t)p->symbol_count * 2 > (size_t)p->symbol_bucket_mask + 1 || !p->symbol_buckets) {
+        unsigned buckets = 1024;
+
+        while (buckets < p->symbol_count * 4) {
+            buckets *= 2;
+        }
+
+        free(p->symbol_buckets);
+        p->symbol_buckets = allocate(buckets * sizeof *p->symbol_buckets);
+        p->symbol_bucket_mask = buckets - 1;
+        p->symbols_indexed = 0;
+    }
+
+    for (; p->symbols_indexed < p->symbol_count; ++p->symbols_indexed) {
+        Symbol *s = &p->symbols[p->symbols_indexed];
+        unsigned *bucket = &p->symbol_buckets[symbol_name_hash(s->name) & p->symbol_bucket_mask];
+
+        s->name_next = *bucket;
+        *bucket = p->symbols_indexed + 1;
+    }
+}
+
+// The first symbol (index + 1) whose name hashes like this one, newest first
+static unsigned symbol_chain(Parser *p, const char *name)
+{
+    symbol_index_update(p);
+    return p->symbol_buckets[symbol_name_hash(name) & p->symbol_bucket_mask];
+}
+
 static Symbol *find_symbol(Parser *p, const char *name)
 {
     unsigned i;
 
-    for (i = p->symbol_count; i; --i) {
-        if (!strcmp(p->symbols[i - 1].name, name) && !p->symbols[i - 1].block_linkage &&
-            (!p->symbols[i - 1].owner ||
-             (p->current && p->symbols[i - 1].owner == p->current->id && p->symbols[i - 1].active)))
-            return &p->symbols[i - 1];
+    for (i = symbol_chain(p, name); i; i = p->symbols[i - 1].name_next) {
+        Symbol *s = &p->symbols[i - 1];
+
+        if (!strcmp(s->name, name) && !s->block_linkage &&
+            (!s->owner || (p->current && s->owner == p->current->id && s->active)))
+            return s;
     }
 
     return NULL;
@@ -2327,7 +2446,8 @@ static int run_worker_stream(FILE *in, char *exe_path, int emit_protocol)
 
             free(line);
 
-            if (count == 0 || count > 4096) {
+            // A sanity bound against a corrupt request, far above any real command line
+            if (count == 0 || count > (1ul << 20)) {
                 fputs("zicc: invalid batch job argument count\n", stderr);
                 return EXIT_FAILURE;
             }

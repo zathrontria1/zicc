@@ -1297,7 +1297,8 @@ static void initializer_string(Initializer *init, Type *t, unsigned offset)
     Parser *p = init->p;
 
     unsigned count = 0, i;
-    unsigned char bytes[4096];
+    unsigned char *bytes = NULL;
+    size_t capacity = 0;
     Location at = p->token.location;
 
     if (!init->automatic && init->symbol->wram) {
@@ -1323,8 +1324,13 @@ static void initializer_string(Initializer *init, Type *t, unsigned offset)
     }
 
     do {
-        if (count + p->token.length >= sizeof bytes)
-            error_at(at, "character initializer string too long");
+        if (count + p->token.length > MAX_STRING_BYTES)
+            error_at(at, "character initializer string exceeds %u bytes", MAX_STRING_BYTES);
+
+        if (count + p->token.length + 1 > capacity) {
+            capacity = (count + p->token.length + 1) * 2;
+            bytes = reallocate(bytes, capacity);
+        }
 
         memcpy(bytes + count, p->token.bytes, p->token.length);
         count += (unsigned)p->token.length;
@@ -1342,6 +1348,8 @@ static void initializer_string(Initializer *init, Type *t, unsigned offset)
         e->value = i < count ? bytes[i] : 0;
         initializer_store(init, array_element(*t), offset + i, e);
     }
+
+    free(bytes);
 }
 
 /* Only an explicit brace list owns its closing brace. An unbraced

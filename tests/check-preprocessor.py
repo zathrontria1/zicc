@@ -174,6 +174,7 @@ def main():
         'cr_mixed_lines': (b'__LINE__\r__LINE__\r\n__LINE__\n\r__LINE__\r', ['1', '2', '3', '5']),
         'cr_include': (b'#include "cr_data.h"\nCR_VAL\n', ['99']),
         'cr_long_file': (b'int a0;\r' * 700, ['int', 'a0', ';'] * 700),
+        'cr_long_line': (b'//' + b'a' * 20000 + b'\rint z;\r', ['int', 'z', ';']),
     }
     for name, (raw_bytes, expected_tokens) in cr_cases.items():
         path = OUT / (name + '.c')
@@ -187,7 +188,6 @@ def main():
         results[name] = 'PASS'
     cr_failures = {
         'cr_unterminated_continuation': (b'int x;\\\r', 'unterminated line continuation'),
-        'cr_line_too_long': (b'//' + b'a' * 4094 + b'\r', 'source line exceeds 4095 bytes'),
     }
     for name, (raw_bytes, diagnostic) in cr_failures.items():
         path = OUT / (name + '.c')

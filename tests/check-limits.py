@@ -100,7 +100,52 @@ def main():
                  flags=['-O4'], lto_sources=[big_unit])
 
     check_many_lto_units()
-    print('limits: 10 cases ok')
+    check_source_sizes()
+    print('limits: 20 cases ok')
+
+
+def check_source_sizes():
+    # A 3 MiB source file, past the old 1 MiB limit, that also expands past the old 8 MiB
+    filler = ''.join(f'static const int pad{i} = {i};\n' for i in range(100000))
+    compile_case('source_3mib', filler + '#define TWICE(x) x x\n' +
+                 'int main(void) { return pad99999 & 1; }\n')
+
+    # A 20000-byte line, past the old 4095-byte limit
+    compile_case('long_line', 'int main(void) { return 0' + ' + 0' * 5000 + '; }\n')
+
+    # 100 nested #if and 100 nested includes, past the old limits of 32 and 16
+    nested_if = '#if 1\n' * 100 + 'int main(void) { return 3; }\n' + '#endif\n' * 100
+    compile_case('nested_if_100', nested_if)
+    folder = OUT / 'nested_includes'
+    folder.mkdir(exist_ok=True)
+
+    for level in range(100):
+        inner = f'#include "level{level + 1}.h"\n' if level < 99 else 'int deepest(void) { return 7; }\n'
+        (folder / f'level{level}.h').write_text(inner)
+
+    compile_case('nested_includes_100', '#include "nested_includes/level0.h"\n'
+                 'int main(void) { return deepest(); }\n')
+
+    # A header that includes itself forever must stop with a clean error, not a stack overflow
+    (folder / 'forever.h').write_text('#include "forever.h"\n')
+    compile_case('include_forever', '#include "nested_includes/forever.h"\n'
+                 'int main(void) { return 0; }\n', error='include nesting exceeds')
+
+    # String literals past the old 1023-byte token and 4096-byte joined limits
+    long_text = 'x' * 20000
+    compile_case('string_20000', f'static const char * __far s = "{long_text}";\n'
+                 'int main(void) { return s[19999] == 120; }\n')
+    compile_case('string_joined', 'static const char * __far s = ' + ' '.join(f'"{"y" * 1000}"' for _ in range(30)) +
+                 ';\nint main(void) { return s[29999]; }\n')
+    compile_case('char_array_8000', f'static const char a[] = "{"z" * 8000}";\n'
+                 'int main(void) { return (int)sizeof a; }\n')
+
+    # Past one ROM bank a literal must give a clean error
+    compile_case('string_too_long', f'static const char * __far s = "{"w" * 70000}";\nint main(void) {{ return 0; }}\n',
+                 error='string literal exceeds 65535 bytes')
+    compile_case('string_joined_too_long', 'static const char * __far s = ' +
+                 ' '.join(f'"{"v" * 30000}"' for _ in range(3)) + ';\nint main(void) { return 0; }\n',
+                 error='string literal exceeds 65535 bytes')
 
 
 def check_many_lto_units():

@@ -151,8 +151,9 @@ The six predefined table entries are `__ZICC__` (1), `__ZICC_BINARY64__`
 `__STDC_EMBED_...__` results (NOT_FOUND 0, FOUND 1, EMPTY 2). The table
 starts with room for 4,092 more definitions. Names can have up to 63
 characters and function macros up to 127 parameters. The preprocessor allows
-16 nested includes, 32 nested conditional groups, 1 MiB per source or header,
-and 8 MiB of expanded text. A physical source line has a 4,095-byte limit.
+200 nested includes. Source and header size, line length, conditional nesting
+and expanded text have no fixed limit. A string literal, even after joining
+adjacent literals, can hold up to 65,535 bytes so it fits in one ROM bank.
 Macro-argument and conditional-expression nesting each have a limit of 64,
 and expansion limits a chunk to 262,144 tokens or expansion steps. Its
 host interface returns expanded text and the

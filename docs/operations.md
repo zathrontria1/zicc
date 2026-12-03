@@ -692,9 +692,11 @@ subsequent changes belong to the application.
 - Backslash-newline continuations and multiline invocations work. Comments
   separate tokens; strings and character literals retain their contents.
 - Limits: 4,096 macro slots (including table-backed predefined macros),
-  32 nested conditional groups, 16 include levels,
-  64 expression/argument nesting levels, 262,144 tokens/expansion operations per
-  chunk, 1 MiB per source/header and 8 MiB expanded text.
+  200 include levels, 64 expression/argument nesting levels and 262,144
+  tokens/expansion operations per chunk. Source and header size, line length,
+  conditional nesting and expanded text are limited only by host memory.
+  Ordinary lines are expanded one at a time; a chunk only spans lines while a
+  function-like macro call may still continue.
 - Include directives accept macro-expanded header names.
   `#line` remaps source locations and the predefined file and line macros.
   Variadic macros and general pragmas are unsupported.
