@@ -149,7 +149,9 @@ physical search path for includes and resources intact.
 The six predefined table entries are `__ZICC__` (1), `__ZICC_BINARY64__`
 (0 or 1), `__SIZE_TYPE__` (`unsigned int`), and the three
 `__STDC_EMBED_...__` results (NOT_FOUND 0, FOUND 1, EMPTY 2). The table
-starts with room for 4,092 more definitions. Names can have up to 63
+grows as needed, and names are found through a hash index. Each expanded token
+shares one stored list of the macros it must not expand again, so deep or
+numerous macros cost little memory. Names can have up to 63
 characters and function macros up to 127 parameters. The preprocessor allows
 200 nested includes. Source and header size, line length, conditional nesting
 and expanded text have no fixed limit. A string literal, even after joining

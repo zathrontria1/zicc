@@ -8,10 +8,7 @@
 #include <string.h>
 #include "headers/preprocess.h"
 
-/* Reserve six slots for the predefined macros */
 enum {
-    PP_MACROS = 4092 + 6,
-    PP_HIDE_WORDS = (PP_MACROS + 63) / 64,
     PP_PARAMS = 127,
     PP_DEPTH = 64,
     PP_INCLUDE_DEPTH = 200
@@ -26,9 +23,18 @@ typedef struct {
     int parent, taken, had_else; // state of one open #if: outer active, branch taken, #else seen
 } Conditional;
 
+// The macros a token must not expand again, as a sorted list of macro numbers.
+// Each distinct list is stored once and never changes, so tokens just share a pointer.
+// Tokens read straight from the source have no list (NULL)
+typedef struct HideSet {
+    struct HideSet *next; // next list in the same hash bucket
+    unsigned hash, count;
+    unsigned items[];
+} HideSet;
+
 typedef struct {
     char *text;
-    uint64_t hide[PP_HIDE_WORDS];
+    const HideSet *hide;
     int line, column, gap;
 } Token;
 
@@ -46,12 +52,19 @@ typedef struct {
     char name[64];
     char (*params)[64];
     int defined, function, arity;
+    unsigned name_next; // next macro (index + 1) in the same name-hash bucket
     Tokens body;
 } Macro;
 
 typedef struct {
-    Macro macros[PP_MACROS];
-    int macro_count;
+    Macro *macros;
+    unsigned macro_count, macro_capacity;
+    unsigned *free_macros, free_count; // slots left by #undef, reused before growing
+    unsigned *macro_buckets, macro_bucket_mask; // name hash -> macro index + 1
+    HideSet **hide_buckets;
+    unsigned hide_bucket_mask, hide_count;
+    unsigned *hide_scratch; // room to build a list before it is stored
+    size_t hide_scratch_capacity;
     const char *include_dir, *path, *logical_file;
     int line;
     Text output;
@@ -199,7 +212,7 @@ static void copy_tokens(Tokens *to, const Tokens *from, size_t begin, size_t end
         Token t = from->items[i], c = token(t.text, strlen(t.text), t.line, t.gap);
 
         c.column = t.column;
-        memcpy(c.hide, t.hide, sizeof c.hide);
+        c.hide = t.hide;
         push(to, c);
     }
 }
@@ -312,16 +325,282 @@ static void lex(Preprocessor *pp, Tokens *ts, const char *s, int *comment)
     }
 }
 
+static unsigned name_hash(const char *name)
+{
+    unsigned hash = 2166136261u;
+
+    while (*name) {
+        hash = (hash ^ (unsigned char)*name++) * 16777619u;
+    }
+
+    return hash;
+}
+
+static unsigned *macro_bucket(Preprocessor *pp, const char *name)
+{
+    return &pp->macro_buckets[name_hash(name) & pp->macro_bucket_mask];
+}
+
 static int macro_index(Preprocessor *pp, const char *name)
 {
-    int i;
+    unsigned i;
 
-    for (i = 0; i < pp->macro_count; ++i) {
-        if (pp->macros[i].defined && !strcmp(pp->macros[i].name, name))
-            return i;
+    for (i = *macro_bucket(pp, name); i; i = pp->macros[i - 1].name_next) {
+        if (!strcmp(pp->macros[i - 1].name, name))
+            return (int)(i - 1);
     }
 
     return -1;
+}
+
+// Rebuilds the name index with room for at least four buckets per macro
+static void macro_rehash(Preprocessor *pp)
+{
+    unsigned buckets = 256, i;
+
+    while (buckets < pp->macro_capacity * 2) {
+        buckets *= 2;
+    }
+
+    free(pp->macro_buckets);
+    pp->macro_buckets = calloc(buckets, sizeof *pp->macro_buckets);
+
+    if (!pp->macro_buckets)
+        pp_error("<preprocessor>", 1, "out of memory");
+
+    pp->macro_bucket_mask = buckets - 1;
+
+    for (i = 0; i < pp->macro_count; ++i) {
+        if (pp->macros[i].defined) {
+            unsigned *bucket = macro_bucket(pp, pp->macros[i].name);
+
+            pp->macros[i].name_next = *bucket;
+            *bucket = i + 1;
+        }
+    }
+}
+
+// Makes a defined, empty macro with this name and returns its index
+static int macro_add(Preprocessor *pp, const char *name)
+{
+    unsigned index, *bucket;
+
+    if (pp->free_count)
+        index = pp->free_macros[--pp->free_count];
+    else {
+        if (pp->macro_count == pp->macro_capacity) {
+            Macro *grown;
+
+            pp->macro_capacity = pp->macro_capacity ? pp->macro_capacity * 2 : 64;
+            grown = realloc(pp->macros, pp->macro_capacity * sizeof *grown);
+
+            if (!grown)
+                pp_error("<preprocessor>", 1, "out of memory");
+
+            pp->macros = grown;
+            memset(pp->macros + pp->macro_count, 0,
+                   (pp->macro_capacity - pp->macro_count) * sizeof *grown);
+
+            // Every slot can be freed at most once, so the free list needs the same room
+            pp->free_macros = realloc(pp->free_macros, pp->macro_capacity * sizeof *pp->free_macros);
+
+            if (!pp->free_macros)
+                pp_error("<preprocessor>", 1, "out of memory");
+
+            macro_rehash(pp);
+        }
+
+        index = pp->macro_count++;
+    }
+
+    strcpy(pp->macros[index].name, name);
+    pp->macros[index].defined = 1;
+    bucket = macro_bucket(pp, name);
+    pp->macros[index].name_next = *bucket;
+    *bucket = index + 1;
+    return (int)index;
+}
+
+static void clear_macro(Macro *macro);
+
+static void macro_remove(Preprocessor *pp, int index)
+{
+    unsigned *link = macro_bucket(pp, pp->macros[index].name);
+
+    while (*link != (unsigned)index + 1) {
+        link = &pp->macros[*link - 1].name_next;
+    }
+
+    *link = pp->macros[index].name_next;
+    clear_macro(&pp->macros[index]);
+    pp->free_macros[pp->free_count++] = (unsigned)index;
+}
+
+// Returns the stored copy of a sorted list of macro numbers, adding it if it is new
+static const HideSet *hide_intern(Preprocessor *pp, const unsigned *items, unsigned count)
+{
+    unsigned hash = 2166136261u, i;
+    HideSet **bucket, *set;
+
+    if (!count)
+        return NULL;
+
+    for (i = 0; i < count; ++i) {
+        hash = (hash ^ items[i]) * 16777619u;
+    }
+
+    if (pp->hide_count >= pp->hide_bucket_mask) {
+        unsigned buckets = pp->hide_bucket_mask ? (pp->hide_bucket_mask + 1) * 4 : 256;
+        HideSet **grown = calloc(buckets, sizeof *grown);
+
+        if (!grown)
+            pp_error("<preprocessor>", 1, "out of memory");
+
+        for (i = 0; pp->hide_buckets && i <= pp->hide_bucket_mask; ++i) {
+            while (pp->hide_buckets[i]) {
+                HideSet *next = pp->hide_buckets[i]->next;
+
+                pp->hide_buckets[i]->next = grown[pp->hide_buckets[i]->hash & (buckets - 1)];
+                grown[pp->hide_buckets[i]->hash & (buckets - 1)] = pp->hide_buckets[i];
+                pp->hide_buckets[i] = next;
+            }
+        }
+
+        free(pp->hide_buckets);
+        pp->hide_buckets = grown;
+        pp->hide_bucket_mask = buckets - 1;
+    }
+
+    bucket = &pp->hide_buckets[hash & pp->hide_bucket_mask];
+
+    for (set = *bucket; set; set = set->next) {
+        if (set->hash == hash && set->count == count && !memcmp(set->items, items, count * sizeof *items))
+            return set;
+    }
+
+    set = malloc(sizeof *set + count * sizeof *items);
+
+    if (!set)
+        pp_error("<preprocessor>", 1, "out of memory");
+
+    set->hash = hash;
+    set->count = count;
+    memcpy(set->items, items, count * sizeof *items);
+    set->next = *bucket;
+    *bucket = set;
+    ++pp->hide_count;
+    return set;
+}
+
+static unsigned *hide_room(Preprocessor *pp, size_t count)
+{
+    if (count > pp->hide_scratch_capacity) {
+        unsigned *grown = realloc(pp->hide_scratch, count * 2 * sizeof *grown);
+
+        if (!grown)
+            pp_error("<preprocessor>", 1, "out of memory");
+
+        pp->hide_scratch = grown;
+        pp->hide_scratch_capacity = count * 2;
+    }
+
+    return pp->hide_scratch;
+}
+
+static int hide_has(const HideSet *set, unsigned index)
+{
+    unsigned low = 0, high = set ? set->count : 0;
+
+    while (low < high) {
+        unsigned middle = (low + high) / 2;
+
+        if (set->items[middle] == index)
+            return 1;
+
+        if (set->items[middle] < index)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+
+    return 0;
+}
+
+// Macros hidden in both lists
+static const HideSet *hide_and(Preprocessor *pp, const HideSet *a, const HideSet *b)
+{
+    unsigned i = 0, j = 0, count = 0, *out;
+
+    if (a == b)
+        return a;
+
+    if (!a || !b)
+        return NULL;
+
+    out = hide_room(pp, a->count < b->count ? a->count : b->count);
+
+    while (i < a->count && j < b->count) {
+        if (a->items[i] == b->items[j]) {
+            out[count++] = a->items[i];
+            ++i;
+            ++j;
+        } else if (a->items[i] < b->items[j])
+            ++i;
+        else
+            ++j;
+    }
+
+    return hide_intern(pp, out, count);
+}
+
+// Macros hidden in either list
+static const HideSet *hide_or(Preprocessor *pp, const HideSet *a, const HideSet *b)
+{
+    unsigned i = 0, j = 0, count = 0, *out;
+
+    if (a == b || !b)
+        return a;
+
+    if (!a)
+        return b;
+
+    out = hide_room(pp, (size_t)a->count + b->count);
+
+    while (i < a->count || j < b->count) {
+        if (j == b->count || (i < a->count && a->items[i] < b->items[j]))
+            out[count++] = a->items[i++];
+        else if (i == a->count || b->items[j] < a->items[i])
+            out[count++] = b->items[j++];
+        else {
+            out[count++] = a->items[i];
+            ++i;
+            ++j;
+        }
+    }
+
+    return hide_intern(pp, out, count);
+}
+
+static const HideSet *hide_add(Preprocessor *pp, const HideSet *set, unsigned index)
+{
+    unsigned i, count = 0, *out;
+
+    if (hide_has(set, index))
+        return set;
+
+    out = hide_room(pp, (set ? set->count : 0) + 1u);
+
+    for (i = 0; set && i < set->count && set->items[i] < index; ++i) {
+        out[count++] = set->items[i];
+    }
+
+    out[count++] = index;
+
+    for (; set && i < set->count; ++i) {
+        out[count++] = set->items[i];
+    }
+
+    return hide_intern(pp, out, count);
 }
 
 static int macro_defined(Preprocessor *pp, const char *name)
@@ -431,11 +710,9 @@ static void expand(Preprocessor *pp, Tokens *ts, unsigned depth)
         Tokens replacement = {0};
         MacroArgument *arguments = NULL;
         size_t end = i + 1, j;
-        uint64_t hide[PP_HIDE_WORDS];
+        const HideSet *hide = invocation.hide;
 
-        memcpy(hide, invocation.hide, sizeof hide);
-
-        if (index < 0 || (hide[index / 64] & (UINT64_C(1) << (index % 64)))) {
+        if (index < 0 || hide_has(hide, (unsigned)index)) {
             ++i;
             continue;
         }
@@ -492,9 +769,7 @@ static void expand(Preprocessor *pp, Tokens *ts, unsigned depth)
                 fail(pp, "wrong number of macro arguments");
 
             // A function replacement inherits only macros disabled at both ends
-            for (j = 0; j < PP_HIDE_WORDS; ++j) {
-                hide[j] &= ts->items[end].hide[j];
-            }
+            hide = hide_and(pp, hide, ts->items[end].hide);
 
             ++end;
         }
@@ -545,7 +820,6 @@ static void expand(Preprocessor *pp, Tokens *ts, unsigned depth)
                 Tokens joined = {0};
                 Text spelling = {0};
                 int comment = 0;
-                size_t word;
 
                 if (!j || j + 1 == replacement.count)
                     fail(pp, "token paste requires two operands");
@@ -566,9 +840,7 @@ static void expand(Preprocessor *pp, Tokens *ts, unsigned depth)
 
                 joined.items[0].gap = left->text[0] ? left->gap : (left->gap || right->gap);
 
-                for (word = 0; word < PP_HIDE_WORDS; ++word) {
-                    joined.items[0].hide[word] = left->hide[word] & right->hide[word];
-                }
+                joined.items[0].hide = hide_and(pp, left->hide, right->hide);
 
                 free(left->text);
                 free(replacement.items[j].text);
@@ -598,13 +870,8 @@ static void expand(Preprocessor *pp, Tokens *ts, unsigned depth)
 
         for (j = 0; j < replacement.count; ++j) {
             Token *t = &replacement.items[j];
-            size_t word;
 
-            for (word = 0; word < PP_HIDE_WORDS; ++word) {
-                t->hide[word] |= hide[word];
-            }
-
-            t->hide[index / 64] |= UINT64_C(1) << (index % 64);
+            t->hide = hide_add(pp, hide_or(pp, t->hide, hide), (unsigned)index);
             t->line = invocation.line;
             t->column = invocation.column;
         }
@@ -1010,20 +1277,16 @@ static void define(Preprocessor *pp, Tokens *ts)
 
     index = macro_index(pp, ts->items[at].text);
 
-    if (index < 0) {
-        for (index = 0; index < PP_MACROS && pp->macros[index].defined; ++index) {
-        }
+    if (index < 0)
+        index = macro_add(pp, ts->items[at].text);
 
-        if (index == PP_MACROS)
-            fail(pp, "too many macros");
-        if (index >= pp->macro_count)
-            pp->macro_count = index + 1;
-    }
-
+    // Redefining keeps the slot and its place in the name index, so only the body is replaced
     m = &pp->macros[index];
-    clear_macro(m);
-    strcpy(m->name, ts->items[at++].text);
-    m->defined = 1;
+    free(m->params);
+    m->params = NULL;
+    clear_tokens(&m->body);
+    m->function = m->arity = 0;
+    ++at;
 
     if (at < ts->count && equal(&ts->items[at], "(") && !ts->items[at].gap) {
         m->function = 1;
@@ -1083,12 +1346,7 @@ static void emit(Preprocessor *pp, Tokens *ts)
 
     for (i = 0; i < ts->count; ++i) {
         Token *t = &ts->items[i];
-        size_t word;
-        int expanded = 0;
-
-        for (word = 0; word < PP_HIDE_WORDS; ++word) {
-            expanded |= t->hide[word] != 0;
-        }
+        int expanded = t->hide != NULL;
 
         if (t->line != line) {
             char marker[32];
@@ -1783,7 +2041,7 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                 index = macro_index(pp, ts.items[2].text);
 
                 if (index >= 0)
-                    clear_macro(&pp->macros[index]);
+                    macro_remove(pp, index);
             } else if (active && !strcmp(directive, "line")) {
                 Tokens args = {0};
                 char *end;
@@ -1925,17 +2183,7 @@ char *preprocess_with_embeds(const char *path, const char *include_dir, Embedded
 
     pp->include_dir = include_dir;
     pp->dependencies = dependencies;
-    pp->macro_count = 6;
-    strcpy(pp->macros[5].name, "__SIZE_TYPE__");
-    pp->macros[5].defined = 1;
-    push(&pp->macros[5].body, token("unsigned", 8, 1, 1));
-    push(&pp->macros[5].body, token("int", 3, 1, 1));
-    strcpy(pp->macros[4].name, "__ZICC_BINARY64__");
-    pp->macros[4].defined = 1;
-    push(&pp->macros[4].body, token(binary64 ? "1" : "0", 1, 1, 1));
-    strcpy(pp->macros[0].name, "__ZICC__");
-    pp->macros[0].defined = 1;
-    push(&pp->macros[0].body, token("1", 1, 1, 1));
+    push(&pp->macros[macro_add(pp, "__ZICC__")].body, token("1", 1, 1, 1));
     {
         static const char *const names[] = {"__STDC_EMBED_NOT_FOUND__", "__STDC_EMBED_FOUND__",
                                             "__STDC_EMBED_EMPTY__"};
@@ -1943,10 +2191,15 @@ char *preprocess_with_embeds(const char *path, const char *include_dir, Embedded
         for (i = 0; i < 3; ++i) {
             char digit = (char)('0' + i);
 
-            strcpy(pp->macros[i + 1].name, names[i]);
-            pp->macros[i + 1].defined = 1;
-            push(&pp->macros[i + 1].body, token(&digit, 1, 1, 1));
+            push(&pp->macros[macro_add(pp, names[i])].body, token(&digit, 1, 1, 1));
         }
+    }
+    push(&pp->macros[macro_add(pp, "__ZICC_BINARY64__")].body, token(binary64 ? "1" : "0", 1, 1, 1));
+    {
+        int size_type = macro_add(pp, "__SIZE_TYPE__");
+
+        push(&pp->macros[size_type].body, token("unsigned", 8, 1, 1));
+        push(&pp->macros[size_type].body, token("int", 3, 1, 1));
     }
     file(pp, path, 0);
 
@@ -1955,10 +2208,24 @@ char *preprocess_with_embeds(const char *path, const char *include_dir, Embedded
 
     result = pp->output.data;
 
-    for (i = 0; i < PP_MACROS; ++i) {
+    for (i = 0; i < (int)pp->macro_count; ++i) {
         clear_macro(&pp->macros[i]);
     }
 
+    for (i = 0; pp->hide_buckets && i <= (int)pp->hide_bucket_mask; ++i) {
+        while (pp->hide_buckets[i]) {
+            HideSet *next = pp->hide_buckets[i]->next;
+
+            free(pp->hide_buckets[i]);
+            pp->hide_buckets[i] = next;
+        }
+    }
+
+    free(pp->macros);
+    free(pp->free_macros);
+    free(pp->macro_buckets);
+    free(pp->hide_buckets);
+    free(pp->hide_scratch);
     *ranges = pp->embeds;
     free(pp);
     return result;

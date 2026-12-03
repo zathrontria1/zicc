@@ -101,7 +101,34 @@ def main():
 
     check_many_lto_units()
     check_source_sizes()
-    print('limits: 20 cases ok')
+    check_macros()
+    print('limits: 24 cases ok')
+
+
+def check_macros():
+    # 50000 macros, past the old 4096-slot table, with #undef and redefinition in the middle
+    defines = ''.join(f'#define K{i} {i}\n' for i in range(50000))
+    compile_case('macros_50000', defines + '#undef K25000\n#define K25000 7\n'
+                 'int main(void) { return K49999 - 49999 + K25000; }\n')
+
+    # A chain of 3000 macros, each naming the next, expands through every one of them
+    chain = ''.join(f'#define L{i} L{i + 1}\n' for i in range(3000)) + '#define L3000 42\n'
+    compile_case('macro_chain_3000', chain + 'int main(void) { return L0; }\n')
+
+    # Self-reference and mutual recursion must stop instead of expanding forever,
+    # even when the macro numbers are far past the old bitmap size
+    recursive = (defines + 'int self = 2;\nint ping = 5;\n'
+                 '#define self (self + 1)\n#define ping (pong)\n#define pong (ping * 2)\n')
+    compile_case('macro_recursion', recursive + 'int main(void) { return self + ping; }\n')
+
+    # Many distinct hidden-macro lists: each wrapper expands through a different path
+    wrappers = ''.join(f'#define W{i}(x) (x + K{i})\n' for i in range(2000))
+    nested = '0'
+
+    for i in range(0, 2000, 40):
+        nested = f'W{i}({nested})'
+
+    compile_case('macro_wrappers', defines + wrappers + f'int main(void) {{ return {nested} != 0; }}\n')
 
 
 def check_source_sizes():

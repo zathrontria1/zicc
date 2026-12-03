@@ -354,8 +354,11 @@ def main():
     boundary=OUT/'macro-boundary.c'
     boundary.write_text(''.join(f'#define B{i} {i}\n' for i in range(4092))+'int main(void){return B4091!=4091;}\n')
     support.run([ROOT/'build/zicc.exe',boundary,'-o',boundary.with_suffix('.s')])
-    overflow=boundary.read_text()+'#define TOO_MANY 1\n'
-    BAD['macro_limit']=(overflow,'too many macros')
+
+    # Past the old 4,096-slot macro table, which now grows as needed
+    many=OUT/'macro-many.c'
+    many.write_text(''.join(f'#define C{i} {i}\n' for i in range(20000))+'int main(void){return C19999!=19999;}\n')
+    support.run([ROOT/'build/zicc.exe',many,'-o',many.with_suffix('.s')])
     for name,(text,message) in BAD.items():
         path=OUT/('bad_'+name+'.c');path.write_text(text)
         r=subprocess.run([str(ROOT/'build/zicc.exe'),str(path),'-o',str(path.with_suffix('.s'))],capture_output=True,text=True)
