@@ -194,7 +194,7 @@ def main():
 
     result = checks.build('volatile_device', VOLATILE, True)
     body = function_body(result['assembly'], 'run')
-    assert len(re.findall(r'lda a:\.loword\(device\)', body)) >= 3, body
+    assert len(re.findall(r'ld[axy] a:\.loword\(device\)', body)) >= 3, body
     print('PASS volatile_device', flush=True)
 
 

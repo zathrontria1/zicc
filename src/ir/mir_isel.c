@@ -6129,8 +6129,11 @@ static void emit_load_word_y(IselCtx *ic, IrValId vid)
 // A folded ROM pointer's low-word home can keep its scaled index across MIR branches
 static int retains_rom_index(const IselCtx *ic, const AddrTile *tile)
 {
+    int multi_shift = tile->scale >= 4u && tile->shared_index_ptr &&
+                      ic->ir->values[tile->shared_index_ptr].use_count >= 2u;
+
     return tile->shared_index_ptr && tile->is_far && !tile->index_bias &&
-           (tile->scale & (tile->scale - 1u)) != 0u &&
+           ((tile->scale & (tile->scale - 1u)) != 0u || multi_shift) &&
            ic->ir->values[tile->shared_index_ptr].addr_space == AS_ROM &&
            ic->folded[tile->shared_index_ptr];
 }

@@ -118,6 +118,7 @@ int ir_split_zero_quotient_prefix(IrFunc *f);
 int ir_version_parallel_near_loops(IrFunc *f, const Parser *p);
 int ir_const_integer(const IrFunc *f, IrValId id, uint64_t *constant);
 int ir_compare_constants(IrCmpPred pred, IrType type, uint64_t left, uint64_t right);
+const Symbol *ir_resolve_sym_root(const IrFunc *f, IrValId v);
 MirFunc *mir_isel(IrFunc *f, const Parser *p, const IrEmitCallbacks *cb, void *ctx);
 int mir_inst_writes_vreg(const MirInst *inst, uint32_t *out_vr);
 int mir_inst_reads_vreg(const MirInst *inst, uint32_t *out_vr);

@@ -412,30 +412,163 @@ static void collect_loops_with_preheaders(IrFunc *f, LoopInfo **loops, uint32_t 
 
 static const Symbol *resolve_loop_sym_root(const IrFunc *f, IrValId v)
 {
-    uint32_t depth = 0;
+    return ir_resolve_sym_root(f, v);
+}
 
-    while (v != IR_VAL_NONE && v < f->value_count && depth < 8u) {
-        const IrValue *val = &f->values[v];
+// Reassociate a 16-bit add/sub chain like (inv1 + var) - inv2 so (inv1 - inv2) hoists to pre
+static int reassociate_invariant_add_sub(IrFunc *f, const LoopInfo *lp, IrBlock *pre,
+                                         IrInst *inst)
+{
+    IrValId inner_val;
+    IrValId outer_inv;
+    int outer_is_sub;
+    int inner_on_rhs = 0;
+    const IrValue *iv;
+    IrInst *cast_inst = NULL;
+    IrInst *inner;
+    int lhs_inv;
+    int rhs_inv;
+    IrValId inv1;
+    IrValId var;
+    int inner_is_sub;
+    int inv1_on_rhs;
+    IrOp hoisted_op;
+    IrValId hoisted_lhs;
+    IrValId hoisted_rhs;
+    IrOp remain_op;
+    int remain_var_first;
+    IrInst *hoisted;
 
-        if (val->is_param || !val->def_inst) {
-            return NULL;
-        }
-
-        if (val->def_inst->op == IR_SYM_ADDR) {
-            return val->def_inst->u.sym.sym;
-        }
-
-        if (val->def_inst->op == IR_PTR_ADD || val->def_inst->op == IR_NEAR_TO_FAR ||
-            val->def_inst->op == IR_FAR_TO_NEAR) {
-            v = val->def_inst->ops[0];
-            ++depth;
-            continue;
-        }
-
-        return NULL;
+    if ((inst->op != IR_ADD && inst->op != IR_SUB) || inst->op_count != 2u ||
+        !ir_type_is_int(inst->type) || ir_type_bytes(inst->type) != 2u) {
+        return 0;
     }
 
-    return NULL;
+    outer_is_sub = inst->op == IR_SUB;
+
+    if (val_defined_outside_loop(f, inst->ops[1], lp->in_loop) &&
+        !val_defined_outside_loop(f, inst->ops[0], lp->in_loop)) {
+        inner_val = inst->ops[0];
+        outer_inv = inst->ops[1];
+    } else if (!outer_is_sub &&
+               val_defined_outside_loop(f, inst->ops[0], lp->in_loop) &&
+               !val_defined_outside_loop(f, inst->ops[1], lp->in_loop)) {
+        inner_val = inst->ops[1];
+        outer_inv = inst->ops[0];
+        inner_on_rhs = 1;
+    } else {
+        return 0;
+    }
+
+    (void)inner_on_rhs;
+    iv = &f->values[inner_val];
+
+    if (iv->is_param || !iv->def_inst || iv->use_count != 1u) {
+        return 0;
+    }
+
+    // Unwrap a single-use same-width integer cast (e.g. i16 -> u16)
+    if ((iv->def_inst->op == IR_ZEXT || iv->def_inst->op == IR_SEXT ||
+         iv->def_inst->op == IR_TRUNC) &&
+        ir_type_is_int(f->values[iv->def_inst->ops[0]].type) &&
+        ir_type_bytes(f->values[iv->def_inst->ops[0]].type) == 2u) {
+        cast_inst = iv->def_inst;
+        inner_val = cast_inst->ops[0];
+        iv = &f->values[inner_val];
+
+        if (iv->is_param || !iv->def_inst || iv->use_count != 1u) {
+            return 0;
+        }
+    }
+
+    inner = iv->def_inst;
+
+    if ((inner->op != IR_ADD && inner->op != IR_SUB) || inner->op_count != 2u ||
+        !ir_type_is_int(inner->type) || ir_type_bytes(inner->type) != 2u ||
+        !lp->in_loop[inner->block_id]) {
+        return 0;
+    }
+
+    lhs_inv = val_defined_outside_loop(f, inner->ops[0], lp->in_loop);
+    rhs_inv = val_defined_outside_loop(f, inner->ops[1], lp->in_loop);
+
+    if (lhs_inv == rhs_inv) {
+        return 0;
+    }
+
+    inner_is_sub = inner->op == IR_SUB;
+    inv1_on_rhs = rhs_inv;
+    inv1 = inv1_on_rhs ? inner->ops[1] : inner->ops[0];
+    var = inv1_on_rhs ? inner->ops[0] : inner->ops[1];
+
+    if (!inner_is_sub && !outer_is_sub) {
+        // (inv1 + var) + inv2 == (inv1 + inv2) + var
+        hoisted_op = IR_ADD;
+        hoisted_lhs = inv1;
+        hoisted_rhs = outer_inv;
+        remain_op = IR_ADD;
+        remain_var_first = 0;
+    } else if (!inner_is_sub && outer_is_sub) {
+        // (inv1 + var) - inv2 == (inv1 - inv2) + var
+        hoisted_op = IR_SUB;
+        hoisted_lhs = inv1;
+        hoisted_rhs = outer_inv;
+        remain_op = IR_ADD;
+        remain_var_first = 0;
+    } else if (inner_is_sub && !inv1_on_rhs && !outer_is_sub) {
+        // (inv1 - var) + inv2 == (inv1 + inv2) - var
+        hoisted_op = IR_ADD;
+        hoisted_lhs = inv1;
+        hoisted_rhs = outer_inv;
+        remain_op = IR_SUB;
+        remain_var_first = 0;
+    } else if (inner_is_sub && !inv1_on_rhs && outer_is_sub) {
+        // (inv1 - var) - inv2 == (inv1 - inv2) - var
+        hoisted_op = IR_SUB;
+        hoisted_lhs = inv1;
+        hoisted_rhs = outer_inv;
+        remain_op = IR_SUB;
+        remain_var_first = 0;
+    } else if (inner_is_sub && inv1_on_rhs && !outer_is_sub) {
+        // (var - inv1) + inv2 == var + (inv2 - inv1)
+        hoisted_op = IR_SUB;
+        hoisted_lhs = outer_inv;
+        hoisted_rhs = inv1;
+        remain_op = IR_ADD;
+        remain_var_first = 1;
+    } else {
+        // (var - inv1) - inv2 == var - (inv1 + inv2)
+        hoisted_op = IR_ADD;
+        hoisted_lhs = inv1;
+        hoisted_rhs = outer_inv;
+        remain_op = IR_SUB;
+        remain_var_first = 1;
+    }
+
+    hoisted = ir_inst_create(f, hoisted_op, inst->type, AS_NONE);
+    hoisted->ops[0] = hoisted_lhs;
+    hoisted->ops[1] = hoisted_rhs;
+    hoisted->op_count = 2u;
+    ir_block_insert_before(pre, pre->last, hoisted);
+    f->values[hoisted->result].def_block = pre->id;
+
+    inst->op = remain_op;
+
+    if (remain_var_first) {
+        inst->ops[0] = var;
+        inst->ops[1] = hoisted->result;
+    } else {
+        inst->ops[0] = hoisted->result;
+        inst->ops[1] = var;
+    }
+
+    if (cast_inst) {
+        ir_block_remove(f->blocks[cast_inst->block_id], cast_inst);
+    }
+
+    ir_block_remove(f->blocks[inner->block_id], inner);
+    ir_func_recompute_uses(f);
+    return 1;
 }
 
 static int prefer_local_word_arithmetic(const IrFunc *f, const IrInst *inst, int unchanged_loop)
@@ -603,6 +736,10 @@ static int run_licm(IrFunc *f, LoopInfo *lp)
                              (rhs->def_inst && rhs->def_inst->op == IR_NOT))) {
                             can_hoist = 1;
                         }
+                    } else if (inst->op == IR_ZEXT && inst->op_count == 1u &&
+                               ir_type_bytes(inst->type) == 2u &&
+                               f->values[inst->ops[0]].type == IR_U8) {
+                        can_hoist = 1;
                     }
 
                     if (!can_hoist) {
@@ -652,6 +789,27 @@ static int run_licm(IrFunc *f, LoopInfo *lp)
                     ir_block_remove(b, inst);
                     ir_block_insert_before(pre, pre->last, inst);
                     f->values[inst->result].def_block = pre->id;
+                    hoisted_any = 1;
+                    progress = 1;
+
+                    // When a loop-invariant u8 is zero-extended to a word in pre, reuse the word for bool(u8)
+                    if (inst->op == IR_ZEXT && inst->op_count == 1u &&
+                        ir_type_bytes(inst->type) == 2u &&
+                        f->values[inst->ops[0]].type == IR_U8) {
+                        uint32_t lk;
+
+                        for (lk = 0; lk < lp->block_count; ++lk) {
+                            IrInst *scan;
+
+                            for (scan = f->blocks[lp->blocks[lk]]->first; scan; scan = scan->next) {
+                                if (scan->op == IR_BOOL && scan->op_count == 1u &&
+                                    scan->ops[0] == inst->ops[0]) {
+                                    scan->ops[0] = inst->result;
+                                }
+                            }
+                        }
+                    }
+                } else if (dom_latch && reassociate_invariant_add_sub(f, lp, pre, inst)) {
                     hoisted_any = 1;
                     progress = 1;
                 }
@@ -14551,6 +14709,232 @@ static int unroll_strided_word_fill(IrFunc *f, const Parser *p, const LoopInfo *
     return 1;
 }
 
+// Strength-reduce a sequential struct-array append like arr[count++] = ... into a stepped cursor
+static int strength_reduce_append_cursors(IrFunc *f)
+{
+    uint32_t bi;
+    int changed = 0;
+
+    if (!f || f->block_count < 2u || f->is_interrupt || !f->blocks[0]->last) {
+        return 0;
+    }
+
+    // Require no calls or opaque writes that could observe or modify a global counter
+    for (bi = 0; bi < f->block_count; ++bi) {
+        const IrBlock *b = f->blocks[bi];
+        const IrInst *inst;
+
+        if (!b->reachable) {
+            continue;
+        }
+
+        for (inst = b->first; inst; inst = inst->next) {
+            if (inst->op == IR_CALL || inst->op == IR_INLINE_ASM ||
+                inst->op == IR_MEMCPY || inst->op == IR_MEMSET ||
+                inst->op == IR_BITFIELD_SET) {
+                return 0;
+            }
+
+            if ((inst->op == IR_LOAD || inst->op == IR_STORE) &&
+                (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
+                return 0;
+            }
+
+            if (inst->op == IR_STORE && !ir_resolve_sym_root(f, inst->ops[0])) {
+                const IrValue *pv = &f->values[inst->ops[0]];
+
+                if (pv->is_param || !pv->def_inst || pv->def_inst->op != IR_SLOT_ADDR) {
+                    return 0;
+                }
+            }
+        }
+    }
+
+    ir_func_recompute_uses(f);
+
+    for (bi = 1u; bi < f->block_count; ++bi) {
+        IrBlock *b = f->blocks[bi];
+        IrInst *inst;
+
+        if (!b->reachable || b->loop_depth == 0) {
+            continue;
+        }
+
+        for (inst = b->first; inst;) {
+            IrInst *next_inst = inst->next;
+            const IrValue *base_v;
+            const IrInst *base_def;
+            const Symbol *base_sym;
+            const IrValue *idx_v;
+            const IrInst *load_inst;
+            const IrValue *cnt_ptr_v;
+            const IrInst *cnt_ptr_def;
+            const Symbol *counter_sym;
+            const IrInst *add_inst = NULL;
+            const IrInst *store_inst = NULL;
+            const IrInst *init_store = NULL;
+            const IrInst *scan;
+            uint32_t obi;
+            int valid = 1;
+
+            if (inst->op != IR_PTR_ADD || inst->type != IR_PTR16 ||
+                inst->addr_space != AS_NEAR || inst->op_count != 2u ||
+                inst->u.ptr_add.imm_offset != 0 || inst->u.ptr_add.scale < 3u) {
+                inst = next_inst;
+                continue;
+            }
+
+            base_v = &f->values[inst->ops[0]];
+            base_def = base_v->is_param ? NULL : base_v->def_inst;
+
+            if (!base_def || base_def->op != IR_SYM_ADDR || base_def->block_id != 0u ||
+                base_def->type != IR_PTR16 || base_def->addr_space != AS_NEAR ||
+                !base_def->u.sym.sym) {
+                inst = next_inst;
+                continue;
+            }
+
+            base_sym = base_def->u.sym.sym->storage ? base_def->u.sym.sym->storage
+                                                    : base_def->u.sym.sym;
+            idx_v = &f->values[inst->ops[1]];
+            load_inst = idx_v->is_param ? NULL : idx_v->def_inst;
+
+            if (!load_inst || load_inst->op != IR_LOAD || load_inst->block_id != b->id ||
+                ir_type_bytes(load_inst->type) != 2u ||
+                (load_inst->u.mem.access_bytes && load_inst->u.mem.access_bytes != 2u) ||
+                idx_v->use_count != 2u) {
+                inst = next_inst;
+                continue;
+            }
+
+            cnt_ptr_v = &f->values[load_inst->ops[0]];
+            cnt_ptr_def = cnt_ptr_v->is_param ? NULL : cnt_ptr_v->def_inst;
+
+            if (!cnt_ptr_def || cnt_ptr_def->op != IR_SYM_ADDR || !cnt_ptr_def->u.sym.sym ||
+                cnt_ptr_def->u.sym.offset != 0) {
+                inst = next_inst;
+                continue;
+            }
+
+            counter_sym = cnt_ptr_def->u.sym.sym->storage ? cnt_ptr_def->u.sym.sym->storage
+                                                          : cnt_ptr_def->u.sym.sym;
+
+            if (counter_sym == base_sym) {
+                inst = next_inst;
+                continue;
+            }
+
+            // Locate the matching count + 1 and store back in the same block
+            for (scan = load_inst->next; scan; scan = scan->next) {
+                int32_t cval = 0;
+
+                if (scan->op == IR_ADD && scan->op_count == 2u &&
+                    f->values[scan->result].use_count == 1u &&
+                    ((scan->ops[0] == load_inst->result && is_const_i16(f, scan->ops[1], &cval) && cval == 1) ||
+                     (scan->ops[1] == load_inst->result && is_const_i16(f, scan->ops[0], &cval) && cval == 1))) {
+                    add_inst = scan;
+                } else if (add_inst && scan->op == IR_STORE && scan->ops[1] == add_inst->result &&
+                           ir_resolve_sym_root(f, scan->ops[0]) == counter_sym &&
+                           (!scan->u.mem.access_bytes || scan->u.mem.access_bytes == 2u)) {
+                    const IrValue *spv = &f->values[scan->ops[0]];
+                    const IrInst *spd = spv->is_param ? NULL : spv->def_inst;
+
+                    if (spd && spd->op == IR_SYM_ADDR && spd->u.sym.offset == 0) {
+                        store_inst = scan;
+                        break;
+                    }
+                }
+            }
+
+            if (!add_inst || !store_inst) {
+                inst = next_inst;
+                continue;
+            }
+
+            // Verify counter_sym is zero-initialized in bb0 and touched nowhere else
+            for (obi = 0; obi < f->block_count && valid; ++obi) {
+                const IrBlock *ob = f->blocks[obi];
+
+                if (!ob->reachable) {
+                    continue;
+                }
+
+                for (scan = ob->first; scan; scan = scan->next) {
+                    if (scan->op == IR_LOAD && ir_resolve_sym_root(f, scan->ops[0]) == counter_sym) {
+                        if (scan != load_inst) {
+                            valid = 0;
+                            break;
+                        }
+                    } else if (scan->op == IR_STORE && ir_resolve_sym_root(f, scan->ops[0]) == counter_sym) {
+                        if (scan == store_inst) {
+                            continue;
+                        }
+
+                        if (obi == 0u && !init_store &&
+                            (!scan->u.mem.access_bytes || scan->u.mem.access_bytes == 2u)) {
+                            const IrValue *spv = &f->values[scan->ops[0]];
+                            const IrInst *spd = spv->is_param ? NULL : spv->def_inst;
+                            int32_t zval = -1;
+
+                            if (spd && spd->op == IR_SYM_ADDR && spd->u.sym.offset == 0 &&
+                                is_const_i16(f, scan->ops[1], &zval) && zval == 0) {
+                                init_store = scan;
+                                continue;
+                            }
+                        }
+
+                        valid = 0;
+                        break;
+                    }
+                }
+            }
+
+            if (!valid || !init_store) {
+                inst = next_inst;
+                continue;
+            }
+
+            {
+                IrSlotId sid = ir_func_add_slot(f, "__append_cursor", 2u, 2u, IR_PTR16, AS_NEAR);
+                IrBlock *entry = f->blocks[0];
+                IrInst *entry_term = entry->last;
+                IrInst *term = b->last;
+                IrInst *init_cursor = ir_build_slot_store(f, entry, sid, 0, inst->ops[0], 0);
+                IrInst *cur = ir_build_slot_load(f, b, IR_PTR16, AS_NEAR, sid, 0, 0);
+                IrInst *stepped = ir_build_ptr_add(f, b, IR_PTR16, AS_NEAR, cur->result,
+                                                   IR_VAL_NONE, (int32_t)inst->u.ptr_add.scale,
+                                                   1u, 0);
+                IrInst *save_cursor = ir_build_slot_store(f, b, sid, 0, stepped->result, 0);
+
+                ir_block_remove(entry, init_cursor);
+                ir_block_insert_before(entry, entry_term, init_cursor);
+
+                ir_block_remove(b, cur);
+                ir_block_insert_before(b, inst, cur);
+                ir_block_remove(b, stepped);
+                ir_block_insert_before(b, term, stepped);
+                ir_block_remove(b, save_cursor);
+                ir_block_insert_before(b, term, save_cursor);
+
+                ir_func_replace_all_uses(f, inst->result, cur->result);
+                ir_block_remove(b, inst);
+                changed = 1;
+                ir_func_recompute_uses(f);
+            }
+
+            inst = next_inst;
+        }
+    }
+
+    if (changed) {
+        ir_func_rebuild_cfg(f);
+        ir_func_compute_doms(f);
+        ir_mem2reg(f);
+    }
+
+    return changed;
+}
+
 void ir_loops_optimize(IrFunc *f, const Parser *p)
 {
     LoopInfo *loops = NULL;
@@ -14786,6 +15170,10 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
             if (rebase_offset_counter(f, &loops[i]) || test_updated_scaled_index(f, &loops[i])) {
                 changed = 1;
             }
+        }
+
+        if (strength_reduce_append_cursors(f)) {
+            changed = 1;
         }
     }
 

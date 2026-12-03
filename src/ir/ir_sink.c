@@ -1504,6 +1504,154 @@ void ir_split_shared_compares(IrFunc *f)
     ir_func_recompute_uses(f);
 }
 
+// Sink a cast in a branching block into its single target arm when only that arm uses it
+static void sink_branch_only_casts(IrFunc *f)
+{
+    uint32_t bi;
+
+    for (bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *block = f->blocks[bi];
+        IrInst *term = block->last;
+        IrInst *inst;
+
+        if (!block->reachable || !term || term->op != IR_COND_BR) {
+            continue;
+        }
+
+        inst = block->last->prev;
+
+        while (inst) {
+            IrInst *prev = inst->prev;
+            IrBlockId target = IR_BLOCK_NONE;
+            int valid = 1;
+            uint32_t ubi;
+
+            if ((inst->op != IR_ZEXT && inst->op != IR_SEXT && inst->op != IR_TRUNC) ||
+                inst->result == IR_VAL_NONE || f->values[inst->result].use_count == 0) {
+                inst = prev;
+                continue;
+            }
+
+            // Require every use of the cast to be inside one successor with this block as sole pred
+            for (ubi = 0; ubi < f->block_count && valid; ++ubi) {
+                const IrBlock *ub = f->blocks[ubi];
+                const IrInst *scan;
+
+                if (!ub->reachable) {
+                    continue;
+                }
+
+                for (scan = ub->first; scan; scan = scan->next) {
+                    if (!ir_inst_uses_value(scan, inst->result)) {
+                        continue;
+                    }
+
+                    if (ubi == bi) {
+                        valid = 0;
+                        break;
+                    }
+
+                    if (target == IR_BLOCK_NONE) {
+                        target = ubi;
+                    } else if (target != ubi) {
+                        valid = 0;
+                        break;
+                    }
+                }
+            }
+
+            if (valid && target != IR_BLOCK_NONE &&
+                (target == term->u.cond_br.true_target || target == term->u.cond_br.false_target) &&
+                f->blocks[target]->pred_count == 1u && f->blocks[target]->first) {
+                ir_block_remove(block, inst);
+                ir_block_insert_before(f->blocks[target], f->blocks[target]->first, inst);
+                inst->block_id = target;
+                f->values[inst->result].def_block = target;
+            }
+
+            inst = prev;
+        }
+    }
+}
+
+// Hoist a loop-body zext(u8 -> 16-bit) next to its outer-loop definition and reuse it for bool(u8)
+static void hoist_byte_zext_to_def(IrFunc *f)
+{
+    uint32_t bi;
+    int changed = 0;
+
+    for (bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *block = f->blocks[bi];
+        IrInst *inst;
+
+        if (!block->reachable || block->loop_depth == 0) {
+            continue;
+        }
+
+        inst = block->first;
+
+        while (inst) {
+            IrInst *next = inst->next;
+            IrValId src;
+            IrBlockId def_bid;
+            IrInst *def_inst;
+            IrBlock *def_blk;
+
+            if (inst->op != IR_ZEXT || inst->op_count != 1u || inst->result == IR_VAL_NONE ||
+                ir_type_bytes(inst->type) != 2u) {
+                inst = next;
+                continue;
+            }
+
+            src = inst->ops[0];
+
+            if (f->values[src].type != IR_U8 || f->values[src].is_param ||
+                !f->values[src].def_inst) {
+                inst = next;
+                continue;
+            }
+
+            def_inst = f->values[src].def_inst;
+            def_bid = def_inst->block_id;
+            def_blk = f->blocks[def_bid];
+
+            if (def_bid == bi || def_blk->loop_depth >= block->loop_depth ||
+                !ir_block_dominates(f, def_bid, bi) || !def_inst->next) {
+                inst = next;
+                continue;
+            }
+
+            ir_block_remove(block, inst);
+            ir_block_insert_before(def_blk, def_inst->next, inst);
+            inst->block_id = def_bid;
+            f->values[inst->result].def_block = def_bid;
+            changed = 1;
+
+            // Reuse the widened word for any bool(src) dominated by the hoisted zext
+            for (uint32_t ubi = 0; ubi < f->block_count; ++ubi) {
+                IrBlock *ub = f->blocks[ubi];
+                IrInst *scan;
+
+                if (!ub->reachable || ubi == def_bid || !ir_block_dominates(f, def_bid, ubi)) {
+                    continue;
+                }
+
+                for (scan = ub->first; scan; scan = scan->next) {
+                    if (scan->op == IR_BOOL && scan->op_count == 1u && scan->ops[0] == src) {
+                        scan->ops[0] = inst->result;
+                    }
+                }
+            }
+
+            inst = next;
+        }
+    }
+
+    if (changed) {
+        ir_func_recompute_uses(f);
+    }
+}
+
 void ir_sink_single_use_loads(IrFunc *f)
 {
     uint32_t n = f->block_count;
@@ -1524,6 +1672,8 @@ void ir_sink_single_use_loads(IrFunc *f)
     ir_func_recompute_uses(f);
     ir_func_rebuild_cfg(f);
     ir_func_compute_doms(f);
+    sink_branch_only_casts(f);
+    hoist_byte_zext_to_def(f);
 
     forward = calloc(n, 1);
     backward = calloc(n, 1);

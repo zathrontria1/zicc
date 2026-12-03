@@ -2528,3 +2528,152 @@ void ir_cfg_simplify(IrFunc *f)
         compact_unreachable_blocks(f);
     }
 }
+
+// Resolve a pointer value to its single underlying symbol, following loop-carried block parameters
+const Symbol *ir_resolve_sym_root(const IrFunc *f, IrValId v)
+{
+    IrValId work[32];
+    IrValId seen[32];
+    uint32_t work_count = 0;
+    uint32_t seen_count = 0;
+    const Symbol *found = NULL;
+
+    if (!f || v == IR_VAL_NONE || v >= f->value_count) {
+        return NULL;
+    }
+
+    work[work_count++] = v;
+
+    while (work_count > 0) {
+        IrValId cur = work[--work_count];
+        uint32_t depth = 0;
+
+        while (cur != IR_VAL_NONE && cur < f->value_count && depth < 12u) {
+            const IrValue *val = &f->values[cur];
+
+            if (val->is_param) {
+                const IrBlock *blk;
+                uint32_t p;
+                uint32_t pi;
+                int already = 0;
+                int found_param = 0;
+
+                if (val->def_block == 0u || val->def_block == IR_BLOCK_NONE ||
+                    val->def_block >= f->block_count) {
+                    return NULL;
+                }
+
+                for (p = 0; p < seen_count; ++p) {
+                    if (seen[p] == cur) {
+                        already = 1;
+                        break;
+                    }
+                }
+
+                if (already) {
+                    break;
+                }
+
+                if (seen_count >= 32u) {
+                    return NULL;
+                }
+
+                seen[seen_count++] = cur;
+                blk = f->blocks[val->def_block];
+
+                if (!blk->pred_count) {
+                    return NULL;
+                }
+
+                for (pi = 0; pi < blk->param_count; ++pi) {
+                    if (blk->params[pi] == cur) {
+                        found_param = 1;
+                        break;
+                    }
+                }
+
+                if (!found_param) {
+                    return NULL;
+                }
+
+                for (p = 0; p < blk->pred_count; ++p) {
+                    const IrBlock *pred = f->blocks[blk->preds[p]];
+                    const IrInst *term = pred->last;
+                    int matched_edge = 0;
+
+                    if (!term) {
+                        return NULL;
+                    }
+
+                    if (term->op == IR_BR && term->u.br.target == blk->id) {
+                        if (pi >= term->u.br.args.count || work_count >= 32u) {
+                            return NULL;
+                        }
+
+                        work[work_count++] = term->u.br.args.items[pi];
+                        matched_edge = 1;
+                    } else if (term->op == IR_COND_BR) {
+                        if (term->u.cond_br.true_target == blk->id) {
+                            if (pi >= term->u.cond_br.true_args.count || work_count >= 32u) {
+                                return NULL;
+                            }
+
+                            work[work_count++] = term->u.cond_br.true_args.items[pi];
+                            matched_edge = 1;
+                        }
+
+                        if (term->u.cond_br.false_target == blk->id) {
+                            if (pi >= term->u.cond_br.false_args.count || work_count >= 32u) {
+                                return NULL;
+                            }
+
+                            work[work_count++] = term->u.cond_br.false_args.items[pi];
+                            matched_edge = 1;
+                        }
+                    }
+
+                    if (!matched_edge) {
+                        return NULL;
+                    }
+                }
+
+                break;
+            }
+
+            if (!val->def_inst) {
+                return NULL;
+            }
+
+            if (val->def_inst->op == IR_SYM_ADDR && val->def_inst->u.sym.sym) {
+                const Symbol *sym = val->def_inst->u.sym.sym;
+
+                if (sym->storage) {
+                    sym = sym->storage;
+                }
+
+                if (!found) {
+                    found = sym;
+                } else if (found != sym) {
+                    return NULL;
+                }
+
+                break;
+            }
+
+            if (val->def_inst->op == IR_PTR_ADD || val->def_inst->op == IR_NEAR_TO_FAR ||
+                val->def_inst->op == IR_FAR_TO_NEAR) {
+                cur = val->def_inst->ops[0];
+                ++depth;
+                continue;
+            }
+
+            return NULL;
+        }
+
+        if (depth >= 12u) {
+            return NULL;
+        }
+    }
+
+    return found;
+}

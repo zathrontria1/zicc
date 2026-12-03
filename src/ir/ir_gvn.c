@@ -3667,6 +3667,7 @@ static void resolve_mem_root(const IrFunc *f, IrValId ptr, MemRoot *out)
 
         if (v->is_param || !v->def_inst) {
             out->kind = MROOT_VAL;
+            out->sym = ir_resolve_sym_root(f, cur);
             out->base_val = cur;
             out->offset = off;
             out->exact_off = (uint8_t)exact;
@@ -3882,6 +3883,10 @@ static int mem_access_may_alias(GvnCtx *gc, IrValId p1, uint8_t b1,
         return 1;
     }
 
+    if (r1.sym && r2.sym && r1.sym != r2.sym) {
+        return 0;
+    }
+
     if (r1.kind == MROOT_SLOT && r2.kind == MROOT_SLOT) {
         if (r1.slot_id != r2.slot_id) {
             return 0;
@@ -3894,8 +3899,8 @@ static int mem_access_may_alias(GvnCtx *gc, IrValId p1, uint8_t b1,
         return 1;
     }
 
-    if ((r1.kind == MROOT_SYM && r2.kind == MROOT_SLOT) ||
-        (r1.kind == MROOT_SLOT && r2.kind == MROOT_SYM)) {
+    if ((r1.sym && r2.kind == MROOT_SLOT) ||
+        (r1.kind == MROOT_SLOT && r2.sym)) {
         return 0;
     }
 
@@ -3906,12 +3911,12 @@ static int mem_access_may_alias(GvnCtx *gc, IrValId p1, uint8_t b1,
     }
 
     // Non-escaping internal static global cannot alias an indirect pointer access
-    if (r1.kind == MROOT_SYM && r2.kind != MROOT_SYM &&
+    if (r1.sym && !r2.sym &&
         sym_is_non_escaping_static(gc, r1.sym)) {
         return 0;
     }
 
-    if (r2.kind == MROOT_SYM && r1.kind != MROOT_SYM &&
+    if (r2.sym && !r1.sym &&
         sym_is_non_escaping_static(gc, r2.sym)) {
         return 0;
     }
@@ -3940,13 +3945,51 @@ static void load_invalidate_alias(GvnCtx *gc, LoadEntry *arr, uint32_t *count,
     *count = out;
 }
 
-static IrValId load_find(const LoadEntry *arr, uint32_t count,
+static int same_exact_ptr(const IrFunc *f, IrValId p1, IrValId p2)
+{
+    MemRoot r1;
+    MemRoot r2;
+
+    if (p1 == p2) {
+        return 1;
+    }
+
+    if (!f || p1 >= f->value_count || p2 >= f->value_count ||
+        f->values[p1].addr_space != f->values[p2].addr_space ||
+        f->values[p1].type != f->values[p2].type ||
+        f->values[p1].type != IR_PTR16) {
+        return 0;
+    }
+
+    resolve_mem_root(f, p1, &r1);
+    resolve_mem_root(f, p2, &r2);
+
+    if (r1.kind != r2.kind || !r1.exact_off || !r2.exact_off || r1.offset != r2.offset) {
+        return 0;
+    }
+
+    if (r1.kind == MROOT_SYM) {
+        return r1.sym != NULL && r1.sym == r2.sym;
+    }
+
+    if (r1.kind == MROOT_SLOT) {
+        return r1.slot_id == r2.slot_id;
+    }
+
+    if (r1.kind == MROOT_VAL) {
+        return r1.base_val != IR_VAL_NONE && r1.base_val == r2.base_val;
+    }
+
+    return 0;
+}
+
+static IrValId load_find(const IrFunc *f, const LoadEntry *arr, uint32_t count,
                          IrValId ptr, uint8_t bytes, IrType type)
 {
     uint32_t i;
 
     for (i = count; i-- > 0;) {
-        if (arr[i].ptr == ptr && arr[i].bytes == bytes && arr[i].type == type) {
+        if (arr[i].bytes == bytes && arr[i].type == type && same_exact_ptr(f, arr[i].ptr, ptr)) {
             return arr[i].val;
         }
     }
@@ -4184,7 +4227,7 @@ static IrValId reuse_word_byte(GvnCtx *gc, IrBlock *b, IrInst *inst, int is_rom)
         ptr = addr->ops[0];
     }
 
-    word = load_find(loads, count, ptr, 2u, IR_U16);
+    word = load_find(f, loads, count, ptr, 2u, IR_U16);
 
     if (!word || f->values[word].def_block != b->id || !f->values[word].use_count) {
         return IR_VAL_NONE;
@@ -4326,7 +4369,7 @@ static int store_on_changed_arm(GvnCtx *gc, IrBlock *arm)
     bytes = (uint8_t)ir_type_bytes(type);
 
     if (!bytes || store->u.mem.access_bytes != bytes ||
-        load_find(gc->mem_loads, gc->mem_count, address, bytes, type) != branch->u.br.args.items[0]) {
+        load_find(f, gc->mem_loads, gc->mem_count, address, bytes, type) != branch->u.br.args.items[0]) {
         return 0;
     }
 
@@ -4353,35 +4396,6 @@ static int store_on_changed_arm(GvnCtx *gc, IrBlock *arm)
     join->param_count = 0;
     branch->u.br.args.count = 0;
     other->last->u.br.args.count = 0;
-    return 1;
-}
-
-// Reuse an earlier load when both paths to a join leave memory untouched
-static int unchanged_on_other_path(const IrFunc *f, const IrBlock *join)
-{
-    const IrBlock *other;
-
-    if (join->pred_count != 2u || join->idom == IR_BLOCK_NONE ||
-        (join->preds[0] != join->idom && join->preds[1] != join->idom)) {
-        return 0;
-    }
-
-    other = f->blocks[join->preds[join->preds[0] == join->idom ? 1 : 0]];
-
-    if (other == join || other->pred_count != 1u || other->preds[0] != join->idom) {
-        return 0;
-    }
-
-    for (const IrInst *inst = other->first; inst; inst = inst->next) {
-        if (inst->op == IR_LOAD && !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
-            continue;
-        }
-
-        if (!is_gvn_pure(inst) && inst->op != IR_BR && inst->op != IR_COND_BR) {
-            return 0;
-        }
-    }
-
     return 1;
 }
 
@@ -4717,6 +4731,151 @@ static void keep_entry_loads(GvnCtx *gc, GvnDomFrame *frame)
     memcpy(frame->saved_mem, gc->mem_loads, frame->saved_mem_count * sizeof *frame->saved_mem);
 }
 
+// Keep dominating loads that no path between the immediate dominator and join can overwrite
+static void invalidate_loads_before_join(GvnCtx *gc, const IrBlock *join, GvnDomFrame *frame)
+{
+    const IrFunc *f = gc->f;
+    IrBlockId visited[64];
+    uint32_t count = 0;
+    uint32_t head = 0;
+    uint32_t i;
+
+    if (join->idom == IR_BLOCK_NONE || !join->pred_count) {
+        keep_entry_loads(gc, frame);
+        gc->mem_count = 0;
+        return;
+    }
+
+    for (i = 0; i < join->pred_count; ++i) {
+        IrBlockId pred = join->preds[i];
+        uint32_t k;
+        int seen = 0;
+
+        if (pred == join->idom) {
+            continue;
+        }
+
+        for (k = 0; k < count; ++k) {
+            if (visited[k] == pred) {
+                seen = 1;
+                break;
+            }
+        }
+
+        if (!seen) {
+            if (count >= 64u) {
+                keep_entry_loads(gc, frame);
+                gc->mem_count = 0;
+                return;
+            }
+
+            visited[count++] = pred;
+        }
+    }
+
+    while (head < count) {
+        const IrBlock *blk = f->blocks[visited[head++]];
+
+        if (!ir_block_dominates(f, join->idom, blk->id)) {
+            keep_entry_loads(gc, frame);
+            gc->mem_count = 0;
+            return;
+        }
+
+        for (i = 0; i < blk->pred_count; ++i) {
+            IrBlockId pred = blk->preds[i];
+            uint32_t k;
+            int seen = 0;
+
+            if (pred == join->idom) {
+                continue;
+            }
+
+            for (k = 0; k < count; ++k) {
+                if (visited[k] == pred) {
+                    seen = 1;
+                    break;
+                }
+            }
+
+            if (!seen) {
+                if (count >= 64u) {
+                    keep_entry_loads(gc, frame);
+                    gc->mem_count = 0;
+                    return;
+                }
+
+                visited[count++] = pred;
+            }
+        }
+    }
+
+    int is_loop_header = 0;
+
+    for (i = 0; i < count; ++i) {
+        if (visited[i] == join->id) {
+            is_loop_header = 1;
+            break;
+        }
+    }
+
+    for (i = 0; i < count && gc->mem_count > 0; ++i) {
+        const IrBlock *blk = f->blocks[visited[i]];
+        const IrInst *inst;
+
+        for (inst = blk->first; inst && gc->mem_count > 0; inst = inst->next) {
+            if (inst->op == IR_LOAD) {
+                if (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) {
+                    keep_entry_loads(gc, frame);
+                    gc->mem_count = 0;
+                    return;
+                }
+
+                continue;
+            }
+
+            if (inst->op == IR_STORE) {
+                uint8_t bytes;
+                IrValId store_ptr;
+
+                if (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) {
+                    keep_entry_loads(gc, frame);
+                    gc->mem_count = 0;
+                    return;
+                }
+
+                store_ptr = gvn_remap_resolve(gc, inst->ops[0]);
+
+                if (is_loop_header && !ir_resolve_sym_root(f, store_ptr)) {
+                    const IrValue *pv = &f->values[store_ptr];
+
+                    if (pv->is_param || !pv->def_inst || pv->def_inst->op != IR_SLOT_ADDR) {
+                        keep_entry_loads(gc, frame);
+                        gc->mem_count = 0;
+                        return;
+                    }
+                }
+
+                bytes = inst->u.mem.access_bytes
+                            ? inst->u.mem.access_bytes
+                            : (uint8_t)ir_type_bytes(f->values[inst->ops[1]].type);
+                keep_entry_loads(gc, frame);
+                load_invalidate_alias(gc, gc->mem_loads, &gc->mem_count, store_ptr, bytes);
+                continue;
+            }
+
+            if (is_gvn_pure(inst) || inst->op == IR_BR || inst->op == IR_COND_BR ||
+                inst->op == IR_SWITCH) {
+                continue;
+            }
+
+            keep_entry_loads(gc, frame);
+            gc->mem_count = 0;
+            return;
+        }
+    }
+}
+
 // Value-number one block and remember what to undo before its siblings run
 static void gvn_enter_block(GvnCtx *gc, IrBlockId bid, GvnDomFrame *frame)
 {
@@ -4737,10 +4896,12 @@ static void gvn_enter_block(GvnCtx *gc, IrBlockId bid, GvnDomFrame *frame)
     frame->saved_mem = NULL;
     frame->saved_mem_count = gc->mem_count; // sibling blocks must see the parent's exact exit loads
 
-    // A join can inherit its parent's loads when the other path cannot change them
-    if (bid == 0 || (gc->mem_count && b->pred_count != 1u && !unchanged_on_other_path(gc->f, b))) {
+    // A join can inherit dominating loads that intervening paths cannot overwrite
+    if (bid == 0) {
         keep_entry_loads(gc, frame);
         gc->mem_count = 0;
+    } else if (gc->mem_count && b->pred_count != 1u) {
+        invalidate_loads_before_join(gc, b, frame);
     }
 
     while (inst) {
@@ -4770,9 +4931,9 @@ static void gvn_enter_block(GvnCtx *gc, IrBlockId bid, GvnDomFrame *frame)
                 IrValId hit = IR_VAL_NONE;
 
                 if (do_cse) {
-                    hit = is_rom ? load_find(gc->rom_loads, gc->rom_count,
+                    hit = is_rom ? load_find(gc->f, gc->rom_loads, gc->rom_count,
                                              inst->ops[0], bytes, inst->type)
-                                 : load_find(gc->mem_loads, gc->mem_count,
+                                 : load_find(gc->f, gc->mem_loads, gc->mem_count,
                                              inst->ops[0], bytes, inst->type);
                 }
 
