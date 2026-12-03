@@ -4378,7 +4378,7 @@ void ir_early_exit_optimize(IrFunc *f, const Parser *p)
 
     // 1. Zero-argument inert proof (e.g. obj_move(o, dx, dy, ...) when dx == 0 && dy == 0)
     // The first parameter can be a fixed object after private argument propagation
-    if (f->ret_type == IR_VOID && params[1] && params[2] &&
+    if (f->ret_type == IR_VOID && params[1] && params[2] && f->symbol->param_count > 0 &&
         f->symbol->params[0].pointers && !ast_far_pointer(f->symbol->params[0]) &&
         ir_type_is_int(f->values[params[1]].type) && ir_type_bytes(f->values[params[1]].type) == 2u &&
         ir_type_is_int(f->values[params[2]].type) && ir_type_bytes(f->values[params[2]].type) == 2u) {

@@ -188,8 +188,12 @@ struct Symbol {
     Relocation *relocations;
     Symbol *storage;
     int embedded, near_nowrap, wram, wram_near;
-    Type params[MAX_PARAMETERS];
-    char param_names[MAX_PARAMETERS][64];
+
+    // Parameter types and names live on the heap, sized to what was stored
+    // Copy symbols with symbol_copy so each copy owns its own arrays
+    Type *params;
+    char (*param_names)[64];
+    unsigned param_capacity;
 };
 
 typedef struct {
@@ -245,8 +249,8 @@ struct Expr {
     int op;
     Symbol *symbol;
     String *string;
-    Expr *args[MAX_ARGUMENTS];
-    unsigned arg_count;
+    Expr **args; // heap array, only call nodes have one
+    unsigned arg_count, arg_capacity;
     Expr *left, *right, *third;
     KnownValue known, range;
     int known_no_conversion, known_nonnull, error_reported;

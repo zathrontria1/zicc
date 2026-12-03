@@ -38,6 +38,8 @@ static Expr *scalar_clone(Expr *e)
     Expr *copy = allocate(sizeof *copy);
 
     *copy = *e;
+    expr_own_arguments(copy);
+
     if (e->left)
         copy->left = scalar_clone(e->left);
     if (e->right)

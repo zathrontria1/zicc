@@ -104,6 +104,7 @@ static void lto_free(Parser *p)
         }
 
         free(p->symbols[i].initializer);
+        symbol_free_params(&p->symbols[i]);
     }
 
     while (p->embeds) {
@@ -383,7 +384,7 @@ static Symbol *lto_copy_symbol(LtoMerge *m, Symbol *old, unsigned unit)
         error_at(m->at, "source LTO combined symbol budget exceeds 1024");
 
     s = &m->program->symbols[m->program->symbol_count++];
-    *s = *old;
+    symbol_copy(s, old);
     s->type = lto_type(m, s->type, unit);
 
     if (s->internal && !s->owner)

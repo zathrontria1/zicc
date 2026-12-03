@@ -36,6 +36,7 @@ static void function_parameters(Parser *p, Symbol *candidate, Type *declared, in
                     error_at(p->token.location, "duplicate parameter '%s'", p->token.name);
             }
 
+            symbol_reserve_params(candidate, (unsigned)candidate->param_count + 1);
             strcpy(candidate->param_names[candidate->param_count], p->token.name);
             declared[candidate->param_count++] = type(TY_INT, 0);
             lex(p);
@@ -111,6 +112,7 @@ static void function_parameters(Parser *p, Symbol *candidate, Type *declared, in
         if (candidate->param_count == MAX_PARAMETERS)
             error_at(at, "too many parameters");
 
+        symbol_reserve_params(candidate, (unsigned)candidate->param_count + 1);
         param = named_declarator_mode(p, param, candidate->param_names[candidate->param_count], 1,
                                       1, NULL);
         param = value_type(param);
@@ -150,6 +152,32 @@ static void check_default_promotions(const Symbol *prototype, Location at)
     }
 }
 
+// Replace every stored parameter type of s with the candidate's, zero where the candidate has none
+static void replace_param_types(Symbol *s, const Symbol *candidate)
+{
+    unsigned i;
+
+    symbol_reserve_params(s, candidate->param_capacity);
+
+    for (i = 0; i < s->param_capacity; ++i) {
+        s->params[i] = i < candidate->param_capacity ? candidate->params[i] : (Type){0};
+    }
+}
+
+static void replace_param_names(Symbol *s, const Symbol *candidate)
+{
+    unsigned i;
+
+    symbol_reserve_params(s, candidate->param_capacity);
+
+    for (i = 0; i < s->param_capacity; ++i) {
+        if (i < candidate->param_capacity)
+            memcpy(s->param_names[i], candidate->param_names[i], sizeof s->param_names[i]);
+        else
+            memset(s->param_names[i], 0, sizeof s->param_names[i]);
+    }
+}
+
 static void merge_function(Symbol *s, Symbol *candidate, Location at)
 {
     int i;
@@ -179,7 +207,7 @@ static void merge_function(Symbol *s, Symbol *candidate, Location at)
     if (candidate->param_count >= 0) {
         s->param_count = candidate->param_count;
         s->variadic = candidate->variadic;
-        memcpy(s->params, candidate->params, sizeof s->params);
+        replace_param_types(s, candidate);
     }
 
     /* A later non-prototype declaration must not erase a visible prototype or
@@ -187,5 +215,5 @@ static void merge_function(Symbol *s, Symbol *candidate, Location at)
     s->old_style = s->old_style && candidate->old_style;
 
     if (!s->defined)
-        memcpy(s->param_names, candidate->param_names, sizeof s->param_names);
+        replace_param_names(s, candidate);
 }

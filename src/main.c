@@ -386,6 +386,96 @@ static void *allocate(size_t size)
     return memory;
 }
 
+// Make room for at least count parameters, keeping the ones already stored
+static void symbol_reserve_params(Symbol *s, unsigned count)
+{
+    unsigned capacity = s->param_capacity ? s->param_capacity : 4;
+    Type *params;
+    char (*names)[64];
+
+    if (count <= s->param_capacity)
+        return;
+
+    while (capacity < count) {
+        capacity *= 2;
+    }
+
+    params = allocate(capacity * sizeof *params);
+    names = allocate(capacity * sizeof *names);
+
+    if (s->param_capacity) {
+        memcpy(params, s->params, s->param_capacity * sizeof *params);
+        memcpy(names, s->param_names, s->param_capacity * sizeof *names);
+    }
+
+    free(s->params);
+    free(s->param_names);
+    s->params = params;
+    s->param_names = names;
+    s->param_capacity = capacity;
+}
+
+static void symbol_free_params(Symbol *s)
+{
+    free(s->params);
+    free(s->param_names);
+    s->params = NULL;
+    s->param_names = NULL;
+    s->param_capacity = 0;
+}
+
+// Copy a symbol so the copy owns its own parameter arrays and later edits stay separate
+static void symbol_copy(Symbol *dst, const Symbol *src)
+{
+    Type *old_params = dst->params;
+    char (*old_names)[64] = dst->param_names;
+
+    *dst = *src;
+    dst->params = NULL;
+    dst->param_names = NULL;
+    dst->param_capacity = 0;
+
+    if (src->param_capacity) {
+        symbol_reserve_params(dst, src->param_capacity);
+        memcpy(dst->params, src->params, src->param_capacity * sizeof *src->params);
+        memcpy(dst->param_names, src->param_names, src->param_capacity * sizeof *src->param_names);
+    }
+
+    free(old_params);
+    free(old_names);
+}
+
+static void expr_push_argument(Expr *e, Expr *argument)
+{
+    if (e->arg_count == e->arg_capacity) {
+        unsigned capacity = e->arg_capacity ? e->arg_capacity * 2 : 4;
+        Expr **args = allocate(capacity * sizeof *args);
+
+        if (e->arg_count)
+            memcpy(args, e->args, e->arg_count * sizeof *args);
+
+        free(e->args);
+        e->args = args;
+        e->arg_capacity = capacity;
+    }
+
+    e->args[e->arg_count++] = argument;
+}
+
+// Give a cloned call node its own argument array holding the same entries
+static void expr_own_arguments(Expr *e)
+{
+    Expr **args = NULL;
+
+    if (e->arg_count) {
+        args = allocate(e->arg_count * sizeof *args);
+        memcpy(args, e->args, e->arg_count * sizeof *args);
+    }
+
+    e->args = args;
+    e->arg_capacity = e->arg_count;
+}
+
 static const char *intern_path(Parser *p, const char *path)
 {
     unsigned i;
@@ -1437,6 +1527,7 @@ static void free_expression(Expr *e)
         free_expression(e->args[i]);
     }
 
+    free(e->args);
     free_expression(e->left);
     free_expression(e->right);
     free_expression(e->third);

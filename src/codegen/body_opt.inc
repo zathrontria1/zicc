@@ -27,6 +27,7 @@ static Expr *body_clone(Expr *e)
 
     n = allocate(sizeof *n);
     *n = *e;
+    expr_own_arguments(n);
     n->left = body_clone(e->left);
     n->right = body_clone(e->right);
     n->third = body_clone(e->third);

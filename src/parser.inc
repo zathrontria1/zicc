@@ -645,7 +645,7 @@ static Type call_arguments(Parser *p, Expr *e, const char *name, int count, int 
             Expr *argument = assignment_expression(p);
 
             reject_spanning_sram_array(argument);
-            e->args[e->arg_count++] = argument;
+            expr_push_argument(e, argument);
         } while (accept(p, ','));
 
         expect(p, ')', "')'");
@@ -806,6 +806,7 @@ static Symbol *library_builtin(Parser *p, const char *name, Symbol *declared, Lo
     candidate.function = 1;
     candidate.external = 1;
     candidate.variadic = builtins[i].variadic;
+    symbol_reserve_params(&candidate, 3);
 
     for (j = 0; j < 3 && builtins[i].params[j]; ++j) {
         candidate.params[j] = types[builtins[i].params[j]];
@@ -837,11 +838,12 @@ static Symbol *library_builtin(Parser *p, const char *name, Symbol *declared, Lo
     } else {
         target = new_symbol(p, candidate.name, candidate.type, at);
         zicc_asm_name(candidate.asm_name, sizeof candidate.asm_name, candidate.name);
-        *target = candidate;
+        symbol_copy(target, &candidate);
         target->block_linkage = 1;
         target->implicit_library = 1;
     }
 
+    symbol_free_params(&candidate);
     return target;
 }
 
@@ -1325,6 +1327,7 @@ static Expr *unary_expression(Parser *p)
             symbol->function = 1;
             symbol->external = 1;
             symbol->param_count = 1;
+            symbol_reserve_params(symbol, 1);
             symbol->params[0] = bit_operand;
         }
 
@@ -2265,7 +2268,7 @@ static void function_parameters(Parser *p, Symbol *candidate, Type *declared, in
 static FunctionType *declarator_signature(Parser *p, Location at)
 {
     Symbol *candidate = allocate(sizeof *candidate);
-    Type *declared = allocate(sizeof candidate->params);
+    Type *declared = allocate(MAX_PARAMETERS * sizeof *declared);
     FunctionType *signature;
     int definition = 0;
 
@@ -2286,6 +2289,7 @@ static FunctionType *declarator_signature(Parser *p, Location at)
     }
 
     free(declared);
+    symbol_free_params(candidate);
     free(candidate);
     return signature;
 }
@@ -2635,9 +2639,11 @@ static void block_function_declaration(Parser *p, Type t, const char *name, int 
         candidate.variadic = signature->variadic;
         candidate.old_style = signature->count < 0;
 
-        if (signature->count > 0)
+        if (signature->count > 0) {
+            symbol_reserve_params(&candidate, (unsigned)signature->count);
             memcpy(candidate.params, signature->parameters,
                    (size_t)signature->count * sizeof *candidate.params);
+        }
     } else
         function_parameters(p, &candidate, declared, &old_definition, at);
 
@@ -2653,13 +2659,15 @@ static void block_function_declaration(Parser *p, Type t, const char *name, int 
         error_at(at, "block function declaration cannot define a function");
 
     if (storage) {
-        Symbol composite = *storage;
+        Symbol composite = {0};
 
         if (!storage->function || !same_type(storage->type, t) ||
             (storage->internal && visible != storage && (!visible || visible->storage != storage)))
             error_at(at, "conflicting declaration '%s'", name);
 
+        symbol_copy(&composite, storage);
         merge_function(&composite, &candidate, at);
+        symbol_free_params(&composite);
 
         if (storage->block_linkage)
             merge_function(storage, &candidate, at);
@@ -2671,7 +2679,7 @@ static void block_function_declaration(Parser *p, Type t, const char *name, int 
     } else {
         storage = new_symbol(p, name, t, at);
         zicc_asm_name(candidate.asm_name, sizeof candidate.asm_name, name);
-        *storage = candidate;
+        symbol_copy(storage, &candidate);
         storage->block_linkage = 1;
     }
 
@@ -2679,25 +2687,29 @@ static void block_function_declaration(Parser *p, Type t, const char *name, int 
         error_at(at, "always_inline conflicts with noinline for '%s'", name);
 
     if (visible && (visible == storage || visible->storage == storage)) {
-        Symbol prior = *visible;
+        Symbol prior = {0};
 
+        symbol_copy(&prior, visible);
         merge_function(&prior, &candidate, at);
-        candidate = prior;
+        symbol_copy(&candidate, &prior);
+        symbol_free_params(&prior);
 
         if (visible->owner == p->current->id && visible->scope == p->scope) {
             merge_function(visible, &candidate, at);
+            symbol_free_params(&candidate);
             return;
         }
     }
 
     ordinary_name_available(p, name, at);
     binding = new_symbol(p, name, t, at);
-    *binding = candidate;
+    symbol_copy(binding, &candidate);
     binding->owner = p->current->id;
     binding->scope = p->scope;
     binding->active = 1;
     binding->block_linkage = 0;
     binding->storage = storage;
+    symbol_free_params(&candidate);
 }
 
 static void check_static_storage_size(Symbol *s, const char *name, unsigned limit, Location at)
@@ -2808,8 +2820,10 @@ static Statement *local_declaration(Parser *p)
                 error_at(at, "block extern cannot have an initializer");
 
             if (storage) {
-                Symbol composite = *storage;
+                Symbol composite = {0};
                 Type declared = t;
+
+                symbol_copy(&composite, storage);
 
                 if (storage->function || storage->enumerator ||
                     (storage->internal && visible != storage &&
@@ -2825,10 +2839,14 @@ static Statement *local_declaration(Parser *p)
                 if (storage->block_linkage)
                     storage->type = composite.type;
 
-                if (visible && (visible == storage || visible->storage == storage)) {
-                    Symbol visible_type = *visible;
+                symbol_free_params(&composite);
 
+                if (visible && (visible == storage || visible->storage == storage)) {
+                    Symbol visible_type = {0};
+
+                    symbol_copy(&visible_type, visible);
                     merge_object_type(&visible_type, &t, at);
+                    symbol_free_params(&visible_type);
                 }
             } else {
                 storage = new_symbol(p, name, t, at);
@@ -3637,6 +3655,7 @@ static void parse_top_level(Parser *p, int *has_main)
                 if (signature->count > 0) {
                     size_t count = (size_t)signature->count;
 
+                    symbol_reserve_params(&candidate, (unsigned)count);
                     memcpy(candidate.params, signature->parameters,
                            count * sizeof *candidate.params);
                     memcpy(declared_params, signature->parameters, count * sizeof *declared_params);
@@ -3774,7 +3793,7 @@ static void parse_top_level(Parser *p, int *has_main)
                 s->defined = 1;
         } else {
             s = new_symbol(p, name, t, at);
-            *s = candidate;
+            symbol_copy(s, &candidate);
         }
 
         if (!s->function && !is_extern && !width(s->type) &&
@@ -3905,6 +3924,7 @@ static void parse_top_level(Parser *p, int *has_main)
             if (f->frame > 768)
                 error_at(at, "function frame exceeds initial stack budget");
 
+            symbol_free_params(&candidate);
             definition = 1;
             break;
         }
@@ -3935,6 +3955,8 @@ static void parse_top_level(Parser *p, int *has_main)
 
             s->defined = 1;
         }
+
+        symbol_free_params(&candidate);
     } while (accept(p, ','));
 
     if (!definition)

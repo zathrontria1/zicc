@@ -85,8 +85,13 @@ static void bank_reference(Expr *e)
 
 static int bank_reduction_signature(Symbol *s)
 {
-    Type base = value_type(s->params[0]), bound = value_type(s->params[1]);
+    Type base, bound;
 
+    if (s->param_count < 2)
+        return 0;
+
+    base = value_type(s->params[0]);
+    bound = value_type(s->params[1]);
     return far_pointer(base) && base.pointers == 1 && base.base == TY_STRUCT && !bound.pointers &&
            bound.base == TY_INT && !bound.is_unsigned;
 }
