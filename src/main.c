@@ -1898,18 +1898,16 @@ static void apply_opt_settings(Parser *p, int opt_level, const int *overrides,
     }
 }
 
-static int compile_one(int argc, char **argv)
+static int compile_units(int argc, char **argv, const char **lto_sources, Parser **lto_units)
 {
     Parser *p = allocate(sizeof *p);
     FILE *out;
 
     unsigned i;
     int failed;
-    const char *lto_sources[32];
 
     unsigned lto_count = 1;
     lto_sources[0] = argc > 1 ? argv[1] : NULL;
-    Parser *lto_units[32];
 
     unsigned lto_units_count = 0;
     char packaged_include[2048];
@@ -2002,10 +2000,6 @@ static int compile_one(int argc, char **argv)
         else if (!strcmp(argv[i], "--lto"))
             p->source_lto = 1;
         else if (!strcmp(argv[i], "--lto-source") && i + 1 < (unsigned)argc) {
-            if (lto_count == 32)
-                error_at((Location){argv[1], 1, 1},
-                         "source LTO supports at most 32 translation units");
-
             lto_sources[lto_count++] = argv[++i];
             p->source_lto = 1;
         } else if (!strcmp(argv[i], "--ir")) {
@@ -2201,6 +2195,18 @@ static int compile_one(int argc, char **argv)
     }
 
     return EXIT_SUCCESS;
+}
+
+static int compile_one(int argc, char **argv)
+{
+    // Every --lto-source takes one argument, so argc bounds the number of units
+    const char **lto_sources = allocate(((size_t)argc + 1) * sizeof *lto_sources);
+    Parser **lto_units = allocate(((size_t)argc + 1) * sizeof *lto_units);
+    int result = compile_units(argc, argv, lto_sources, lto_units);
+
+    free(lto_sources);
+    free(lto_units);
+    return result;
 }
 
 static char *read_line_alloc(FILE *in)

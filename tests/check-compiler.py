@@ -701,6 +701,7 @@ PARTS = [
     ('reuse-licm', 60),
     ('near7e-far', 60),
     ('control-stack-size', 60),
+    ('limits', 60),
 ]
 
 

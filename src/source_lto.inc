@@ -119,23 +119,37 @@ static void lto_free(Parser *p)
     free(p);
 }
 
+static void *lto_resize(void *memory, size_t size)
+{
+    void *grown = realloc(memory, size);
+
+    if (!grown) {
+        fputs("zicc: out of memory\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    return grown;
+}
+
 typedef struct {
     char name[64];
     Symbol *winner, *symbol;
     int provided, hint, force, never, noclone, used, called, address_taken;
-    Symbol *declarations[32];
+    Symbol **declarations; // one entry per unit that declares the name
     unsigned declaration_count;
 } LtoExternal;
 
 typedef struct {
     Parser *program, **units;
     unsigned count, external_count;
-    unsigned *parent, function_base[32];
+    unsigned *parent, *function_base;
     unsigned tag_stride; // tag numbers per unit, at least 64 so small programs keep their old numbers
-    Symbol **map[32]; // each unit's symbol index -> merged symbol
-    LtoExternal external[1024];
-    Structure *left[128], *right[128];
-    unsigned pairs;
+    Symbol ***map; // each unit's symbol index -> merged symbol
+    LtoExternal *external; // kept in first-seen order so output does not depend on hashing
+    unsigned external_capacity;
+    unsigned *external_slots, slot_mask; // hash of names -> external index + 1, 0 when empty
+    Structure **left, **right; // aggregate pairs already being compared
+    unsigned pairs, pair_capacity;
     Location at;
 } LtoMerge;
 
@@ -225,8 +239,11 @@ static int lto_compatible(LtoMerge *m, Type a, Type b)
             return 1;
     }
 
-    if (m->pairs == 128)
-        error_at(m->at, "source LTO aggregate comparison depth exceeds 128");
+    if (m->pairs == m->pair_capacity) {
+        m->pair_capacity = m->pair_capacity ? m->pair_capacity * 2 : 64;
+        m->left = lto_resize(m->left, m->pair_capacity * sizeof *m->left);
+        m->right = lto_resize(m->right, m->pair_capacity * sizeof *m->right);
+    }
 
     m->left[m->pairs] = a.structure;
     m->right[m->pairs++] = b.structure;
@@ -337,16 +354,51 @@ static void lto_check_declaration(LtoMerge *m, Symbol *a, Symbol *b)
         report_error(m->at, "source LTO conflicting interrupt kind for '%s'", b->name);
 }
 
-static LtoExternal *lto_external(LtoMerge *m, const char *name)
+static unsigned lto_name_hash(const char *name)
 {
-    unsigned i;
+    unsigned hash = 2166136261u;
 
-    for (i = 0; i < m->external_count; ++i) {
-        if (!strcmp(m->external[i].name, name))
-            return &m->external[i];
+    while (*name) {
+        hash = (hash ^ (unsigned char)*name++) * 16777619u;
     }
 
-    return NULL;
+    return hash;
+}
+
+// Finds the hash slot for a name: either the slot holding it or the empty slot where it belongs
+static unsigned *lto_external_slot(LtoMerge *m, const char *name)
+{
+    unsigned index = lto_name_hash(name) & m->slot_mask;
+
+    while (m->external_slots[index] && strcmp(m->external[m->external_slots[index] - 1].name, name)) {
+        index = (index + 1) & m->slot_mask;
+    }
+
+    return &m->external_slots[index];
+}
+
+static LtoExternal *lto_external(LtoMerge *m, const char *name)
+{
+    unsigned slot = *lto_external_slot(m, name);
+
+    return slot ? &m->external[slot - 1] : NULL;
+}
+
+static LtoExternal *lto_add_external(LtoMerge *m, const char *name)
+{
+    LtoExternal *entry;
+
+    if (m->external_count == m->external_capacity) {
+        m->external_capacity *= 2;
+        m->external = lto_resize(m->external, m->external_capacity * sizeof *m->external);
+    }
+
+    entry = &m->external[m->external_count++];
+    memset(entry, 0, sizeof *entry);
+    strcpy(entry->name, name);
+    entry->declarations = allocate(m->count * sizeof *entry->declarations);
+    *lto_external_slot(m, name) = m->external_count;
+    return entry;
 }
 
 static Type lto_type(LtoMerge *m, Type t, unsigned unit)
@@ -470,6 +522,27 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
     strcpy(p->unit, count == 1 ? units[0]->unit : "lto_program");
 
     m->tag_stride = 64;
+    m->function_base = allocate(count * sizeof *m->function_base);
+    m->map = allocate(count * sizeof *m->map);
+    m->external_capacity = 256;
+    m->external = allocate(m->external_capacity * sizeof *m->external);
+
+    // Size the hash so it stays at most half full even if every unit symbol were external
+    {
+        size_t symbols = 0;
+        unsigned slots = 1024;
+
+        for (u = 0; u < count; ++u) {
+            symbols += units[u]->symbol_count;
+        }
+
+        while (slots < symbols * 2) {
+            slots *= 2;
+        }
+
+        m->external_slots = allocate((size_t)slots * sizeof *m->external_slots);
+        m->slot_mask = slots - 1;
+    }
 
     for (u = 0; u < count; ++u) {
         if (units[u]->tag_count > m->tag_stride)
@@ -508,11 +581,7 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
             provided = s->defined && !lto_inline_only(s);
 
             if (!entry) {
-                if (m->external_count == 1024)
-                    error_at(m->at, "source LTO external symbol budget exceeds 1024");
-
-                entry = &m->external[m->external_count++];
-                strcpy(entry->name, s->name);
+                entry = lto_add_external(m, s->name);
                 entry->winner = s;
                 entry->provided = provided;
             } else {
@@ -545,9 +614,6 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
                          s->name);
         }
     }
-
-    if (p->function_count > 1024)
-        error_at(m->at, "source LTO function budget exceeds 1024");
 
     for (u = 0; u < count; ++u) {
         for (i = 0; i < units[u]->tag_count; ++i) {
@@ -668,6 +734,16 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
         free(m->map[u]);
     }
 
+    for (i = 0; i < m->external_count; ++i) {
+        free(m->external[i].declarations);
+    }
+
+    free(m->map);
+    free(m->function_base);
+    free(m->external);
+    free(m->external_slots);
+    free(m->left);
+    free(m->right);
     free(m->parent);
     free(m);
     return p;

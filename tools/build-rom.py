@@ -909,7 +909,60 @@ def transform(text, ident, owner, stage, runtime_symbols, candidates=None):
             segments[name] = (kind, owner)
             line = f'.segment "{name}"{m[2]}'
         lines.append(line)
+    lines, segments = limit_segments(lines, segments, ident)
     return '\n'.join(lines) + '\n', segments
+
+
+SEGMENT_LINE = re.compile(r'\.segment "([^"]+)"(.*)')
+OBJECT_SEGMENT_BUDGET = 240  # ca65 stops near 256 segments per object, counting its built-in ones
+
+
+def limit_segments(lines, segments, ident):
+    # One segment per function lets the linker pack banks finely, but a source LTO
+    # object can hold hundreds of functions, past what ca65 allows in one object.
+    # Only then, neighbors share segments so each object stays under the budget
+    names = list(dict.fromkeys(m[1] for line in lines if (m := SEGMENT_LINE.match(line))))
+
+    if len(names) <= OBJECT_SEGMENT_BUDGET:
+        return lines, segments
+
+    movable = [name for name in names
+               if name in segments and segments[name][0] in ('code', 'constant', 'asset')]
+    room = OBJECT_SEGMENT_BUDGET - (len(names) - len(movable))
+    groups = {}
+
+    for name in movable:
+        groups.setdefault(segments[name][0], []).append(name)
+
+    if room < len(groups):
+        raise SystemExit(f'{ident}: too many fixed segments for one ca65 object')
+
+    prefixes = {'code': 'C', 'constant': 'R', 'asset': 'A'}
+    renamed = {}
+
+    for kind, members in groups.items():
+        # Each kind gets a share of the room that matches its share of segments
+        share = max(1, room * len(members) // len(movable))
+
+        for index, name in enumerate(members):
+            renamed[name] = f'{prefixes[kind]}_{ident}_G{index * share // len(members)}'
+
+    merged = {}
+
+    for name, value in segments.items():
+        merged[renamed.get(name, name)] = value
+
+    rewritten = []
+
+    for line in lines:
+        m = SEGMENT_LINE.match(line)
+
+        if m and m[1] in renamed:
+            line = f'.segment "{renamed[m[1]]}"{m[2]}'
+
+        rewritten.append(line)
+
+    return rewritten, merged
 
 
 @dataclass(frozen=True)
