@@ -94,6 +94,28 @@ static int body_slot_order(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+// Index every function's owned symbols once so body_slots_begin avoids scanning the whole table
+static void body_owner_index_update(Parser *p)
+{
+    if (p->function_count + 1 > p->owner_head_count) {
+        unsigned count = p->function_count + 1;
+
+        free(p->owner_heads);
+        p->owner_heads = allocate(count * sizeof *p->owner_heads);
+        p->owner_head_count = count;
+        p->owners_indexed = 0;
+    }
+
+    for (; p->owners_indexed < p->symbol_count; ++p->owners_indexed) {
+        Symbol *v = &p->symbols[p->owners_indexed];
+
+        if (v->owner && v->owner < p->owner_head_count) {
+            v->owner_next = p->owner_heads[v->owner];
+            p->owner_heads[v->owner] = p->owners_indexed + 1;
+        }
+    }
+}
+
 /* Number the symbols f owns plus every symbol its body mentions, in symbol table order.
  * Returns 0 when f uses too many symbols for the tables, and the caller then skips it */
 static int body_slots_begin(Function *f)
@@ -101,13 +123,14 @@ static int body_slots_begin(Function *f)
     unsigned limit = BODY_SLOTS - BODY_SLOT_SPARE, count = 0, i;
     Symbol **found = body_slots.symbols;
 
+    body_owner_index_update(cg.parser);
     ++body_slots.serial;
     body_slots.count = 0;
 
-    for (i = 0; i < cg.parser->symbol_count; ++i) {
-        Symbol *v = &cg.parser->symbols[i];
+    if (f->id < cg.parser->owner_head_count) {
+        for (i = cg.parser->owner_heads[f->id]; i; i = cg.parser->symbols[i - 1].owner_next) {
+            Symbol *v = &cg.parser->symbols[i - 1];
 
-        if (v->owner == f->id) {
             v->body_serial = body_slots.serial;
 
             if (count < limit)
@@ -2644,6 +2667,7 @@ static void body_share_cursors(Function *f, Statement **head)
         index->internal = 1;
         index->offset = f->slots + 1;
         f->slots += 2;
+        body_symbol(index);
         init = body_statement(ST_EXPR, loop->location);
         init->expression = new_expr(EX_ASSIGN, loop->location, word);
         init->expression->left = body_object(index, loop->location);

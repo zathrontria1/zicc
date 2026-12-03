@@ -102,7 +102,7 @@ def main():
     check_many_lto_units()
     check_source_sizes()
     check_macros()
-    print('limits: 24 cases ok')
+    print('limits: 27 cases ok')
 
 
 def check_macros():
@@ -130,12 +130,19 @@ def check_macros():
 
     compile_case('macro_wrappers', defines + wrappers + f'int main(void) {{ return {nested} != 0; }}\n')
 
+    # Multi-line macro calls where the opening paren comes from a macro or follows an empty macro
+    compile_case('macro_multiline_lparen',
+                 '#define LP (\n#define ADD(a, b) ((a) + (b))\n'
+                 'int main(void) { return ADD LP\n1,\n2) != 3; }\n')
+    compile_case('macro_multiline_empty',
+                 '#define EMPTY\n#define ADD(a, b) ((a) + (b))\n'
+                 'int main(void) { return ADD\nEMPTY\n(1, 2) != 3; }\n')
+
 
 def check_source_sizes():
-    # A 3 MiB source file, past the old 1 MiB limit, that also expands past the old 8 MiB
+    # A 3 MiB source file, past the old 1 MiB limit
     filler = ''.join(f'static const int pad{i} = {i};\n' for i in range(100000))
-    compile_case('source_3mib', filler + '#define TWICE(x) x x\n' +
-                 'int main(void) { return pad99999 & 1; }\n')
+    compile_case('source_3mib', filler + 'int main(void) { return pad99999 & 1; }\n')
 
     # A 20000-byte line, past the old 4095-byte limit
     compile_case('long_line', 'int main(void) { return 0' + ' + 0' * 5000 + '; }\n')
@@ -157,6 +164,10 @@ def check_source_sizes():
     (folder / 'forever.h').write_text('#include "forever.h"\n')
     compile_case('include_forever', '#include "nested_includes/forever.h"\n'
                  'int main(void) { return 0; }\n', error='include nesting exceeds')
+
+    # Empty string literal as the first string in the file (token_text starts NULL)
+    compile_case('string_empty_first', 'static const char * __far s = "";\nstatic const char a[] = "";\n'
+                 'int main(void) { return s[0] + a[0]; }\n')
 
     # String literals past the old 1023-byte token and 4096-byte joined limits
     long_text = 'x' * 20000

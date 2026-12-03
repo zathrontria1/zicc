@@ -541,6 +541,8 @@ static void parser_detach_tables(Parser *p)
     p->token_text_capacity = 0;
     p->symbol_buckets = NULL;
     p->symbol_bucket_mask = p->symbols_indexed = 0;
+    p->owner_heads = NULL;
+    p->owner_head_count = p->owners_indexed = 0;
 }
 
 static void parser_release_tables(Parser *p)
@@ -551,6 +553,7 @@ static void parser_release_tables(Parser *p)
     free(p->paths);
     free(p->token_text);
     free(p->symbol_buckets);
+    free(p->owner_heads);
     parser_detach_tables(p);
 }
 
@@ -598,9 +601,11 @@ static void symbol_copy(Symbol *dst, const Symbol *src)
     Type *old_params = dst->params;
     char (*old_names)[64] = dst->param_names;
     unsigned name_next = dst->name_next; // dst keeps its own place in the name index
+    unsigned owner_next = dst->owner_next; // dst keeps its own place in the owner index
 
     *dst = *src;
     dst->name_next = name_next;
+    dst->owner_next = owner_next;
     dst->params = NULL;
     dst->param_names = NULL;
     dst->param_capacity = 0;

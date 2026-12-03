@@ -119,24 +119,12 @@ static void lto_free(Parser *p)
     free(p);
 }
 
-static void *lto_resize(void *memory, size_t size)
-{
-    void *grown = realloc(memory, size);
-
-    if (!grown) {
-        fputs("zicc: out of memory\n", stderr);
-        exit(EXIT_FAILURE);
-    }
-
-    return grown;
-}
-
 typedef struct {
     char name[64];
     Symbol *winner, *symbol;
     int provided, hint, force, never, noclone, used, called, address_taken;
     Symbol **declarations; // one entry per unit that declares the name
-    unsigned declaration_count;
+    unsigned declaration_count, declaration_capacity;
 } LtoExternal;
 
 typedef struct {
@@ -241,8 +229,8 @@ static int lto_compatible(LtoMerge *m, Type a, Type b)
 
     if (m->pairs == m->pair_capacity) {
         m->pair_capacity = m->pair_capacity ? m->pair_capacity * 2 : 64;
-        m->left = lto_resize(m->left, m->pair_capacity * sizeof *m->left);
-        m->right = lto_resize(m->right, m->pair_capacity * sizeof *m->right);
+        m->left = reallocate(m->left, m->pair_capacity * sizeof *m->left);
+        m->right = reallocate(m->right, m->pair_capacity * sizeof *m->right);
     }
 
     m->left[m->pairs] = a.structure;
@@ -390,13 +378,12 @@ static LtoExternal *lto_add_external(LtoMerge *m, const char *name)
 
     if (m->external_count == m->external_capacity) {
         m->external_capacity *= 2;
-        m->external = lto_resize(m->external, m->external_capacity * sizeof *m->external);
+        m->external = reallocate(m->external, m->external_capacity * sizeof *m->external);
     }
 
     entry = &m->external[m->external_count++];
     memset(entry, 0, sizeof *entry);
     strcpy(entry->name, name);
-    entry->declarations = allocate(m->count * sizeof *entry->declarations);
     *lto_external_slot(m, name) = m->external_count;
     return entry;
 }
@@ -598,6 +585,13 @@ static Parser *lto_merge(Parser *options, Parser **units, unsigned count)
                 } else if (!entry->provided && !lto_inline_only(s) &&
                            s->param_count > entry->winner->param_count)
                     entry->winner = s;
+            }
+
+            if (entry->declaration_count == entry->declaration_capacity) {
+                entry->declaration_capacity =
+                    entry->declaration_capacity ? entry->declaration_capacity * 2 : 4;
+                entry->declarations = reallocate(
+                    entry->declarations, entry->declaration_capacity * sizeof *entry->declarations);
             }
 
             entry->declarations[entry->declaration_count++] = s;

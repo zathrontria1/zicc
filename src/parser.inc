@@ -1293,7 +1293,9 @@ static Expr *unary_expression(Parser *p)
                 string->bytes = reallocate(string->bytes, capacity);
             }
 
-            memcpy(string->bytes + string->size, p->token.bytes, p->token.length);
+            if (p->token.length)
+                memcpy(string->bytes + string->size, p->token.bytes, p->token.length);
+
             string->size += p->token.length;
             lex(p);
         } while (p->token.kind == TOK_STRING);

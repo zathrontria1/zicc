@@ -1332,7 +1332,9 @@ static void initializer_string(Initializer *init, Type *t, unsigned offset)
             bytes = reallocate(bytes, capacity);
         }
 
-        memcpy(bytes + count, p->token.bytes, p->token.length);
+        if (p->token.length)
+            memcpy(bytes + count, p->token.bytes, p->token.length);
+
         count += (unsigned)p->token.length;
         lex(p);
     } while (p->token.kind == TOK_STRING);

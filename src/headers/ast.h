@@ -200,6 +200,7 @@ struct Symbol {
     // Only valid while body_serial matches the passes' current numbering
     unsigned body_slot, body_serial;
     unsigned name_next; // previous symbol (index + 1) in the same name-hash bucket, 0 at the end
+    unsigned owner_next; // previous symbol (index + 1) owned by the same function, 0 at the end
 };
 
 typedef struct {
@@ -364,6 +365,8 @@ typedef struct {
     Token token;
     unsigned *symbol_buckets; // name hash -> newest symbol index + 1, chained through name_next
     unsigned symbol_bucket_mask, symbols_indexed;
+    unsigned *owner_heads; // function id -> newest owned symbol index + 1, chained through owner_next
+    unsigned owner_head_count, owners_indexed;
     unsigned char *token_text; // grows to hold the longest string literal seen
     size_t token_text_capacity;
 

@@ -353,7 +353,7 @@ static int macro_index(Preprocessor *pp, const char *name)
     return -1;
 }
 
-// Rebuilds the name index with room for at least four buckets per macro
+// Rebuilds the name index with room for at least two buckets per macro slot
 static void macro_rehash(Preprocessor *pp)
 {
     unsigned buckets = 256, i;
@@ -2133,15 +2133,31 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
             size_t i;
 
             // Expand finished code line by line so long files never build one huge token list.
-            // Keep collecting while a function-like macro call could still reach into this line
-            if (pending.count && !pending_depth && !equal(&ts.items[0], "("))
+            // Keep collecting while a function-like macro call or trailing macro could reach into this line
+            if (pending.count && !pending_depth && !equal(&ts.items[0], "(") &&
+                macro_index(pp, pending.items[pending.count - 1].text) < 0)
                 emit(pp, &pending);
 
             for (i = 0; i < ts.count; ++i) {
                 if (equal(&ts.items[i], "("))
                     ++pending_depth;
-                else if (equal(&ts.items[i], ")"))
+                else if (equal(&ts.items[i], ")") && pending_depth > 0)
                     --pending_depth;
+                else if (is_identifier(ts.items[i].text)) {
+                    int index = macro_index(pp, ts.items[i].text);
+
+                    if (index >= 0 && !pp->macros[index].function) {
+                        size_t j;
+                        const Tokens *body = &pp->macros[index].body;
+
+                        for (j = 0; j < body->count; ++j) {
+                            if (equal(&body->items[j], "("))
+                                ++pending_depth;
+                            else if (equal(&body->items[j], ")") && pending_depth > 0)
+                                --pending_depth;
+                        }
+                    }
+                }
             }
 
             copy_tokens(&pending, &ts, 0, ts.count);

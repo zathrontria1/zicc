@@ -941,11 +941,12 @@ def limit_segments(lines, segments, ident):
         raise SystemExit(f'{ident}: too many fixed segments for one ca65 object')
 
     prefixes = {'code': 'C', 'constant': 'R', 'asset': 'A'}
+    extra = room - len(groups)
     renamed = {}
 
     for kind, members in groups.items():
-        # Each kind gets a share of the room that matches its share of segments
-        share = max(1, room * len(members) // len(movable))
+        # Reserve one segment per kind first, then split the rest proportionally so the total stays within room
+        share = 1 + extra * len(members) // len(movable)
 
         for index, name in enumerate(members):
             renamed[name] = f'{prefixes[kind]}_{ident}_G{index * share // len(members)}'
