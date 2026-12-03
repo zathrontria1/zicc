@@ -41,8 +41,11 @@ automatic, hinted, forced and disabled inlining still apply. See
 ### Hardware stack
 
 Functions share a hardware stack for return addresses and temporary storage.
-It starts at `$0100` and defaults to 1,024 bytes. The stack pointer (SP)
-starts at the top, `$04FF`, and moves down as the stack fills.
+The reserved space starts at `$0100` and defaults to 1,024 bytes. The stack
+pointer (SP) starts at the top, `$04FF`, and moves down as the stack fills.
+It can also use the unallocated tail of direct page below `$0100`. Linked DP
+objects grow upward from `$0022`, so this adds up to 222 bytes, depending on
+the final linked objects and their alignment.
 You can reserve 256–7,936 bytes. Each option below reserves 1,536 bytes and
 starts SP at `$06FF`.
 
@@ -51,6 +54,11 @@ starts SP at `$06FF`.
 - Manual ld65 link: `-D __STACK_SIZE__=1536` with any supplied linker config
 
 The linker exports `__STACK_BOTTOM__`, `__STACK_TOP__` and `__NEAR_START__`.
+`__STACK_BOTTOM__` remains `$0100`, the start of the explicit reservation.
+`__STACK_FLOOR__` is the first usable stack byte after linked DP storage, and
+`__STACK_CAPACITY__` counts all usable bytes through `__STACK_TOP__`. SP points
+below the last pushed byte, so a safe stack may reach `__STACK_FLOOR__ - 1`.
+The extra space does not move the stack top or near objects.
 Allow enough space for local variables, nested calls, recursion and interrupts.
 The runtime does not check how much stack space is left.
 

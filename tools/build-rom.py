@@ -42,7 +42,8 @@ FIXED = {'VECTOR_STUBS', 'HEADER', 'VECTORS'}
 DEFAULTS = {'__console_init', '__format_float_hook', '__format_int64_hook', '__vector_nmi', '__vector_irq', '__vector_brk', '__vector_cop'}
 LINK_SYMBOLS = DEFAULTS | {'__DATA_LOAD__', '__DATA_RUN__', '__DATA_SIZE__', '__NEAR_LAST__', '__initialize_extra_ram',
                            '__zicc_reset_offset__',
-                           '__NEAR_START__', '__NEAR_SIZE__', '__STACK_BOTTOM__', '__STACK_TOP__', '__STACK_SIZE__', '__ARITH_BASE__', '__dp_scratch',
+                           '__NEAR_START__', '__NEAR_SIZE__', '__STACK_BOTTOM__', '__STACK_TOP__', '__STACK_SIZE__',
+                           '__STACK_FLOOR__', '__STACK_CAPACITY__', '__ARITH_BASE__', '__dp_scratch',
                            '__DP_START__', '__DP_SIZE__', '__SCRATCH_START__', '__SCRATCH_SIZE__',
                            '__LORAM_BSS_RUN__', '__LORAM_BSS_SIZE__', '__LORAM_DATA_LOAD__',
                            '__LORAM_DATA_RUN__', '__LORAM_DATA_SIZE__',
@@ -393,6 +394,8 @@ def config(units, placements, banks, nmi_parts, runtime_ram=None, near_objects=(
                ' __STACK_BOTTOM__: type=export, value=$0100;',
                f' __STACK_SIZE__: type=weak, value=${stack_size:04X};',
                ' __STACK_TOP__: type=export, value=__STACK_BOTTOM__ + __STACK_SIZE__ - 1;',
+               ' __STACK_FLOOR__: type=export, value=__DP_START__ + __ZEROPAGE_SIZE__;',
+               ' __STACK_CAPACITY__: type=export, value=__STACK_TOP__ - __STACK_FLOOR__ + 1;',
                ' __ARITH_BASE__: type=export, value=__SCRATCH_START__;',
                ' __dp_scratch: type=weak, value=__SCRATCH_START__, addrsize=zp;',
                ' __zicc_reset_offset__: type=weak, value=0, addrsize=far;']

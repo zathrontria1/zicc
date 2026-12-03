@@ -15,12 +15,15 @@ support = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(support)
 CC65 = support.CC65
 
-DEFS = '''__loram unsigned char low[0x1afe];
+DEFS = '''__dpage volatile unsigned char dp_head[3];
+__loram unsigned char low[0x1afe];
 extern __loram const unsigned marker;
 const unsigned marker=0x1234;
 unsigned touch(unsigned char *p,unsigned n){p[0]=19;p[n-1]=37;return p[0]+p[n-1];}
 '''
 DRIVER = '''#include <stdlib.h>
+extern __dpage volatile unsigned char dp_head[3];
+__dpage volatile struct DpTail {unsigned value;} dp_tail;
 extern __loram unsigned char low[0x1afe];
 extern __loram const unsigned marker;
 unsigned touch(unsigned char *p,unsigned n);
@@ -29,6 +32,8 @@ unsigned initialized=0x5678;
 unsigned recurse(unsigned n){unsigned char local[16];local[0]=(unsigned char)n;
  if(n)return recurse(n-1)+local[0];return 0;}
 int main(void){unsigned char local[16];unsigned char *p;void *heap;
+ if(dp_head[0]||dp_head[2]||dp_tail.value)return 8;
+ dp_head[0]=11;dp_head[2]=33;dp_tail.value=0x5678;
  if(marker!=0x1234||initialized!=0x5678||ordinary||low[0]||low[0x1afd])return 1;
  if(sizeof(&marker)!=2||sizeof(low)!=0x1afe)return 2;
  if(touch(low,sizeof(low))!=56||low[0]!=19||low[0x1afd]!=37)return 3;
@@ -37,7 +42,7 @@ int main(void){unsigned char local[16];unsigned char *p;void *heap;
  if(recurse(6)!=21)return 6;
  heap=malloc(8);if(!heap||(unsigned)heap<0x2000)return 7;
  free(heap);ordinary=91;initialized+=2;
- return ordinary!=91||initialized!=0x567a;
+ return ordinary!=91||initialized!=0x567a||dp_head[0]!=11||dp_head[2]!=33||dp_tail.value!=0x5678;
 }
 '''
 
@@ -49,6 +54,9 @@ def labels(path):
 def check_stack_layout(sy, size):
     assert sy['__STACK_SIZE__']==size and sy['__STACK_BOTTOM__']==0x100
     assert sy['__STACK_TOP__']==0xff+size
+    assert sy['__STACK_FLOOR__'] == sy['__DP_START__'] + sy['__ZEROPAGE_SIZE__']
+    assert 0x22 <= sy['__STACK_FLOOR__'] <= 0x100
+    assert sy['__STACK_CAPACITY__'] == size + 0x100 - sy['__STACK_FLOOR__']
     assert sy['__NEAR_START__']==0x7e0100+size and sy['__NEAR_SIZE__']==0xff00-size
 
 
@@ -67,6 +75,88 @@ def reject(name, definitions, use='', diagnostic='__loram'):
         str(ROOT/'build/nmi.o'),str(ROOT/'build/vectors.o'),str(ROOT/'build/rom_header.o')],
         capture_output=True,text=True)
     assert result.returncode and diagnostic in result.stderr,result.stderr
+
+
+def check_dp_stack_tail():
+    # Fill every usable stack byte, then return through the untouched caller frame
+    asm = OUT / 'dp-stack-probe.s'
+    obj = asm.with_suffix('.o')
+    asm.write_text('''.setcpu "65816"
+.a16
+.i16
+.import __STACK_FLOOR__
+.export fill_stack_tail, stack_tail_filled
+.segment "CODE"
+fill_stack_tail:
+    phy
+    tsx
+    tsc
+    sec
+    sbc #(__STACK_FLOOR__ - 1)
+    tay
+    lda #$A55A
+    sep #$20
+.a8
+fill_byte:
+    pha
+    dey
+    bne fill_byte
+    rep #$20
+.a16
+stack_tail_filled:
+    txs
+    ply
+    lda #0
+    rts
+''')
+    support.run([CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', obj, asm])
+    results = {}
+
+    for dp_bytes in (0, 1, 17, 222):
+        declaration = f'__dpage volatile unsigned char guard[{dp_bytes}];' if dp_bytes else ''
+        setup = f'''
+    for (i = 0; i < {dp_bytes}; ++i) {{
+        guard[i] = (unsigned char)(i + 1);
+    }}
+''' if dp_bytes else ''
+        verify = f'''
+    for (i = 0; i < {dp_bytes}; ++i) {{
+        if (guard[i] != (unsigned char)(i + 1)) {{
+            return 1;
+        }}
+    }}
+''' if dp_bytes else ''
+        source = declaration + f'''
+unsigned fill_stack_tail(void);
+int main(void){{
+    unsigned i;
+
+    {setup}
+    fill_stack_tail();
+    {verify}
+    return 0;
+}}
+'''
+        _, rom, sy = support.compile_case(f'dp-stack-{dp_bytes}', source, extra_objects=(obj,))
+        check_stack_layout(sy, 1024)
+        assert sy['__STACK_FLOOR__'] == 0x22 + dp_bytes
+        floor = sy['__STACK_FLOOR__']
+        extra = f'''
+local filled=false
+emu.addMemoryCallback(function()
+    filled=true
+    require_value(emu.getState()['cpu.sp']=={floor - 1},'stack did not reach linked floor')
+    for address={floor},0xff do
+        require_value(emu.read(address,emu.memType.snesWorkRam,false)==0x5a,'unused DP tail not filled')
+    end
+end,emu.callbackType.exec,{sy['stack_tail_filled']},{sy['stack_tail_filled']})
+emu.addMemoryCallback(function()
+    require_value(filled,'stack tail probe not executed')
+end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
+'''
+        results[f'dp-stack-{dp_bytes}'] = support.emulate(rom, sy, 0, extra_checks=extra)
+
+    return results
 
 
 def main():
@@ -107,7 +197,7 @@ int main(void){pinned=123;return pinned!=123;}
 ''')
     unpinned=OUT/'stack-unpinned.c'
     unpinned.write_text(source.read_text().replace('__loram ', ''))
-    report={}
+    report = check_dp_stack_tail()
     for stage in (1,2,3,4):
         raw=OUT/f'stage{stage}.raw'
         name = f'stage{stage}'
@@ -120,12 +210,14 @@ int main(void){pinned=123;return pinned!=123;}
         assert sy['low']==0x7e0500 and sy['marker']==0x7e1ffe
         assert sy['ordinary']>=0x7e2000 and sy['initialized']>=0x7e2000
         check_stack_layout(sy,1024)
+        assert sy['dp_tail'] % 2 == 0
+        assert sy['__STACK_FLOOR__'] >= max(sy['dp_head'] + 3, sy['dp_tail'] + 2)
         rom=raw.with_suffix('.sfc')
         support.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])
         extra=f'''local tracking=false
 emu.addMemoryCallback(function() tracking=true end,emu.callbackType.exec,{sy['main']},{sy['main']})
 emu.addMemoryCallback(function()
- if tracking then require_value(emu.getState()['cpu.sp']>=0x100,'stack entered direct page') end
+ if tracking then require_value(emu.getState()['cpu.sp']>={sy['__STACK_FLOOR__'] - 1},'stack overlaps allocated direct page') end
 end,emu.callbackType.exec,0,0xffffff)
 '''
         report[name] = checkpoint_case(name, raw, support.emulate(rom,sy,0,seed=True,extra_checks=extra))
@@ -150,6 +242,8 @@ end,emu.callbackType.exec,0,0xffffff)
         sy=labels(raw.with_suffix('.labels'))
         assert sy['low']==0x7e0500 and sy['marker']==0x7e1ffe and sy['ordinary']>=0x7e2000
         check_stack_layout(sy,1024)
+        assert sy['dp_tail'] % 2 == 0
+        assert sy['__STACK_FLOOR__'] >= max(sy['dp_head'] + 3, sy['dp_tail'] + 2)
         if cfg.stem=='lorom32':
             rom=raw.with_suffix('.sfc')
             support.run([ROOT/'build/romtool.exe',raw,rom,ROOT/'tests/title.txt'])

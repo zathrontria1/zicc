@@ -64,8 +64,13 @@ its initializer is copied from the LORAM_DATA ROM image. Startup copies
 LORAM_DATA and DATA separately before console/main and establishes DBR=$7E.
 The malloc heap begins after all near statics. Runtime buffers remain in bank
 $7E; arithmetic scratch and the console's indirect cursor retain direct-page
-storage. Stack use beyond 1 KiB reaches direct page, so frame-size checks alone
-cannot establish safety for recursive calls and interrupt nesting.
+storage. The unallocated tail of direct page also serves as stack space.
+`__STACK_FLOOR__ = __DP_START__ + __ZEROPAGE_SIZE__` includes all linked DP
+objects and alignment; `__STACK_CAPACITY__` counts bytes from that floor through
+`__STACK_TOP__`. The reservation boundary `__STACK_BOTTOM__` remains $0100.
+Stack checks must allow SP down to `__STACK_FLOOR__ - 1`, but must still budget
+for nested calls and interrupt saves. The fixed frontend frame/call limits are
+unchanged and cannot establish safety for recursive calls and interrupt nesting.
 
 Far-pointer ABI details:
 
