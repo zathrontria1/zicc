@@ -450,7 +450,8 @@ def config(units, placements, banks, nmi_parts, runtime_ram=None, near_objects=(
             for name, _, alignment in nmi_parts:
                 segments.append(f' {name}: load={load}, type=ro, align={alignment};')
         else:
-            segments.append(f' {u.name}: load={load}, type=ro;')
+            # The allocator already placed the unit on its alignment; declaring it stops ld65's alignment warning
+            segments.append(f' {u.name}: load={load}, type=ro, align={u.alignment};')
     # Bank zero reads the ExHiROM header bank, or the first HiROM bank
     alias = 0 if layout.extended else 0x800000
     for name, off in [('VECTOR_STUBS', 0xFFA0), ('HEADER', 0xFFC0), ('VECTORS', 0xFFE0)]:
