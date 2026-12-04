@@ -1423,6 +1423,39 @@ typedef struct {
     uint64_t *dp_out;
 } MirLiveInfo;
 
+static void merge_jtab_liveness(const MirFunc *mf, const MirLiveInfo *li, const MirInst *inst,
+                                uint32_t *live_r, uint64_t *live_dp, uint32_t *live_s)
+{
+    const MirJumpTable *jt;
+
+    if (inst->op != M65_JMP || inst->mode != AM_IND_ABS_X || inst->src.kind != MOP_IMM ||
+        (uint32_t)inst->src.imm >= mf->jump_table_count) {
+        return;
+    }
+
+    jt = &mf->jump_tables[inst->src.imm];
+
+    for (uint32_t ei = 0; ei < jt->count; ++ei) {
+        uint32_t tid = jt->targets[ei]->id;
+
+        if (live_r) {
+            *live_r |= li->reg_in[tid];
+        }
+
+        if (live_dp) {
+            *live_dp |= li->dp_in[tid];
+        }
+
+        if (live_s) {
+            const uint32_t *t_in_s = li->spill_in + (size_t)tid * li->spill_words;
+
+            for (uint32_t k = 0; k < li->spill_words; ++k) {
+                live_s[k] |= t_in_s[k];
+            }
+        }
+    }
+}
+
 static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
 {
     uint32_t nb = mf->block_count;
@@ -1485,6 +1518,8 @@ static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
         if (b->last && mir_op_is_branch(b->last->op) && b->last->src.kind == MOP_LABEL &&
             b->last->src.label_block < nb) {
             last_tgt[bi] = b->last->src.label_block;
+        } else if (b->last && b->last->op == M65_JMP && b->last->mode == AM_IND_ABS_X) {
+            has_mid[bi] = 1;
         }
 
         for (inst = b->last; inst; inst = inst->prev) {
@@ -1593,6 +1628,8 @@ static void compute_liveness(MirFunc *mf, MirLiveInfo *li)
                         for (k = 0; k < sw; ++k) {
                             cur_s[k] |= t_in_s[k];
                         }
+                    } else {
+                        merge_jtab_liveness(mf, li, inst, &cur_r, &cur_dp, cur_s);
                     }
 
                     cur_r = (cur_r & ~d) | u;
@@ -2142,6 +2179,8 @@ static int carry_join_value_in_a(MirFunc *mf)
                 inst->src.label_block < mf->block_count) {
                 live |= li.reg_in[inst->src.label_block];
                 live_dp |= li.dp_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, &li, inst, &live, &live_dp, NULL);
             }
 
             inst_liveness_du(mf, inst, &defs, &uses);
@@ -2293,6 +2332,8 @@ static int fold_dp_byte_staging(MirFunc *mf, const MirLiveInfo *li)
                 inst->src.label_block < mf->block_count) {
                 live |= li->dp_in[inst->src.label_block];
                 live_regs |= li->reg_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, li, inst, &live_regs, &live, NULL);
             }
 
             if (fold_high_byte_xor(block, inst, live_regs, live) ||
@@ -2471,6 +2512,8 @@ static int test_sum_with_add_carry(MirFunc *mf)
                 if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
                     inst->src.label_block < mf->block_count) {
                     live |= li.reg_in[inst->src.label_block];
+                } else {
+                    merge_jtab_liveness(mf, &li, inst, &live, NULL, NULL);
                 }
 
                 inst_liveness_du(mf, inst, &defs, &uses);
@@ -2550,6 +2593,8 @@ static void reuse_memory_update_flags(MirFunc *mf)
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
                 inst->src.label_block < mf->block_count) {
                 live |= li.reg_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, &li, inst, &live, NULL, NULL);
             }
 
             inst_liveness_du(mf, inst, &defs, &uses);
@@ -4667,6 +4712,8 @@ static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
                 for (k = 0; k < li.spill_words; ++k) {
                     live_sp[k] |= t_in_s[k];
                 }
+            } else {
+                merge_jtab_liveness(mf, &li, inst, &live_r, NULL, live_sp);
             }
 
             // x = g++ keeps the old value in scratch while A steps and stores the new one:
@@ -7341,6 +7388,8 @@ static void expand_deferred_far_y(MirFunc *mf)
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
                 inst->src.label_block < mf->block_count) {
                 live_r |= li.reg_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, &li, inst, &live_r, NULL, NULL);
             }
 
             if (inst->mode == AM_IND_LONG_Y && inst->aux > 0) {
@@ -7647,6 +7696,8 @@ static int retain_loop_accumulator(MirFunc *mf, MirBlock *body, const MirLiveInf
 
         if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL) {
             live |= li->reg_in[inst->src.label_block];
+        } else {
+            merge_jtab_liveness(mf, li, inst, &live, NULL, NULL);
         }
 
         inst_liveness_du(mf, inst, &defs, &uses);
@@ -8897,6 +8948,8 @@ static void hoist_scratch_negation(MirFunc *mf, MirInst *save)
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
                 inst->src.label_block < mf->block_count) {
                 live |= info.reg_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, &info, inst, &live, NULL, NULL);
             }
 
             inst_liveness_du(mf, inst, &defs, &uses);
@@ -9983,6 +10036,8 @@ static void narrow_index_byte_tests(MirFunc *mf)
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
                 inst->src.label_block < mf->block_count) {
                 live |= info.reg_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, &info, inst, &live, NULL, NULL);
             }
 
             if (inst->op == M65_SEP && inst->mode == AM_IMM && inst->src.kind == MOP_IMM &&
@@ -10124,6 +10179,8 @@ static uint64_t dp_live_after(const MirFunc *mf, const MirBlock *block, const Mi
         if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
             inst->src.label_block < mf->block_count) {
             live |= info->dp_in[inst->src.label_block];
+        } else {
+            merge_jtab_liveness(mf, info, inst, NULL, &live, NULL);
         }
 
         inst_liveness_du(mf, inst, &reg_defs, &reg_uses);
@@ -10475,6 +10532,8 @@ static void fold_frame_accesses(MirFunc *mf)
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
                 inst->src.label_block < mf->block_count) {
                 live |= info.reg_in[inst->src.label_block];
+            } else {
+                merge_jtab_liveness(mf, &info, inst, &live, NULL, NULL);
             }
 
             if (keep_index_store_value_in_a(mf, block, inst, &info, live)) {
@@ -12462,6 +12521,8 @@ static uint32_t live_after_inst(MirFunc *mf, const MirLiveInfo *li, const MirBlo
         if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL &&
             inst->src.label_block < mf->block_count) {
             live |= li->reg_in[inst->src.label_block];
+        } else {
+            merge_jtab_liveness(mf, li, inst, &live, NULL, NULL);
         }
 
         inst_liveness_du(mf, inst, &defs, &uses);

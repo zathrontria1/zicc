@@ -12,6 +12,7 @@ typedef struct {
     const IrEmitCallbacks *cb;
     void *cb_ctx;
     unsigned *block_labels;
+    unsigned *jtab_labels;
     const char *unit;
 } EmitCtx;
 
@@ -412,6 +413,13 @@ static void emit_inst(EmitCtx *ec, const MirInst *inst, int cur_m8)
         emit_fmt(ec, "    %s (%d,s),y\n", mnem, inst->src.imm);
         return;
     }
+
+    if (inst->mode == AM_IND_ABS_X) {
+        uint32_t tid = (uint32_t)inst->src.imm;
+
+        emit_fmt(ec, "    %s (.loword(__cg_%s_%u),x)\n", mnem, ec->unit, ec->jtab_labels[tid]);
+        return;
+    }
 }
 
 void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void *ctx)
@@ -434,6 +442,17 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
 
     for (bi = 0; bi < mf->block_count; ++bi) {
         ec.block_labels[bi] = (cb && cb->alloc_label) ? cb->alloc_label(ctx) : (bi + 1u);
+    }
+
+    ec.jtab_labels = calloc(mf->jump_table_count ? mf->jump_table_count : 1u, sizeof *ec.jtab_labels);
+
+    if (!ec.jtab_labels) {
+        fputs("zicc: out of memory in mir_emit_function\n", stderr);
+        exit(EXIT_FAILURE);
+    }
+
+    for (bi = 0; bi < mf->jump_table_count; ++bi) {
+        ec.jtab_labels[bi] = (cb && cb->alloc_label) ? cb->alloc_label(ctx) : (mf->block_count + bi + 1u);
     }
 
     emit_fmt(&ec, ".segment \"%s\"\n", seg);
@@ -503,6 +522,18 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
         }
     }
 
+    for (bi = 0; bi < mf->jump_table_count; ++bi) {
+        const MirJumpTable *jt = &mf->jump_tables[bi];
+
+        emit_fmt(&ec, "__cg_%s_%u:\n", ec.unit, ec.jtab_labels[bi]);
+
+        for (uint32_t ei = 0; ei < jt->count; ++ei) {
+            uint32_t target = jt->targets[ei]->id;
+
+            emit_fmt(&ec, "    .word .loword(__cg_%s_%u)\n", ec.unit, ec.block_labels[target]);
+        }
+    }
+
     if (mf->is_interrupt) {
         emit_fmt(&ec, "__return_%s = *\n", mf->name);
 
@@ -549,4 +580,5 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
     }
 
     free(ec.block_labels);
+    free(ec.jtab_labels);
 }

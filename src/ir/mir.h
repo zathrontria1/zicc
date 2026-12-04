@@ -124,6 +124,7 @@ typedef enum {
     AM_IND_LONG_Y, // direct page indirect long indexed ([dp],y)
     AM_IND_STACK_Y, // stack relative indirect indexed ((n,s),y)
     AM_IND_ABS, // absolute indirect (jmp (a:addr))
+    AM_IND_ABS_X, // absolute indexed indirect (jmp (table,x))
     AM_REL // relative branch target (beq L1)
 } MirMode;
 
@@ -317,6 +318,11 @@ typedef struct {
     size_t len;
 } MirRodataTable;
 
+typedef struct {
+    MirBlock **targets;
+    uint32_t count;
+} MirJumpTable;
+
 struct MirFunc {
     IrPool pool;
 
@@ -351,6 +357,10 @@ struct MirFunc {
     MirBlock **blocks;
     uint32_t block_count;
     uint32_t block_cap;
+
+    MirJumpTable *jump_tables;
+    uint32_t jump_table_count;
+    uint32_t jump_table_cap;
 
     MirRodataTable *rodata_tables;
     uint32_t rodata_count;
@@ -398,6 +408,7 @@ MirBlock *mir_func_add_block(MirFunc *mf, const char *name);
 uint32_t mir_func_add_vreg(MirFunc *mf, MirRegClass rc, uint8_t byte_width, uint8_t is_ptr);
 uint32_t mir_func_add_slot(MirFunc *mf, const char *name, uint32_t size, uint32_t align);
 const char *mir_func_add_rodata(MirFunc *mf, const char *name, const uint8_t *bytes, size_t len);
+uint32_t mir_func_add_jump_table(MirFunc *mf, MirBlock *const *targets, uint32_t count);
 
 MirInst *mir_inst_create(MirFunc *mf, MirOp op, MirMode mode, MirWidthReq wreq, MirOpnd src);
 void mir_block_append(MirBlock *b, MirInst *inst);

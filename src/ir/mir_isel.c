@@ -2990,6 +2990,102 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
         return;
     }
 
+    // Computed-jump shift ladder for bounded variable shifts inside loops (2 cycles/bit vs 7)
+    if ((!ic->parser || !ic->parser->no_strength_reduction) &&
+        (inst->op == IR_SHL || inst->op == IR_LSHR) && ic->cur->loop_depth > 0u) {
+        const IrKnown *ck = &ic->ir->values[inst->ops[1]].known;
+
+        if (ck->valid && ck->umax >= 2u && ck->umax <= 8u && ck->umin <= ck->umax &&
+            ir_type_bytes(ic->ir->values[inst->ops[1]].type) <= 2u) {
+            uint32_t umin = (uint32_t)ck->umin;
+            uint32_t umax = (uint32_t)ck->umax;
+            uint32_t span = umax - umin + 1u;
+            uint32_t max_step = umax > 7u ? 7u : umax;
+            MirBlock *targets[16];
+            MirBlock *step_bbs[8];
+            MirBlock *step8_bb = NULL;
+            MirBlock *done_bb = mir_func_add_block(ic->mf, "sh16_ld_done");
+            uint32_t tid;
+
+            done_bb->loop_depth = ic->cur->loop_depth;
+
+            if (umax == 8u) {
+                step8_bb = mir_func_add_block(ic->mf, "sh16_ld_8");
+                step8_bb->loop_depth = ic->cur->loop_depth;
+            }
+
+            for (uint32_t s = max_step; s >= 1u; --s) {
+                step_bbs[s] = mir_func_add_block(ic->mf, "sh16_ld_s");
+                step_bbs[s]->loop_depth = ic->cur->loop_depth;
+            }
+
+            for (uint32_t c = umin; c <= umax; ++c) {
+                if (c == 0u) {
+                    targets[c - umin] = done_bb;
+                } else if (c == 8u) {
+                    targets[c - umin] = step8_bb;
+                } else {
+                    targets[c - umin] = step_bbs[c];
+                }
+            }
+
+            tid = mir_func_add_jump_table(ic->mf, targets, span);
+
+            {
+                uint32_t saved_val_vr = 0;
+
+                // Evaluate a folded shift operand before setting X for the jump table
+                if (ic->folded[inst->ops[0]]) {
+                    saved_val_vr = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
+                    emit_load_word_a(ic, inst->ops[0], 0);
+                    emit_store_a_vreg(ic, saved_val_vr);
+                }
+
+                emit_load_word_a(ic, inst->ops[1], 0);
+
+                if (ir_type_bytes(ic->ir->values[inst->ops[1]].type) == 1u) {
+                    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
+                }
+
+                if (umin != 0u) {
+                    mir_emit(ic->mf, ic->cur, M65_SEC, AM_IMP, MW_ANY, mop_none());
+                    mir_emit(ic->mf, ic->cur, M65_SBC, AM_IMM, MW_A16, mop_imm((int32_t)umin));
+                }
+
+                mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
+                mir_emit(ic->mf, ic->cur, M65_TAX, AM_IMP, MW_A16, mop_none());
+
+                if (saved_val_vr) {
+                    mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_vreg(saved_val_vr));
+                } else {
+                    emit_load_word_a(ic, inst->ops[0], 0);
+                }
+
+                mir_emit(ic->mf, ic->cur, M65_JMP, AM_IND_ABS_X, MW_ANY, mop_imm((int32_t)tid));
+            }
+
+            if (step8_bb) {
+                ic->cur = step8_bb;
+                mir_emit(ic->mf, ic->cur, M65_XBA, AM_IMP, MW_A16, mop_none());
+                mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16,
+                         mop_imm(inst->op == IR_SHL ? 0xFF00 : 0x00FF));
+                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done_bb->id));
+            }
+
+            for (uint32_t s = max_step; s >= 1u; --s) {
+                ic->cur = step_bbs[s];
+                mir_emit(ic->mf, ic->cur, inst->op == IR_SHL ? M65_ASL : M65_LSR,
+                         AM_ACC, MW_A16, mop_none());
+                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY,
+                         mop_label(s > 1u ? step_bbs[s - 1u]->id : done_bb->id));
+            }
+
+            ic->cur = done_bb;
+            emit_store_a_word(ic, inst->result, 0);
+            return;
+        }
+    }
+
     // Specialize shifts whose count can only take two known values < 16
     if (!ic->parser || !ic->parser->no_strength_reduction) {
         const IrKnown *ck = &ic->ir->values[inst->ops[1]].known;
@@ -3032,6 +3128,8 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
         MirBlock *loop_bb = mir_func_add_block(ic->mf, "sh16_lp");
         MirBlock *done_bb = mir_func_add_block(ic->mf, "sh16_done");
 
+        int count_nonzero = 0;
+
         if (unwrap_bitcast(ic, inst->ops[0]) == unwrap_bitcast(ic, inst->ops[1])) {
             // Keep A as the value and only mask X on the uncommon out-of-range path
             emit_load_word_a(ic, inst->ops[0], 0);
@@ -3072,10 +3170,15 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
 
                 emit_shift16_const_a(ic, inst->op, fixed, known->valid ? known->zero_mask : 0);
             }
+            if (ic->ir->values[count].known.valid && ic->ir->values[count].known.umin > 0u) {
+                count_nonzero = 1;
+            }
         }
 
-        mir_emit(ic->mf, ic->cur, M65_CPX, AM_IMM, MW_ANY, mop_imm(0));
-        mir_emit(ic->mf, ic->cur, M65_BEQ, AM_REL, MW_ANY, mop_label(done_bb->id));
+        if (!count_nonzero) {
+            mir_emit(ic->mf, ic->cur, M65_CPX, AM_IMM, MW_ANY, mop_imm(0));
+            mir_emit(ic->mf, ic->cur, M65_BEQ, AM_REL, MW_ANY, mop_label(done_bb->id));
+        }
 
         if ((inst->op == IR_SHL || inst->op == IR_LSHR) &&
             (!ic->parser || !ic->parser->no_strength_reduction) &&
@@ -5526,6 +5629,25 @@ static int near_ptr_dereferenced_in_block(const IrBlock *block, const IrInst *st
         }
     }
 
+    // A non-volatile dereference later in the same block also proves the pointer stays in bank $7E
+    if (stop) {
+        for (const IrInst *inst = stop->next; inst; inst = inst->next) {
+            if (inst->op == IR_CALL || inst->op == IR_INLINE_ASM) {
+                break;
+            }
+
+            if ((inst->op == IR_LOAD || inst->op == IR_STORE) &&
+                (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
+                break;
+            }
+
+            if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->ops[0] == base &&
+                (!require_declared_array || inst->u.mem.declared_array_element)) {
+                return 1;
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -5934,9 +6056,9 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
 
             if (off_ok && scale_ok && scale <= 65535u) {
                 IrValId narrow_idx = object_bound ? object_idx : pa->ops[1];
+                int u16_ok = !object_bound && idx_fits_u16_scaled(ic, pa->ops[1], scale, &narrow_idx);
                 // An in-object element offset is below the object size, so it fits in 16 bits
-                int fits = object_bound || (in_object && scale == 1u) ||
-                           idx_fits_u16_scaled(ic, pa->ops[1], scale, &narrow_idx);
+                int fits = object_bound || (in_object && scale == 1u) || u16_ok;
 
                 if (!is_far || fits ||
                     sym_is_u16_bounded_array(ic, sym, pa->ops[1], &narrow_idx)) {
@@ -6010,9 +6132,11 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
         out->base_val = offsets_fit ? cur : ptr;
         out->offset = offsets_fit ? extra_off : 0;
 
-        if (access_bytes <= 2u && ic->ir->values[ptr].def_inst &&
-            ic->ir->values[ptr].def_inst->op == IR_PTR_ADD &&
-            (ic->ir->values[ptr].def_inst->u.ptr_add.flags & IR_MEM_PREFER_Y)) {
+        if (access_bytes <= 2u &&
+            ((ic->ir->values[ptr].def_inst &&
+              ic->ir->values[ptr].def_inst->op == IR_PTR_ADD &&
+              (ic->ir->values[ptr].def_inst->u.ptr_add.flags & IR_MEM_PREFER_Y)) ||
+             (access && (access->u.mem.flags & IR_MEM_PREFER_Y)))) {
             out->prefer_y = 1u;
         }
 
@@ -13397,6 +13521,107 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
         IrBlock *dst_ir = ic->ir->blocks[inst->u.br.target];
 
         emit_block_edge(ic, dst_ir, &inst->u.br.args);
+        break;
+    }
+    case IR_SWITCH: {
+        IrValId val = inst->ops[0];
+        IrType vt = ic->ir->values[val].type;
+        int is_signed = ir_type_is_signed(vt);
+        uint32_t count = inst->u.sw.case_count;
+        MirBlock *def_bb = ic->block_map[inst->u.sw.default_target];
+
+        if (count == 0u) {
+            mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(def_bb->id));
+            break;
+        }
+
+        {
+            int64_t min_v = inst->u.sw.cases[0].value;
+            int64_t max_v = min_v;
+            int64_t table_min;
+            int64_t table_max;
+            uint32_t span;
+            int need_bounds = 1;
+            const IrKnown *k = &ic->ir->values[val].known;
+            MirBlock *targets[64];
+            uint32_t tid;
+
+            for (uint32_t ci = 1u; ci < count; ++ci) {
+                int64_t cv = inst->u.sw.cases[ci].value;
+
+                if (cv < min_v) {
+                    min_v = cv;
+                }
+
+                if (cv > max_v) {
+                    max_v = cv;
+                }
+            }
+
+            table_min = min_v;
+            table_max = max_v;
+
+            // Expand table by 1-2 default slots when the known range then removes the bounds check
+            if (k->valid && !is_signed && min_v >= 0 &&
+                k->umin <= (uint64_t)min_v && k->umax >= (uint64_t)max_v) {
+                uint64_t kspan = k->umax - k->umin + 1u;
+
+                if (kspan <= 64u && kspan <= (uint64_t)(max_v - min_v + 3)) {
+                    table_min = (int64_t)k->umin;
+                    table_max = (int64_t)k->umax;
+                    need_bounds = 0;
+                }
+            } else if (k->valid && !is_signed && min_v >= 0 &&
+                       k->umin >= (uint64_t)min_v && k->umax <= (uint64_t)max_v) {
+                need_bounds = 0;
+            } else if (k->valid && is_signed && k->signed_valid &&
+                       k->min >= min_v && k->max <= max_v) {
+                need_bounds = 0;
+            }
+
+            span = (uint32_t)(table_max - table_min + 1);
+
+            for (uint32_t ei = 0; ei < span; ++ei) {
+                targets[ei] = def_bb;
+            }
+
+            for (uint32_t ci = 0; ci < count; ++ci) {
+                int64_t idx = inst->u.sw.cases[ci].value - table_min;
+
+                if (idx >= 0 && (uint64_t)idx < span) {
+                    targets[idx] = ic->block_map[inst->u.sw.cases[ci].target];
+                }
+            }
+
+            tid = mir_func_add_jump_table(ic->mf, targets, span);
+
+            if (ir_type_bytes(vt) == 1u) {
+                emit_load_byte_a8(ic, val);
+
+                if (is_signed) {
+                    emit_sign_extend_8_to_16(ic);
+                } else {
+                    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
+                }
+            } else {
+                emit_load_word_a(ic, val, 0);
+            }
+
+            if (table_min != 0) {
+                mir_emit(ic->mf, ic->cur, M65_SEC, AM_IMP, MW_ANY, mop_none());
+                mir_emit(ic->mf, ic->cur, M65_SBC, AM_IMM, MW_A16, mop_imm((int32_t)(uint16_t)table_min));
+            }
+
+            if (need_bounds) {
+                mir_emit(ic->mf, ic->cur, M65_CMP, AM_IMM, MW_A16, mop_imm((int32_t)span));
+                mir_emit(ic->mf, ic->cur, M65_BCS, AM_REL, MW_ANY, mop_label(def_bb->id));
+            }
+
+            mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
+            mir_emit(ic->mf, ic->cur, M65_TAX, AM_IMP, MW_A16, mop_none());
+            mir_emit(ic->mf, ic->cur, M65_JMP, AM_IND_ABS_X, MW_ANY, mop_imm((int32_t)tid));
+        }
+
         break;
     }
     case IR_COND_BR: {

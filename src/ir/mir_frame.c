@@ -1624,6 +1624,23 @@ void mir_frame_lower(MirFunc *mf)
                         work[tail++] = sid;
                     }
                 }
+            } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                       inst->src.kind == MOP_IMM &&
+                       (uint32_t)inst->src.imm < mf->jump_table_count) {
+                const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                for (uint32_t ei = 0; ei < jt->count; ++ei) {
+                    uint32_t sid = jt->targets[ei]->id;
+
+                    if (!visited[sid]) {
+                        visited[sid] = 1;
+                        block_sp_in[sid] = cur_extra;
+
+                        if (tail < mf->block_count * 4u + 16u) {
+                            work[tail++] = sid;
+                        }
+                    }
+                }
             }
         }
 

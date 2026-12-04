@@ -345,6 +345,8 @@ const char *mir_mode_name(MirMode mode)
         return "(n,s),y";
     case AM_IND_ABS:
         return "(abs)";
+    case AM_IND_ABS_X:
+        return "(abs,x)";
     case AM_REL:
         return "rel";
     default:
@@ -436,7 +438,7 @@ int mir_op_mode_valid(MirOp op, MirMode mode)
     case M65_BVS:
         return mode == AM_REL;
     case M65_JMP:
-        return mode == AM_ABS || mode == AM_REL || mode == AM_IND_ABS;
+        return mode == AM_ABS || mode == AM_REL || mode == AM_IND_ABS || mode == AM_IND_ABS_X;
     case M65_JML:
         return mode == AM_LONG || mode == AM_ABS || mode == AM_IND_LONG;
     case M65_JSR:
@@ -583,6 +585,7 @@ static uint32_t mode_index_uses(MirMode mode)
     case AM_DP_X:
     case AM_ABS_X:
     case AM_LONG_X:
+    case AM_IND_ABS_X:
         return MR_X;
     case AM_DP_Y:
     case AM_ABS_Y:
@@ -1017,8 +1020,39 @@ void mir_func_destroy(MirFunc *mf)
     free(mf->slots);
     free(mf->blocks);
     free(mf->rodata_tables);
+    free(mf->jump_tables);
     ir_pool_free(&mf->pool);
     free(mf);
+}
+
+uint32_t mir_func_add_jump_table(MirFunc *mf, MirBlock *const *targets, uint32_t count)
+{
+    uint32_t id;
+    MirBlock **copy;
+
+    if (mf->jump_table_count == mf->jump_table_cap) {
+        uint32_t ncap = mf->jump_table_cap ? mf->jump_table_cap * 2u : 4u;
+        MirJumpTable *nt = realloc(mf->jump_tables, ncap * sizeof *nt);
+
+        if (!nt) {
+            fputs("zicc: out of memory in mir_func_add_jump_table\n", stderr);
+            exit(EXIT_FAILURE);
+        }
+
+        mf->jump_tables = nt;
+        mf->jump_table_cap = ncap;
+    }
+
+    copy = ir_pool_alloc(&mf->pool, (count ? count : 1u) * sizeof *copy, 8);
+
+    if (count > 0) {
+        memcpy(copy, targets, count * sizeof *copy);
+    }
+
+    id = mf->jump_table_count++;
+    mf->jump_tables[id].targets = copy;
+    mf->jump_tables[id].count = count;
+    return id;
 }
 
 const char *mir_func_add_rodata(MirFunc *mf, const char *name, const uint8_t *bytes, size_t len)
@@ -1037,6 +1071,7 @@ const char *mir_func_add_rodata(MirFunc *mf, const char *name, const uint8_t *by
         }
 
         free(mf->rodata_tables);
+    free(mf->jump_tables);
         mf->rodata_tables = grown;
         mf->rodata_cap = new_cap;
     }
@@ -1312,6 +1347,14 @@ void mir_func_rebuild_cfg(MirFunc *mf)
         for (inst = b->first; inst; inst = inst->next) {
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL) {
                 mir_add_succ(mf, tmp_succ, &sc, inst->src.label_block);
+            } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                       inst->src.kind == MOP_IMM &&
+                       (uint32_t)inst->src.imm < mf->jump_table_count) {
+                const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                for (uint32_t ti = 0; ti < jt->count; ++ti) {
+                    mir_add_succ(mf, tmp_succ, &sc, jt->targets[ti]->id);
+                }
             }
 
             if (mir_op_is_terminator(inst->op)) {

@@ -191,6 +191,14 @@ static uint8_t *find_soft_x_copies(MirFunc *mf)
             for (const MirInst *inst = b->last; inst; inst = inst->prev) {
                 if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL && inst->src.label_block < nb) {
                     live |= x_in[inst->src.label_block];
+                } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                           inst->src.kind == MOP_IMM &&
+                           (uint32_t)inst->src.imm < mf->jump_table_count) {
+                    const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                    for (uint32_t ei = 0; ei < jt->count; ++ei) {
+                        live |= x_in[jt->targets[ei]->id];
+                    }
                 }
 
                 if (inst_phys_defs(inst) & MR_X) {
@@ -219,6 +227,14 @@ static uint8_t *find_soft_x_copies(MirFunc *mf)
 
             if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL && inst->src.label_block < nb) {
                 live |= x_in[inst->src.label_block];
+            } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                       inst->src.kind == MOP_IMM &&
+                       (uint32_t)inst->src.imm < mf->jump_table_count) {
+                const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                for (uint32_t ei = 0; ei < jt->count; ++ei) {
+                    live |= x_in[jt->targets[ei]->id];
+                }
             }
 
             if (copy && copy->op != MP_COPY && keeps_pointer_home(copy)) {
@@ -1114,6 +1130,22 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                         for (k = 0; k < words; ++k) {
                             cur_live[k] |= tin[k];
                         }
+                    } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                               inst->src.kind == MOP_IMM &&
+                               (uint32_t)inst->src.imm < mf->jump_table_count) {
+                        const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                        for (uint32_t ei = 0; ei < jt->count; ++ei) {
+                            uint32_t tid = jt->targets[ei]->id;
+                            uint32_t *tin = live_in + (size_t)tid * words;
+
+                            cur_p |= phys_in[tid];
+                            cur_dp |= dp_in[tid];
+
+                            for (k = 0; k < words; ++k) {
+                                cur_live[k] |= tin[k];
+                            }
+                        }
                     }
 
                     if (inst->op == MP_CALL || inst->op == MP_TAILCALL ||
@@ -1201,6 +1233,23 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
 
                     for (k = 0; k < words; ++k) {
                         live[k] |= tin[k];
+                    }
+                } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                           inst->src.kind == MOP_IMM &&
+                           (uint32_t)inst->src.imm < mf->jump_table_count) {
+                    const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                    for (uint32_t ei = 0; ei < jt->count; ++ei) {
+                        uint32_t tid = jt->targets[ei]->id;
+                        uint32_t *tin = live_in + (size_t)tid * words;
+                        uint32_t k;
+
+                        live_p |= phys_in[tid];
+                        live_dp |= dp_in[tid];
+
+                        for (k = 0; k < words; ++k) {
+                            live[k] |= tin[k];
+                        }
                     }
                 }
 

@@ -76,6 +76,7 @@ IrFunc *ir_lower_inlined_function(Parser *p, Function *f, char *reason, size_t r
 void ir_mem2reg(IrFunc *f);
 int ir_recover_scalar_slots(IrFunc *f);
 void ir_legalize(IrFunc *f, const Parser *p);
+void ir_legalize_switches(IrFunc *f);
 void ir_known_optimize(IrFunc *f, const Parser *p);
 int ir_compress_wide_counters(IrFunc *f);
 int ir_collapse_counted_recurrences(IrFunc *f, const Parser *p);

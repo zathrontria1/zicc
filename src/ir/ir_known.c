@@ -3411,6 +3411,45 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
                                              f->values[inst->ops[0]].def_inst, 0, vals, &changed,
                                              nv, use_off, use_blks, blk_dirty, val_changed);
                         }
+                    } else if (inst->op == IR_SWITCH) {
+                        LatVal sv = vals[inst->ops[0]];
+
+                        if (sv.kind == LAT_CONST) {
+                            IrBlockId dst = inst->u.sw.default_target;
+                            int is_s = ir_type_is_signed(f->values[inst->ops[0]].type);
+                            int64_t cv = is_s ? (int64_t)sv.cval : (int64_t)(uint64_t)sv.cval;
+
+                            for (uint32_t ci = 0; ci < inst->u.sw.case_count; ++ci) {
+                                if (inst->u.sw.cases[ci].value == cv) {
+                                    dst = inst->u.sw.cases[ci].target;
+                                    break;
+                                }
+                            }
+
+                            if (!blk_exec[dst]) {
+                                blk_exec[dst] = 1;
+                                blk_dirty[dst] = 1;
+                                changed = 1;
+                            }
+                        } else if (sv.kind != LAT_UNDEF) {
+                            IrBlockId def = inst->u.sw.default_target;
+
+                            if (!blk_exec[def]) {
+                                blk_exec[def] = 1;
+                                blk_dirty[def] = 1;
+                                changed = 1;
+                            }
+
+                            for (uint32_t ci = 0; ci < inst->u.sw.case_count; ++ci) {
+                                IrBlockId dst = inst->u.sw.cases[ci].target;
+
+                                if (!blk_exec[dst]) {
+                                    blk_exec[dst] = 1;
+                                    blk_dirty[dst] = 1;
+                                    changed = 1;
+                                }
+                            }
+                        }
                     }
                 }
             }

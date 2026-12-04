@@ -285,6 +285,15 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
                 }
 
                 line->bytes = 1;
+            } else if (code && !strncmp(s, ".word ", 6)) {
+                char *arg = trim(s + 6);
+                size_t arg_len = strlen(arg);
+
+                line->bytes = 2;
+
+                if (arg_len > 9 && !strncmp(arg, ".loword(", 8) && arg[arg_len - 1] == ')') {
+                    line->target = copy_text(arg + 8, arg_len - 9);
+                }
             } else if (code && *s == '.' && strncmp(s, ".segment", 8) && strncmp(s, ".export", 7) &&
                        strncmp(s, ".assert", 7) && strncmp(s, ".import", 7) &&
                        strncmp(s, ".setcpu", 7) && strcmp(s, ".a16") && strcmp(s, ".a8") &&
@@ -353,7 +362,9 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
             line->kind = JUMP;
             line->bytes = 3;
 
-            if (n > 9 && !strncmp(p, ".loword(", 8) && p[n - 1] == ')')
+            if (p[0] == '(' && p[n - 1] == ')') {
+                line->kind = RAW;
+            } else if (n > 9 && !strncmp(p, ".loword(", 8) && p[n - 1] == ')')
                 line->target = copy_text(p + 8, n - 9);
             else if (identifier(p))
                 line->target = copy_text(p, n);

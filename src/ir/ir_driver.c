@@ -160,6 +160,7 @@ void ir_seed_static_ranges(Parser *p)
             ir_apply_private_arguments(ir, 0);
             ir_legalize(ir, p);
             ir_mem2reg(ir);
+    ir_legalize_switches(ir);
             ir_known_optimize(ir, p);
             ir_cfg_simplify(ir);
             ir_gvn_optimize(ir, p);
@@ -1058,9 +1059,11 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
     }
 
     ir_mem2reg(ir);
+    ir_legalize_switches(ir);
 
     if (ir->inlined_calls && !p->no_body_optimizations && ir_recover_scalar_slots(ir)) {
         ir_mem2reg(ir);
+    ir_legalize_switches(ir);
     }
 
     if (p->ir_verify && !ir_func_verify(ir, stderr)) {

@@ -138,7 +138,24 @@ static void emit_switch_tree(IrFunc *f, IrBlock *cur, IrValId val, IrType vt,
     }
 }
 
-static void legalize_switches(IrFunc *f)
+static int only_pred_is(const IrFunc *f, IrBlockId target, IrBlockId pred)
+{
+    const IrBlock *tb = f->blocks[target];
+
+    if (tb->param_count != 0u || tb->pred_count == 0u) {
+        return 0;
+    }
+
+    for (uint32_t pi = 0; pi < tb->pred_count; ++pi) {
+        if (tb->preds[pi] != pred) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+void ir_legalize_switches(IrFunc *f)
 {
     uint32_t orig_blocks = f->block_count;
     uint32_t bi;
@@ -178,6 +195,84 @@ static void legalize_switches(IrFunc *f)
 
             memcpy(sorted, term->u.sw.cases, count * sizeof *sorted);
             sort_switch_cases(sorted, count, is_signed);
+
+            // Keep dense 8/16-bit switches as IR_SWITCH so mir_isel can emit a jump table
+            if (ir_type_bytes(vt) <= 2u && count >= 5u) {
+                int64_t min_v = sorted[0].value;
+                int64_t max_v = sorted[count - 1u].value;
+                int64_t span = max_v - min_v + 1;
+
+                if (span > 0 && span <= 64 &&
+                    (uint64_t)count * 4u >= (uint64_t)span * 3u) {
+                    int params_ok = (f->blocks[def_target]->param_count == 0u);
+
+                    for (uint32_t ci = 0; ci < count && params_ok; ++ci) {
+                        if (f->blocks[sorted[ci].target]->param_count != 0u) {
+                            params_ok = 0;
+                        }
+                    }
+
+                    if (params_ok) {
+                        uint32_t split_cap = count + 1u;
+                        IrBlockId *orig_tgts = malloc(split_cap * sizeof *orig_tgts);
+                        IrBlockId *split_tgts = malloc(split_cap * sizeof *split_tgts);
+                        uint32_t split_count = 0u;
+
+                        if (!f->cfg_valid) {
+                            ir_func_rebuild_cfg(f);
+                        }
+
+                        if (orig_tgts && split_tgts) {
+                            // Split any switch edge whose target has other predecessors so mem2reg never puts params on a switch target
+                            if (!only_pred_is(f, term->u.sw.default_target, b->id)) {
+                                IrBlock *edge = ir_func_add_block(f, "sw_edge");
+
+                                ir_build_br(f, edge, term->u.sw.default_target, NULL, 0);
+                                orig_tgts[split_count] = term->u.sw.default_target;
+                                split_tgts[split_count] = edge->id;
+                                ++split_count;
+                                term->u.sw.default_target = edge->id;
+                            }
+
+                            for (uint32_t ci = 0; ci < term->u.sw.case_count; ++ci) {
+                                IrBlockId tgt = term->u.sw.cases[ci].target;
+                                IrBlockId mapped = IR_BLOCK_NONE;
+
+                                for (uint32_t si = 0; si < split_count; ++si) {
+                                    if (orig_tgts[si] == tgt) {
+                                        mapped = split_tgts[si];
+                                        break;
+                                    }
+                                }
+
+                                if (mapped != IR_BLOCK_NONE) {
+                                    term->u.sw.cases[ci].target = mapped;
+                                } else if (!only_pred_is(f, tgt, b->id)) {
+                                    IrBlock *edge = ir_func_add_block(f, "sw_edge");
+
+                                    ir_build_br(f, edge, tgt, NULL, 0);
+                                    orig_tgts[split_count] = tgt;
+                                    split_tgts[split_count] = edge->id;
+                                    ++split_count;
+                                    term->u.sw.cases[ci].target = edge->id;
+                                }
+                            }
+
+                            if (split_count > 0u) {
+                                f->cfg_valid = 0;
+                                f->dom_valid = 0;
+                            }
+                        }
+
+                        free(orig_tgts);
+                        free(split_tgts);
+                        free(sorted);
+                        free(ranges);
+                        continue;
+                    }
+                }
+            }
+
             rcount = coalesce_switch_ranges(sorted, count, is_signed, ranges);
         }
 
@@ -365,5 +460,5 @@ void ir_legalize(IrFunc *f, const Parser *p)
 {
     (void)p;
     legalize_bitfields(f);
-    legalize_switches(f);
+    ir_legalize_switches(f);
 }
