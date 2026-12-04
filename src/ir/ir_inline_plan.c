@@ -10,9 +10,11 @@ typedef struct {
     IrFunc *body;
     unsigned calls;
     unsigned cost, index_cost, words, frame;
+    unsigned local_frame; // frame bytes other than plain scalar parameters
     unsigned growth, depth;
     uint8_t recursive, state, live;
     unsigned loops, loop_branches;
+    unsigned call_insts; // calls made by the body itself
     uint8_t has_calls, has_switch, has_asm, termination_wrapper;
     uint8_t prepared;
 } InlineBody;
@@ -143,6 +145,11 @@ static void measure_body(InlineBody *info)
         const IrSlot *slot = &body->slots[i];
 
         info->frame += (slot->size + 1u) & ~1u;
+
+        if (!slot->promoted && (!slot->is_param || slot->addr_taken || slot->is_aggregate)) {
+            info->local_frame += (slot->size + 1u) & ~1u;
+        }
+
         if (!slot->is_aggregate) {
             info->words += (slot->size + 1u) / 2u;
         }
@@ -161,6 +168,7 @@ static void measure_body(InlineBody *info)
                     info->index_cost += 2;
                 }
                 info->has_calls |= inst->op == IR_CALL;
+                info->call_insts += inst->op == IR_CALL;
                 info->has_switch |= inst->op == IR_SWITCH;
                 info->loop_branches += inst->op == IR_COND_BR && body->blocks[i]->loop_depth != 0;
             }
@@ -321,6 +329,43 @@ static int literal_control_inline(Parser *p, const IrFunc *caller, const IrInst 
 
     ir_func_destroy(preview);
     return profitable;
+}
+
+// Measure the callee after binding the call's literal arguments, so a site is priced by the code
+// that remains once those constants fold
+static int literal_site_body(Parser *p, const IrFunc *caller, const IrInst *call,
+                             const InlineBody *callee, InlineBody *out)
+{
+    IrFunc *preview = ir_preview_function(p, callee->body->ast_func);
+    int measured = 0;
+
+    if (!preview) {
+        return 0;
+    }
+
+    if (ir_bind_literal_call_arguments(preview, caller, call)) {
+        ir_legalize(preview, p);
+        ir_mem2reg(preview);
+        simplify_inline_preview(p, preview);
+
+        InlineBody bound = { .body = preview };
+
+        measure_body(&bound);
+        bound.body = NULL;
+        *out = bound;
+        measured = 1;
+    }
+
+    ir_func_destroy(preview);
+    return measured;
+}
+
+// A body no larger than the call sequence it replaces cannot grow the caller. Any call it makes
+// takes the place of the one removed here
+static int smaller_than_call(const InlineBody *body, unsigned cost, unsigned argc)
+{
+    return !body->loops && !body->has_switch && body->call_insts <= 1u && !body->local_frame &&
+           cost <= 13u * body->call_insts + 4u + 2u * argc;
 }
 
 static int terminal_wrapper_call(const IrFunc *caller, const IrInst *call)
@@ -609,6 +654,37 @@ static int ordinary_inline(const InlineUnit *unit, const InlineBody *caller,
         }
     }
 
+    // Pressure in the caller does not matter when the body is no larger than its call
+    if (!body->has_volatile && !caller->has_asm && caller->growth + cost <= INLINE_MAX_GROWTH &&
+        !p->no_body_optimizations && smaller_than_call(callee, cost, argc)) {
+        return 1;
+    }
+
+    // Literal arguments can remove branches and arithmetic, so price the site by what remains
+    if (literals && !callee->loops && !body->has_volatile && !caller->has_asm && cost <= 224 &&
+        !p->no_body_optimizations && !p->no_strength_reduction && !p->no_known_values) {
+        InlineBody bound;
+
+        if (literal_site_body(unit->parser, caller->body, call, callee, &bound)) {
+            unsigned bound_cost = bound.cost + callee->growth;
+
+            if (caller->growth + bound_cost <= INLINE_MAX_GROWTH &&
+                smaller_than_call(&bound, bound_cost, argc - literals)) {
+                return 1;
+            }
+
+            // Nearly every argument folds into the body, which removes the stack arguments too
+            if (fixed + 1u >= argc && bound_cost < cost && bound_cost <= 128u && callee->calls <= 4u &&
+                caller->growth + bound_cost <= 288u) {
+                return 1;
+            }
+
+            if (bound_cost < cost) {
+                cost = bound_cost;
+            }
+        }
+    }
+
     cheap_leaf = ir_type_is_int(body->ret_type) && callee->words <= 3 &&
                  !callee->has_calls && !callee->loops && !body->has_volatile &&
                  (block->loop_depth || (symbol->internal && !symbol->address_taken && callee->calls == 1));
@@ -888,7 +964,8 @@ static void keep_out_of_line_bodies(const InlineUnit *unit)
         const Symbol *s = f->symbol;
 
         if ((!s->internal && (!s->inline_hint || s->inline_external)) || s->interrupt ||
-            (s->internal && (s->address_taken || (!s->inline_instances && !s->inline_hint)))) {
+            (s->internal && (s->address_taken ||
+                             (!s->inline_instances && !s->inline_hint && !s->always_inline)))) {
             inline_symbol(unit, s)->live |= INLINE_REFERENCE;
         }
     }
@@ -928,7 +1005,7 @@ static void keep_out_of_line_bodies(const InlineUnit *unit)
         Symbol *s = f->symbol;
 
         s->inline_omit = s->internal && !s->address_taken &&
-                         (s->inline_instances || s->inline_hint) &&
+                         (s->inline_instances || s->inline_hint || s->always_inline) &&
                          !(inline_symbol(unit, s)->live & INLINE_REFERENCE);
     }
 }

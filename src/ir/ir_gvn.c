@@ -2309,6 +2309,13 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                             in_bank = 1;
                         }
 
+                        // A member of a near object lies inside that object, so it cannot leave
+                        // bank $7E either
+                        if (!in_bank && offset >= 0 && (inst->u.ptr_add.flags & IR_MEM_NOWRAP) &&
+                            only_addresses_memory(f, inst->result)) {
+                            in_bank = 1;
+                        }
+
                         if (f->values[near_p].type == IR_PTR16 && is_near_space(nas) && in_bank) {
                             IrInst *np = ir_inst_create(f, IR_PTR_ADD, IR_PTR16, nas);
 

@@ -5456,7 +5456,11 @@ static int sym_access_stays_in_object(const IselCtx *ic, const IrInst *sym, IrVa
     int sign_extended = 0;
     uint32_t size;
 
-    if (!ic->parser || !access || ic->ir->is_interrupt || sym->addr_space != AS_NEAR ||
+    // Low RAM objects end below $2000, so they cannot run past the bank either. A volatile low RAM
+    // access keeps its index wrapping inside the bank, as hardware-style tables rely on
+    if (!ic->parser || !access || ic->ir->is_interrupt ||
+        (sym->addr_space != AS_NEAR &&
+         (sym->addr_space != AS_LORAM || (access->u.mem.flags & IR_MEM_VOLATILE))) ||
         !sym->u.sym.sym || sym->u.sym.str || sym->u.sym.is_func_adapter ||
         (access->u.mem.flags & IR_MEM_MMIO)) {
         return 0;

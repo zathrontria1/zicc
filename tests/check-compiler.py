@@ -671,6 +671,7 @@ PARTS = [
     ('shared-loop-index', 120),
     ('guarded-move', 120),
     ('hit-flag', 120),
+    ('call-sites', 120),
     ('compare-copy', 120),
     ('anim-clip', 120),
     ('immediate-chain', 120),

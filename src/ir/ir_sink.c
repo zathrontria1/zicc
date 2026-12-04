@@ -1442,62 +1442,106 @@ static int is_const_value(const IrFunc *f, IrValId v)
     return def && def->op == IR_CONST;
 }
 
-// A compare against a constant that steers its own block's branch and also flows on as a value
-// would be kept as a stored 0/1 and read back. A fresh compare at each later use tests the
-// operand again instead, which costs about the same as reading the stored flag
+// A test of one value against a constant that is used in later blocks would be kept as a stored
+// 0/1 and read back. A fresh test at each later use checks the operand again instead, which costs
+// about the same as reading the stored flag and saves making the 0/1 at all
+static int splittable_test(const IrFunc *f, const IrInst *inst)
+{
+    if (inst->result == IR_VAL_NONE || f->values[inst->result].use_count == 0u) {
+        return 0;
+    }
+
+    if (inst->op == IR_BOOL) {
+        return inst->op_count == 1u;
+    }
+
+    return inst->op == IR_CMP && inst->op_count == 2u &&
+           (is_const_value(f, inst->ops[0]) || is_const_value(f, inst->ops[1]));
+}
+
+static int block_uses_value(const IrBlock *block, IrValId value)
+{
+    for (const IrInst *scan = block->first; scan; scan = scan->next) {
+        if (ir_inst_uses_value(scan, value)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 void ir_split_shared_compares(IrFunc *f)
 {
     ir_func_recompute_uses(f);
 
     for (uint32_t bi = 0; bi < f->block_count; ++bi) {
         IrBlock *block = f->blocks[bi];
-        IrInst *branch = block->last;
-        IrInst *cmp;
-        IrValId cond;
+        IrInst *inst = block->first;
 
-        if (!branch || branch->op != IR_COND_BR) {
-            continue;
-        }
+        while (inst) {
+            IrInst *next = inst->next;
+            IrValId cond = inst->result;
+            const IrInst *branch = block->last;
+            // A test that steers its own block's branch is made here anyway
+            int steers = branch && branch->op == IR_COND_BR && branch->ops[0] == cond;
+            int moved = 0;
 
-        cond = branch->ops[0];
-        cmp = f->values[cond].def_inst;
-
-        if (!cmp || cmp->op != IR_CMP || f->values[cond].def_block != block->id ||
-            f->values[cond].use_count < 2u ||
-            (!is_const_value(f, cmp->ops[0]) && !is_const_value(f, cmp->ops[1]))) {
-            continue;
-        }
-
-        // Each other block gets its own compare right before its first use
-        for (uint32_t ui = 0; ui < f->block_count; ++ui) {
-            IrBlock *at = f->blocks[ui];
-            IrInst *use = NULL;
-            IrInst *copy;
-
-            if (at == block) {
+            if (!splittable_test(f, inst) || (steers && f->values[cond].use_count < 2u)) {
+                inst = next;
                 continue;
             }
 
-            for (IrInst *scan = at->first; scan; scan = scan->next) {
-                if (ir_inst_uses_value(scan, cond)) {
-                    use = scan;
-                    break;
+            // Each other block gets its own test right before its first use
+            for (uint32_t ui = 0; ui < f->block_count; ++ui) {
+                IrBlock *at = f->blocks[ui];
+                IrInst *use = NULL;
+                IrInst *copy;
+
+                if (at == block) {
+                    continue;
+                }
+
+                // Testing again on every pass of a deeper loop costs more than one stored flag
+                if (!steers && at->loop_depth > block->loop_depth) {
+                    continue;
+                }
+
+                for (IrInst *scan = at->first; scan; scan = scan->next) {
+                    if (ir_inst_uses_value(scan, cond)) {
+                        use = scan;
+                        break;
+                    }
+                }
+
+                if (!use) {
+                    continue;
+                }
+
+                copy = ir_inst_create(f, inst->op, inst->type, AS_NONE);
+                copy->op_count = inst->op_count;
+
+                for (uint32_t k = 0; k < inst->op_count; ++k) {
+                    copy->ops[k] = inst->ops[k];
+                }
+
+                copy->u = inst->u;
+                ir_block_insert_before(at, use, copy);
+                f->values[copy->result].def_block = at->id;
+                f->values[copy->result].known = f->values[cond].known;
+                ir_block_replace_uses(at, cond, copy->result);
+                moved = 1;
+            }
+
+            // The original test is dead once every use moved to its own copy
+            if (moved && !steers) {
+                ir_func_recompute_uses(f);
+
+                if (f->values[cond].use_count == 0u && !block_uses_value(block, cond)) {
+                    ir_block_remove(block, inst);
                 }
             }
 
-            if (!use) {
-                continue;
-            }
-
-            copy = ir_inst_create(f, IR_CMP, IR_I1, AS_NONE);
-            copy->ops[0] = cmp->ops[0];
-            copy->ops[1] = cmp->ops[1];
-            copy->op_count = 2u;
-            copy->u.cmp.pred = cmp->u.cmp.pred;
-            ir_block_insert_before(at, use, copy);
-            f->values[copy->result].def_block = at->id;
-            f->values[copy->result].known = f->values[cond].known;
-            ir_block_replace_uses(at, cond, copy->result);
+            inst = next;
         }
     }
 
