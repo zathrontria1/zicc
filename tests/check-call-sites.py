@@ -4,7 +4,8 @@ One fixture runs in Mesen and as an MSVC host program, and every result must mat
 computation. The IR backend must inline a hit test whose other arguments are literals, inline a
 wrapper no bigger than its call even in a crowded caller, read near objects passed through a far
 parameter with near addressing, index low RAM tables straight off the symbol, test flags again
-where they are used instead of storing 0/1, and leave out an unused forced-inline helper."""
+where they are used instead of storing 0/1, leave out an unused forced-inline helper, and put
+table lookups inside a loop over several arrays on Y."""
 import os
 import importlib.util
 import re
@@ -59,6 +60,11 @@ def main():
         flags = body(assembly, 'flags_later')
         assert not re.search(r'^    lda #\$000[01]$', flags, re.M), flags
         assert flags.count('cmp #$04') >= 2, flags
+
+        # Table lookups inside a loop over several arrays use Y, leaving X to the loop
+        shots = body(assembly, 'move_shots')
+        assert 'adc a:.loword(row_starts),y' in shots, shots
+        assert 'lda a:.loword(cell_walls),y' in shots, shots
 
 
 if __name__ == '__main__':

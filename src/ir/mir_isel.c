@@ -38,7 +38,57 @@ typedef struct {
     uint8_t *pushed_arg; // A call result already on the outgoing argument stack
     uint8_t *packed_sample_lane; // 1 for low, 2 for high, or 0 for ordinary loads
     IrGuardIndex *guards; // branches listed by the value they test, for fast bound lookups
+    int8_t shared_cursor_loop; // 0 unknown, 1 a loop walks several arrays at once, -1 none
 } IselCtx;
+
+// A loop that walks several near arrays in step can keep their shared offset in X for the whole
+// body, so short lookups inside it should leave X alone
+static void find_shared_cursor_loop(IselCtx *ic)
+{
+    ic->shared_cursor_loop = -1;
+
+    for (uint32_t bi = 0; bi < ic->ir->block_count; ++bi) {
+        const IrBlock *block = ic->ir->blocks[bi];
+        unsigned cursors = 0;
+
+        if (!block->reachable || !block->loop_depth) {
+            continue;
+        }
+
+        for (uint32_t k = 0; k < block->param_count; ++k) {
+            const IrValue *param = &ic->ir->values[block->params[k]];
+
+            cursors += param->type == IR_PTR16 && param->addr_space == AS_NEAR;
+        }
+
+        if (cursors >= 3u) {
+            ic->shared_cursor_loop = 1;
+            return;
+        }
+    }
+}
+
+// An index made in this loop block for one lookup can use Y, which leaves X to the loop's cursor.
+// A scaled index is rebuilt in the register at each lookup, so it counts wherever it was made
+static int transient_loop_index(const IselCtx *ic, IrValId value, const IrInst *consumer, int rebuilt)
+{
+    const IrValue *v;
+
+    if (!consumer || value == IR_VAL_NONE || value >= ic->ir->value_count ||
+        (ic->parser && ic->parser->no_loop_index_retention) ||
+        !ic->ir->blocks[consumer->block_id]->loop_depth) {
+        return 0;
+    }
+
+    v = &ic->ir->values[value];
+
+    if (!rebuilt &&
+        (v->is_param || !v->def_inst || v->def_block != consumer->block_id || v->use_count != 1u)) {
+        return 0;
+    }
+
+    return ic->shared_cursor_loop > 0;
+}
 
 // Largest unsigned value a ZIR value can hold in this block, using the branches that guard it
 static uint64_t unsigned_max_at(const IselCtx *ic, IrValId value, IrBlockId block)
@@ -6098,6 +6148,13 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
                         out->prefer_y = 1u;
                     }
 
+                    // A one-off table lookup inside a cursor loop takes Y instead of the cursor's X
+                    if (!out->is_far && !out->is_zp && !out->index_bias && !out->shared_index_ptr &&
+                        !out->share_scaled_value && access_bytes <= 2u && (scale & (scale - 1u)) == 0u &&
+                        transient_loop_index(ic, pa->ops[1], consumer, scale > 1u)) {
+                        out->prefer_y = 1u;
+                    }
+
                     return 1;
                 }
             }
@@ -6141,6 +6198,11 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
               ic->ir->values[ptr].def_inst->op == IR_PTR_ADD &&
               (ic->ir->values[ptr].def_inst->u.ptr_add.flags & IR_MEM_PREFER_Y)) ||
              (access && (access->u.mem.flags & IR_MEM_PREFER_Y)))) {
+            out->prefer_y = 1u;
+        }
+
+        // A pointer made in a cursor loop for one access takes Y instead of the cursor's X
+        if (access_bytes <= 2u && out->base_val == cur && transient_loop_index(ic, cur, consumer, 0)) {
             out->prefer_y = 1u;
         }
 
@@ -6327,7 +6389,7 @@ static void emit_tile_setup_x(IselCtx *ic, const AddrTile *tile)
         return;
     }
 
-    mir_emit(ic->mf, ic->cur, use_y ? M65_TAY : M65_TAX, AM_IMP, MW_A16, mop_none());
+    mir_emit(ic->mf, ic->cur, use_y || tile->prefer_y ? M65_TAY : M65_TAX, AM_IMP, MW_A16, mop_none());
 }
 
 static MirInst *emit_tile_mem_op(IselCtx *ic, MirOp op, MirWidthReq wreq,
@@ -14152,6 +14214,7 @@ MirFunc *mir_isel(IrFunc *f, const Parser *p, const IrEmitCallbacks *cb, void *c
     ic.ir = f;
     ic.guards = ir_guard_index_create(f); // only instruction moves follow, which keep it valid
     ic.parser = p;
+    find_shared_cursor_loop(&ic);
     ic.cb = cb;
     ic.cb_ctx = ctx;
     ic.mf = mir_func_create(f->name, f->func_id);

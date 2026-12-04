@@ -128,6 +128,39 @@ __noinline uint16_t flags_later(body_t * o, uint16_t dx)
     return result;
 }
 
+typedef struct
+{
+    uint16_t x;
+    uint16_t y;
+} shot_t;
+
+shot_t shots[8];
+uint16_t shot_life[8];
+uint16_t shot_vel[8];
+uint16_t shot_out[8];
+uint16_t row_starts[16];
+uint8_t cell_walls[64];
+
+// A loop walking several arrays at once, with table lookups that should use Y and leave X alone
+__noinline void move_shots(unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i)
+    {
+        uint16_t x = (uint16_t)(shots[i].x + shot_vel[i]);
+        uint16_t row = (uint16_t)(shots[i].y >> 8) & 15u;
+
+        if (cell_walls[(row_starts[row] + (x >> 8)) & 63u])
+        {
+            x = shots[i].x;
+            shot_vel[i] = 0;
+        }
+
+        shots[i].x = x;
+        shot_life[i] = (uint16_t)(shot_life[i] - 1u);
+        shot_out[i] = (uint16_t)(x + shot_life[i]);
+    }
+}
+
 static uint16_t expected_depth(uint16_t x, uint16_t y)
 {
     uint16_t depth = (uint16_t)(depth_rows[(y >> 8) & 7u] + (x >> 8));
@@ -229,6 +262,49 @@ int main(void)
             {
                 return 6;
             }
+        }
+    }
+
+    // Shots moving through a wall map, checked against the same steps done here
+    for (i = 0; i < 16; ++i)
+    {
+        row_starts[i] = (uint16_t)(i * 5u + 3u);
+    }
+
+    for (i = 0; i < 64; ++i)
+    {
+        cell_walls[i] = (uint8_t)((i * 7u) % 3u == 0u);
+    }
+
+    for (i = 0; i < 8; ++i)
+    {
+        shots[i].x = (uint16_t)(i * 0x1300u + 0x80u);
+        shots[i].y = (uint16_t)(i * 0x0b00u + 0x40u);
+        shot_vel[i] = (uint16_t)(0x0100u + i * 0x0090u);
+        shot_life[i] = (uint16_t)(20u + i);
+    }
+
+    move_shots(8);
+
+    for (i = 0; i < 8; ++i)
+    {
+        uint16_t old_x = (uint16_t)(i * 0x1300u + 0x80u);
+        uint16_t vel = (uint16_t)(0x0100u + i * 0x0090u);
+        uint16_t x = (uint16_t)(old_x + vel);
+        uint16_t row = (uint16_t)((uint16_t)(i * 0x0b00u + 0x40u) >> 8) & 15u;
+        bool wall = (((row * 5u + 3u) + (x >> 8)) & 63u) * 7u % 3u == 0u;
+        uint16_t life = (uint16_t)(19u + i);
+
+        if (wall)
+        {
+            x = old_x;
+            vel = 0;
+        }
+
+        if (shots[i].x != x || shot_vel[i] != vel || shot_life[i] != life ||
+            shot_out[i] != (uint16_t)(x + life))
+        {
+            return 7;
         }
     }
 
