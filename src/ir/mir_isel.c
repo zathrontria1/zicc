@@ -2990,7 +2990,45 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
         return;
     }
 
-    // Computed-jump shift ladder for bounded variable shifts inside loops (2 cycles/bit vs 7)
+    // Specialize shifts whose count can only take two known values < 16
+    if (!ic->parser || !ic->parser->no_strength_reduction) {
+        const IrKnown *ck = &ic->ir->values[inst->ops[1]].known;
+
+        if (ck->valid) {
+            uint16_t unknown = (uint16_t)~(ck->one_mask | ck->zero_mask);
+
+            if (unknown != 0u && (unknown & (unknown - 1u)) == 0u && (ck->one_mask | unknown) < 16u) {
+                uint16_t c0 = (uint16_t)(ck->one_mask & 15u);
+                uint16_t c1 = (uint16_t)((ck->one_mask | unknown) & 15u);
+                const IrKnown *vk = &ic->ir->values[inst->ops[0]].known;
+                uint32_t zero_mask = vk->valid ? vk->zero_mask : 0u;
+                IrOp op = inst->op;
+                MirBlock *arm0 = mir_func_add_block(ic->mf, "sh16_c0");
+                MirBlock *done = mir_func_add_block(ic->mf, "sh16_c_done");
+
+                if (op == IR_ASHR && vk->valid && vk->signed_valid && vk->min >= 0) {
+                    op = IR_LSHR;
+                }
+
+                emit_load_word_x(ic, inst->ops[1]);
+                emit_load_word_a(ic, inst->ops[0], 0);
+                mir_emit(ic->mf, ic->cur, M65_CPX, AM_IMM, MW_ANY, mop_imm((int32_t)c0));
+                mir_emit(ic->mf, ic->cur, M65_BEQ, AM_REL, MW_ANY, mop_label(arm0->id));
+                emit_shift16_const_a(ic, op, c1, zero_mask);
+                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
+
+                ic->cur = arm0;
+                emit_shift16_const_a(ic, op, c0, zero_mask);
+                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
+
+                ic->cur = done;
+                emit_store_a_word(ic, inst->result, 0);
+                return;
+            }
+        }
+    }
+
+    // Use a jump ladder for broader bounded counts after trying the two-value case
     if ((!ic->parser || !ic->parser->no_strength_reduction) &&
         (inst->op == IR_SHL || inst->op == IR_LSHR) && ic->cur->loop_depth > 0u) {
         const IrKnown *ck = &ic->ir->values[inst->ops[1]].known;
@@ -3083,44 +3121,6 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
             ic->cur = done_bb;
             emit_store_a_word(ic, inst->result, 0);
             return;
-        }
-    }
-
-    // Specialize shifts whose count can only take two known values < 16
-    if (!ic->parser || !ic->parser->no_strength_reduction) {
-        const IrKnown *ck = &ic->ir->values[inst->ops[1]].known;
-
-        if (ck->valid) {
-            uint16_t unknown = (uint16_t)~(ck->one_mask | ck->zero_mask);
-
-            if (unknown != 0u && (unknown & (unknown - 1u)) == 0u && (ck->one_mask | unknown) < 16u) {
-                uint16_t c0 = (uint16_t)(ck->one_mask & 15u);
-                uint16_t c1 = (uint16_t)((ck->one_mask | unknown) & 15u);
-                const IrKnown *vk = &ic->ir->values[inst->ops[0]].known;
-                uint32_t zero_mask = vk->valid ? vk->zero_mask : 0u;
-                IrOp op = inst->op;
-                MirBlock *arm0 = mir_func_add_block(ic->mf, "sh16_c0");
-                MirBlock *done = mir_func_add_block(ic->mf, "sh16_c_done");
-
-                if (op == IR_ASHR && vk->valid && vk->signed_valid && vk->min >= 0) {
-                    op = IR_LSHR;
-                }
-
-                emit_load_word_x(ic, inst->ops[1]);
-                emit_load_word_a(ic, inst->ops[0], 0);
-                mir_emit(ic->mf, ic->cur, M65_CPX, AM_IMM, MW_ANY, mop_imm((int32_t)c0));
-                mir_emit(ic->mf, ic->cur, M65_BEQ, AM_REL, MW_ANY, mop_label(arm0->id));
-                emit_shift16_const_a(ic, op, c1, zero_mask);
-                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
-
-                ic->cur = arm0;
-                emit_shift16_const_a(ic, op, c0, zero_mask);
-                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
-
-                ic->cur = done;
-                emit_store_a_word(ic, inst->result, 0);
-                return;
-            }
         }
     }
 

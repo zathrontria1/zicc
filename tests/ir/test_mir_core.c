@@ -88,8 +88,31 @@ static void test_overlapping_scratch_bytes(void)
     mir_func_destroy(mf);
 }
 
+static void test_independent_table_growth(void)
+{
+    MirFunc *mf = mir_func_create("mixed_tables", 0);
+    MirBlock *targets[2];
+    uint8_t bytes[2] = {17, 29};
+
+    targets[0] = mir_func_add_block(mf, "case");
+    targets[1] = mir_func_add_block(mf, "default");
+    assert(mir_func_add_jump_table(mf, targets, 2) == 0);
+
+    for (unsigned i = 0; i < 9; ++i) {
+        mir_func_add_rodata(mf, "lookup", bytes, sizeof bytes);
+        assert(mf->jump_table_count == 1);
+        assert(mf->jump_tables[0].count == 2);
+        assert(mf->jump_tables[0].targets[0] == targets[0]);
+        assert(mf->jump_tables[0].targets[1] == targets[1]);
+        assert(mf->rodata_tables[i].bytes[1] == 29);
+    }
+
+    mir_func_destroy(mf);
+}
+
 int main(void)
 {
+    test_independent_table_growth();
     test_overlapping_scratch_bytes();
     test_valid_mir_and_width_verification();
     test_verifier_catches_illegal_addressing_mode();

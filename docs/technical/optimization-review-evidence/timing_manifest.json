@@ -1,0 +1,62 @@
+{
+  "baseline": {
+    "hashes": {
+      "shift_two_values.c": "97d3351466c0f1d6be7348174f0f15a581b8a0b2654292ab13698ac1f321e494",
+      "shift_two_values_baseline.s": "815a76c6918eed9af693c7d0259362c4ffeff160dcac8c704c4ba39c8417f1a1",
+      "timing_baseline.sfc": "426a306d964b953ad0402ae892743e7e825e83423da850311e7e0e9c7c4db0cf",
+      "timing_baseline.c": "c7e122b3c61c3544ecebad65b3f050e954d81db7997064828c7dc394e0868a3c",
+      "timing_baseline.s": "b78a4bda5fa0bbf02f2902425b6caddf48b55187d69e57beb11e82e2f4adc499",
+      "markers.s": "53b1258d08bd57803455e9fb9ec07c0d545d9be736ff81a658f5ea2cf9e13390",
+      "arithmetic.o": "5d24eeb24dd6ef666e37f9e7940da46ec19f45c163d88ae7030dc857fbe4277f",
+      "libc.a": "0627e1ab3ce4601c2fcc6464e4bb2951520423224f75e461d82f592dcb7560cb",
+      "startup.o": "5e8dab9fe522465e3d89b39128079e137e9e3474f1ddbf2661dd18e1dcd29d64",
+      "zicc.exe": "6f9fb82febcee8eb2b89ead9ed3335ebc5706be4d84b8ed6e4a9adef5894a8fc"
+    },
+    "kernel_bytes": 61,
+    "runs": [
+      "VARIANT baseline\nENTRY A=0 X=0 Y=0 D=0 DBR=7E PBR=80 S=04FC native A16 X16\nTIMING 1 37510\nTIMING 2 40702\nTIMING 3 37510\nTIMING 4 40702\nTIMING 5 37550\nTIMING 6 40702\nMAIN_TIMING 523720\nPASS\n",
+      "VARIANT baseline\nENTRY A=0 X=0 Y=0 D=0 DBR=7E PBR=80 S=04FC native A16 X16\nTIMING 1 37510\nTIMING 2 40702\nTIMING 3 37510\nTIMING 4 40702\nTIMING 5 37550\nTIMING 6 40702\nMAIN_TIMING 523720\nPASS\n"
+    ],
+    "flags": [
+      "-O3",
+      "--no-inline"
+    ],
+    "ir_verify": true,
+    "memory": "FastROM",
+    "near_pointer_bits": 16,
+    "layout": "lorom32.cfg",
+    "abi": "near7e-far24pad32",
+    "measurement": "measure_start entry through measure_end entry, six 128-word calls",
+    "compiler_revision": "9eeecfec037c10f0b21a0f6c77fccd85a33f1f09"
+  },
+  "current": {
+    "hashes": {
+      "shift_two_values.c": "97d3351466c0f1d6be7348174f0f15a581b8a0b2654292ab13698ac1f321e494",
+      "shift_two_values_current.s": "815a76c6918eed9af693c7d0259362c4ffeff160dcac8c704c4ba39c8417f1a1",
+      "timing_current.sfc": "426a306d964b953ad0402ae892743e7e825e83423da850311e7e0e9c7c4db0cf",
+      "timing_current.c": "c7e122b3c61c3544ecebad65b3f050e954d81db7997064828c7dc394e0868a3c",
+      "timing_current.s": "eee8324978c636a7c98ae6f5edf5e1ebbdf5612790f0928bd6c045aaef44b368",
+      "markers.s": "53b1258d08bd57803455e9fb9ec07c0d545d9be736ff81a658f5ea2cf9e13390",
+      "arithmetic.o": "5d24eeb24dd6ef666e37f9e7940da46ec19f45c163d88ae7030dc857fbe4277f",
+      "libc.a": "0627e1ab3ce4601c2fcc6464e4bb2951520423224f75e461d82f592dcb7560cb",
+      "startup.o": "5e8dab9fe522465e3d89b39128079e137e9e3474f1ddbf2661dd18e1dcd29d64",
+      "zicc.exe": "aa2091a78c7facd11661ca40a22c968e20938b89528d8dc1de0a047ff54d59bc"
+    },
+    "kernel_bytes": 61,
+    "runs": [
+      "VARIANT current\nENTRY A=0 X=0 Y=0 D=0 DBR=7E PBR=80 S=04FC native A16 X16\nTIMING 1 37510\nTIMING 2 40702\nTIMING 3 37510\nTIMING 4 40702\nTIMING 5 37550\nTIMING 6 40702\nMAIN_TIMING 523720\nPASS\n",
+      "VARIANT current\nENTRY A=0 X=0 Y=0 D=0 DBR=7E PBR=80 S=04FC native A16 X16\nTIMING 1 37510\nTIMING 2 40702\nTIMING 3 37510\nTIMING 4 40702\nTIMING 5 37550\nTIMING 6 40702\nMAIN_TIMING 523720\nPASS\n"
+    ],
+    "flags": [
+      "-O3",
+      "--no-inline"
+    ],
+    "ir_verify": true,
+    "memory": "FastROM",
+    "near_pointer_bits": 16,
+    "layout": "lorom32.cfg",
+    "abi": "near7e-far24pad32",
+    "measurement": "measure_start entry through measure_end entry, six 128-word calls",
+    "compiler_revision": "42e1ebce2d959a0abea85f195a05fab446a1171b plus review fixes"
+  }
+}

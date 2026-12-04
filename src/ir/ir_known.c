@@ -3416,8 +3416,10 @@ void ir_known_optimize(IrFunc *f, const Parser *p)
 
                         if (sv.kind == LAT_CONST) {
                             IrBlockId dst = inst->u.sw.default_target;
-                            int is_s = ir_type_is_signed(f->values[inst->ops[0]].type);
-                            int64_t cv = is_s ? (int64_t)sv.cval : (int64_t)(uint64_t)sv.cval;
+                            IrType type = f->values[inst->ops[0]].type;
+                            int64_t cv = ir_type_is_signed(type)
+                                ? sign_extend_n(sv.cval, ir_type_bits(type))
+                                : (int64_t)sv.cval;
 
                             for (uint32_t ci = 0; ci < inst->u.sw.case_count; ++ci) {
                                 if (inst->u.sw.cases[ci].value == cv) {

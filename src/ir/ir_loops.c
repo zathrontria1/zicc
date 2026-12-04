@@ -15176,6 +15176,24 @@ static IrBlockId map_unswitch_blk(IrBlockId b, const IrBlockId *blk_map, uint32_
     return b;
 }
 
+// Calls keep their value fields outside the ordinary operand array
+static void remap_unswitch_call(IrInst *inst, const IrValId *val_map, uint32_t orig_vals)
+{
+    inst->u.call.callee_val = map_unswitch_val(inst->u.call.callee_val, val_map, orig_vals);
+    inst->u.call.sret_ptr = map_unswitch_val(inst->u.call.sret_ptr, val_map, orig_vals);
+
+    for (uint32_t ai = 0; ai < inst->u.call.args.count; ++ai) {
+        inst->u.call.args.items[ai] = map_unswitch_val(inst->u.call.args.items[ai], val_map, orig_vals);
+    }
+}
+
+static int unswitch_value_in_loop(const IrFunc *f, const LoopInfo *lp, IrValId value)
+{
+    return value != IR_VAL_NONE && value < f->value_count &&
+        f->values[value].def_block != IR_BLOCK_NONE &&
+        f->values[value].def_block < f->block_count && lp->in_loop[f->values[value].def_block];
+}
+
 static void clone_block_insts_unswitch(IrFunc *f, const IrBlock *src, IrBlock *dst,
                                        IrValId *val_map, uint32_t orig_vals,
                                        const IrBlockId *blk_map, uint32_t orig_blks)
@@ -15222,6 +15240,16 @@ static void clone_block_insts_unswitch(IrFunc *f, const IrBlock *src, IrBlock *d
                 ir_switch_add_case(f, copy, orig->u.sw.cases[ci].value,
                                    map_unswitch_blk(orig->u.sw.cases[ci].target, blk_map, orig_blks));
             }
+        } else if (orig->op == IR_CALL) {
+            copy->u = orig->u;
+            // Give the copy its own list before remapping any arguments
+            copy->u.call.args = (IrValList){0};
+
+            for (uint32_t ai = 0; ai < orig->u.call.args.count; ++ai) {
+                ir_vallist_push(f, &copy->u.call.args, orig->u.call.args.items[ai]);
+            }
+
+            remap_unswitch_call(copy, val_map, orig_vals);
         } else {
             copy->u = orig->u;
         }
@@ -15251,21 +15279,27 @@ static int loop_values_escape(const IrFunc *f, const LoopInfo *lp)
             for (uint8_t oi = 0; oi < inst->op_count; ++oi) {
                 IrValId v = inst->ops[oi];
 
-                if (v != IR_VAL_NONE && v < f->value_count &&
-                    f->values[v].def_block != IR_BLOCK_NONE &&
-                    f->values[v].def_block < f->block_count &&
-                    lp->in_loop[f->values[v].def_block]) {
+                if (unswitch_value_in_loop(f, lp, v)) {
                     return 1;
                 }
             }
 
-            if (inst->op == IR_BR) {
+            if (inst->op == IR_CALL) {
+                if (unswitch_value_in_loop(f, lp, inst->u.call.callee_val) ||
+                    unswitch_value_in_loop(f, lp, inst->u.call.sret_ptr)) {
+                    return 1;
+                }
+
+                for (uint32_t ai = 0; ai < inst->u.call.args.count; ++ai) {
+                    if (unswitch_value_in_loop(f, lp, inst->u.call.args.items[ai])) {
+                        return 1;
+                    }
+                }
+            } else if (inst->op == IR_BR) {
                 for (uint32_t ai = 0; ai < inst->u.br.args.count; ++ai) {
                     IrValId v = inst->u.br.args.items[ai];
 
-                    if (v != IR_VAL_NONE && v < f->value_count &&
-                        f->values[v].def_block != IR_BLOCK_NONE &&
-                        lp->in_loop[f->values[v].def_block]) {
+                    if (unswitch_value_in_loop(f, lp, v)) {
                         return 1;
                     }
                 }
@@ -15273,9 +15307,7 @@ static int loop_values_escape(const IrFunc *f, const LoopInfo *lp)
                 for (uint32_t ai = 0; ai < inst->u.cond_br.true_args.count; ++ai) {
                     IrValId v = inst->u.cond_br.true_args.items[ai];
 
-                    if (v != IR_VAL_NONE && v < f->value_count &&
-                        f->values[v].def_block != IR_BLOCK_NONE &&
-                        lp->in_loop[f->values[v].def_block]) {
+                    if (unswitch_value_in_loop(f, lp, v)) {
                         return 1;
                     }
                 }
@@ -15283,9 +15315,7 @@ static int loop_values_escape(const IrFunc *f, const LoopInfo *lp)
                 for (uint32_t ai = 0; ai < inst->u.cond_br.false_args.count; ++ai) {
                     IrValId v = inst->u.cond_br.false_args.items[ai];
 
-                    if (v != IR_VAL_NONE && v < f->value_count &&
-                        f->values[v].def_block != IR_BLOCK_NONE &&
-                        lp->in_loop[f->values[v].def_block]) {
+                    if (unswitch_value_in_loop(f, lp, v)) {
                         return 1;
                     }
                 }
@@ -15304,7 +15334,9 @@ static void remap_block_vals_and_latch(IrBlock *b, const IrValId *val_map,
             inst->ops[oi] = map_unswitch_val(inst->ops[oi], val_map, orig_vals);
         }
 
-        if (inst->op == IR_BR) {
+        if (inst->op == IR_CALL) {
+            remap_unswitch_call(inst, val_map, orig_vals);
+        } else if (inst->op == IR_BR) {
             if (inst->u.br.target == old_latch) {
                 inst->u.br.target = new_latch;
             }

@@ -581,6 +581,8 @@ def compile_case(name, source, console=False, extra_objects=(), console_object='
 # see the names or --part NAME to run one. Each job has its own output folder
 # (ZICC_COMPILER_CHECK_OUT). The name 'cases' runs the checks defined in this file
 PARTS = [
+    ('optimization-review', 120),
+    ('shift-selection', 120),
     ('debug-symbols', 120),
     ('math', 600),
     ('conversions', 600),

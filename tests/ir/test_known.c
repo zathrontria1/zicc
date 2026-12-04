@@ -302,8 +302,42 @@ static void test_loop_header_guard_widening(void)
     ir_func_destroy(f);
 }
 
+static void test_constant_switch(IrType type, int64_t selected)
+{
+    IrFunc *f = ir_func_create("constant_switch", IR_U16, AS_NONE);
+    IrBlock *entry = ir_func_add_block(f, "entry");
+    IrBlock *hit = ir_func_add_block(f, "hit");
+    IrBlock *miss = ir_func_add_block(f, "miss");
+    IrBlock *done = ir_func_add_block(f, "done");
+    IrValId selector = ir_build_const(f, entry, type, (uint64_t)selected)->result;
+    IrInst *dispatch = ir_build_switch(f, entry, selector, miss->id);
+    IrValId yes = ir_build_const(f, hit, IR_U16, 33)->result;
+    IrValId no = ir_build_const(f, miss, IR_U16, 66)->result;
+    IrValId merged = ir_block_add_param(f, done, IR_U16, AS_NONE);
+    IrValId one = ir_build_const(f, done, IR_U16, 1)->result;
+    IrValId result = ir_build_binary(f, done, IR_ADD, IR_U16, merged, one)->result;
+
+    ir_switch_add_case(f, dispatch, selected, hit->id);
+    ir_build_br(f, hit, done->id, &yes, 1);
+    ir_build_br(f, miss, done->id, &no, 1);
+    ir_build_ret(f, done, result);
+    assert(ir_func_verify(f, stderr));
+    ir_known_optimize(f, NULL);
+    assert(ir_func_verify(f, stderr));
+    assert(f->values[result].known.valid);
+    assert(f->values[result].known.umin == 34);
+    assert(f->values[result].known.umax == 34);
+    ir_func_destroy(f);
+}
+
 int main(void)
 {
+    test_constant_switch(IR_I16, -1);
+    test_constant_switch(IR_I16, -32768);
+    test_constant_switch(IR_I16, 32767);
+    test_constant_switch(IR_I32, INT32_MIN);
+    test_constant_switch(IR_U16, 65535);
+    test_constant_switch(IR_U32, UINT32_C(0x80000000));
     test_loop_header_guard_widening();
     test_near_pointer_word_comparison(640, 0);
     test_near_pointer_word_comparison(40 + 65536, 1);

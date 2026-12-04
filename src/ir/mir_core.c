@@ -1071,7 +1071,6 @@ const char *mir_func_add_rodata(MirFunc *mf, const char *name, const uint8_t *by
         }
 
         free(mf->rodata_tables);
-    free(mf->jump_tables);
         mf->rodata_tables = grown;
         mf->rodata_cap = new_cap;
     }
