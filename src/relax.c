@@ -254,8 +254,12 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
 
         s = trim(s);
 
-        if (!strncmp(s, ".segment", 8))
-            code = !strcmp(trim(s + 8), "\"CODE\"");
+        /* The NMI handler body has its own segment, which the linker keeps whole before NMI_END */
+        if (!strncmp(s, ".segment", 8)) {
+            const char *name = trim(s + 8);
+
+            code = !strcmp(name, "\"CODE\"") || !strcmp(name, "\"NMI_USER\"");
+        }
 
         line->in_code = code;
 

@@ -695,6 +695,7 @@ PARTS = [
     ('time', 300),
     ('interrupts', 600),
     ('interrupt-scratch', 120),
+    ('interrupt-indexing', 300),
     ('dp-homes', 600),
     ('compare-constants', 600),
     ('index-elimination', 300),

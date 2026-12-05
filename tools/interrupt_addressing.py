@@ -31,6 +31,29 @@ def objects(inputs, promoted):
     return exports, locals_by_unit
 
 
+def store_index_registers(lines, stores, widths):
+    """Store X or Y directly where the selector copied it to A only to reach a long MMIO operand.
+
+    stx and sty have no long form, so this is possible only once a store is shortened. A must be
+    overwritten by the next instruction, which also replaces the N and Z flags the transfer set."""
+    for index in sorted(stores):
+        store = re.fullmatch(r'    sta ([az]:\S+)', lines[index])
+        transfer = re.fullmatch(r'    t([xy])a', lines[index - 1])
+        if not store or not transfer or widths[index][0] != widths[index][1]:
+            continue
+        after = index + 1
+        while after < len(lines) and (not lines[after].strip() or lines[after].lstrip().startswith(';') or
+                                      re.fullmatch(r'\w+ = \*|:', lines[after].strip())):
+            after += 1
+        # A full-width load replaces the transferred high byte too
+        if (after >= len(widths) or not lines[after].startswith('    lda ') or
+                widths[after][0] != widths[index][0]):
+            continue
+        lines[index - 1] = None
+        lines[index] = f'    st{transfer[1]} {store[1]}'
+    lines[:] = [line for line in lines if line is not None]
+
+
 def select(text, known, library_nmi, low_has_slack):
     def rewrite(match):
         body = match[0]
@@ -43,12 +66,14 @@ def select(text, known, library_nmi, low_has_slack):
         dp_to_absolute = {}
         dma = set()
         wide_reads = set()
+        widths = []
         for index, line in enumerate(lines):
             directive = line.strip()
             if directive in {'.a8', '.a16'}:
                 a_width = 1 if directive == '.a8' else 2
             if directive in {'.i8', '.i16'}:
                 i_width = 1 if directive == '.i8' else 2
+            widths.append((a_width, i_width))
             instruction = re.fullmatch(r'    ([a-z]{3})(?: +([^;]+?))?\s*(?:;.*)?', line)
             if not instruction:
                 continue
@@ -64,6 +89,25 @@ def select(text, known, library_nmi, low_has_slack):
             absolute = re.fullmatch(r'a:\.loword\(([A-Za-z_]\w*)(?:\+\$([0-9a-fA-F]+))?\)', operand)
             direct = re.fullmatch(r'z:([A-Za-z_]\w*)(?:\+\$([0-9a-fA-F]+))?', operand)
             long_address = re.fullmatch(r'f:\$([0-9a-fA-F]{6})', operand)
+            indexed = re.fullmatch(r'a:\.loword\(([A-Za-z_]\w*)(?:\+\$([0-9a-fA-F]+))?\),[xy]', operand)
+            if indexed:
+                # zicc indexes off a symbol in a handler only when the access stays inside the object,
+                # so a low RAM object reads the same through the bank $80 mirror. X and Y hold an
+                # index, not an address, so D does not matter
+                symbol, offset = indexed.groups()
+                record = known.get(symbol)
+                end = int(offset or '0', 16) + width
+                # A byte element loaded as a word reads one byte past the last element
+                wide_read = op == 'lda' and width == 2
+
+                if record and not record[0] and end <= record[1] and (low_has_slack or not wide_read):
+                    if wide_read:
+                        wide_reads.add((symbol, record[1] + 1))
+
+                    continue
+
+                bank_ok = dp_ok = False
+                continue
             if absolute or direct:
                 symbol, offset = (absolute or direct).groups()
                 record = known.get(symbol)
@@ -126,5 +170,6 @@ def select(text, known, library_nmi, low_has_slack):
                 lines[index] = f'{op} z:${int(address, 16) - 0x4300:02X}'
             if reset_dp:
                 lines[lines.index('.segment "NMI_END"'):lines.index('.segment "NMI_END"')] = ['    pea $0000', '    pld']
+        store_index_registers(lines, set(mmio) if bank else dma if direct_page else set(), widths)
         return '\n'.join(lines)
     return FUNCTION.sub(rewrite, text)
