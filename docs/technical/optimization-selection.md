@@ -61,7 +61,8 @@ Controls ZIR loop unrolling in [ir_loops.c](../../src/ir/ir_loops.c) and
   `unroll_local_array_fill`). These remove the loop completely and often shrink
   code once constant folding runs.
 - `--loop-unroll=all` (alias: `--loop-unroll`): also runs speed-oriented
-  partial and pattern unrollers (`unroll_pointer_scan_loop` 2x,
+  partial and pattern unrollers (`unroll_pointer_scan_loop` 2x or 4x,
+  `unroll_pointer_reduction_loop` 2x or 4x,
   `unroll_strided_word_fill` 4x, `unroll_counted_update`,
   `unroll_small_indexed_scan`, `widen_constant_array_fill`).
 

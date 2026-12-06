@@ -131,9 +131,9 @@ def main():
                          r'    cmp #\$0100\n    bcs \1\n', sprite), sprite
         assert re.search(r'sep #\$20\n\.a8\n    sbc #\$1F\n    xba\n', sprite), sprite
 
-        # Both bounds compare the second coordinate without putting it in scratch
-        assert re.search(r'lda a:\$0002,x\n    cmp z:[^\n]+\n    bcs (\w+)\n    sta z:[^\n]+\n'
-                         r'\1 = \*\n    cmp z:[^\n]+\n    bcc ', bounds), bounds
+        # Both bounds compare the second coordinate without putting it in scratch, from A or from Y
+        assert re.search(r'(?:lda a:\$0002,x\n    cmp|ldy a:\$0002,x\n    cpy) z:[^\n]+\n    bcs (\w+)\n'
+                         r'    st[ay] z:[^\n]+\n\1 = \*\n    (?:cmp|cpy) z:[^\n]+\n    bcc ', bounds), bounds
 
         # The pushes leave A and X in their frame slots, with no stores after them
         frame_c = OUT / 'frame_pushes.c'

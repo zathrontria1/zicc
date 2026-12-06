@@ -4451,6 +4451,494 @@ static int unroll_pointer_scan_loop(IrFunc *f, const LoopInfo *lp)
     return 1;
 }
 
+// Ops a folding loop may copy freely: no stores, calls, exits or markers
+static int reduction_op_ok(const IrInst *inst)
+{
+    switch (inst->op) {
+    case IR_STORE:
+    case IR_SLOT_LOAD:
+    case IR_SLOT_STORE:
+    case IR_MEMCPY:
+    case IR_MEMSET:
+    case IR_ADJACENT_BYTE_PASS:
+    case IR_BYTE_SUM:
+    case IR_BITFIELD_SET:
+    case IR_CALL:
+    case IR_VA_START:
+    case IR_RESULT_ADDR:
+    case IR_INLINE_ASM:
+    case IR_INLINE_MARK:
+    case IR_DIVMOD_REM:
+    case IR_SWITCH:
+    case IR_RET:
+    case IR_UNREACHABLE:
+        return 0;
+
+    case IR_LOAD:
+        return !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO));
+
+    default:
+        return 1;
+    }
+}
+
+// Finds the record pointer the header tests: p itself or a header ptr_add of p, maybe through ptr_to_int
+static int reduction_tested_pointer(const IrFunc *f, IrValId v, IrValId p, IrBlockId hdr, int32_t *offset,
+                                    IrValId *next)
+{
+    const IrInst *def = f->values[v].is_param ? NULL : f->values[v].def_inst;
+
+    if (def && def->op == IR_PTR_TO_INT && def->block_id == hdr) {
+        v = def->ops[0];
+        def = f->values[v].is_param ? NULL : f->values[v].def_inst;
+    }
+
+    if (v == p) {
+        *offset = 0;
+        *next = IR_VAL_NONE;
+        return 1;
+    }
+
+    if (def && def->op == IR_PTR_ADD && def->op_count == 1u && def->ops[0] == p && def->block_id == hdr) {
+        *offset = def->u.ptr_add.imm_offset;
+        *next = v;
+        return 1;
+    }
+
+    return 0;
+}
+
+#define REDUCTION_LANES 4u
+#define REDUCTION_GROWTH_LIMIT 128u // The expansion cap the affine unroller also uses
+#define REDUCTION_MAX_BLOCKS 16u
+#define REDUCTION_MAX_PARAMS 8u
+#define REDUCTION_MAX_INSTS 64u
+
+// A top-tested loop that only reads records and folds them into carried values, such as running minimums and
+// maximums, handles four records per end test. Each copy reads its record at a fixed offset from the group pointer
+// and hands its carried values to the next copy. The original loop finishes the records left over
+static int unroll_pointer_reduction_loop(IrFunc *f, const LoopInfo *lp)
+{
+    IrBlock *hdr;
+    IrBlock *pre;
+    IrBlock *latch;
+    const IrInst *test;
+    const IrInst *back;
+    const IrInst *cmp;
+    IrValId p = IR_VAL_NONE;
+    IrValId end_val = IR_VAL_NONE;
+    IrValId tested_next = IR_VAL_NONE;
+    IrValId init_args[REDUCTION_MAX_PARAMS];
+    IrBlockId body_entry;
+    IrBlockId body_ids[REDUCTION_MAX_BLOCKS];
+    uint32_t body_count = 0;
+    uint32_t pointer_index = 0;
+    uint32_t param_count;
+    uint32_t insts = 0;
+    uint32_t lane_bytes = 0;
+    uint32_t setup_bytes;
+    uint32_t lanes;
+    int32_t tested_offset = 0;
+    int32_t stride = 0;
+    int body_on_true;
+
+    if (lp->latch_count != 1u || lp->preheader == IR_BLOCK_NONE || lp->block_count < 2u ||
+        lp->block_count > REDUCTION_MAX_BLOCKS) {
+        return 0;
+    }
+
+    hdr = f->blocks[lp->header];
+    pre = f->blocks[lp->preheader];
+    latch = f->blocks[lp->latch];
+    param_count = hdr->param_count;
+    test = hdr->last;
+    back = latch->last;
+
+    // The header only tests for the end, and is entered from the preheader and the latch
+    if (hdr->id == latch->id || hdr->pred_count != 2u || param_count < 2u || param_count > REDUCTION_MAX_PARAMS ||
+        !pre->last || pre->last->op != IR_BR || pre->last->u.br.target != hdr->id ||
+        pre->last->u.br.args.count != param_count || !test || test->op != IR_COND_BR ||
+        test->u.cond_br.true_args.count != 0u || test->u.cond_br.false_args.count != 0u || !back ||
+        back->op != IR_BR || back->u.br.target != hdr->id || back->u.br.args.count != param_count) {
+        return 0;
+    }
+
+    body_on_true = lp->in_loop[test->u.cond_br.true_target] ? 1 : 0;
+
+    if (body_on_true == (lp->in_loop[test->u.cond_br.false_target] ? 1 : 0)) {
+        return 0;
+    }
+
+    body_entry = body_on_true ? test->u.cond_br.true_target : test->u.cond_br.false_target;
+
+    if (body_entry == hdr->id || f->blocks[body_entry]->param_count != 0u ||
+        f->blocks[body_entry]->pred_count != 1u) {
+        return 0;
+    }
+
+    // The pointer is the one header parameter that the latch advances by a constant stride
+    for (uint32_t i = 0; i < param_count; ++i) {
+        IrValId arg = back->u.br.args.items[i];
+        const IrInst *def = f->values[arg].is_param ? NULL : f->values[arg].def_inst;
+
+        if (def && def->op == IR_PTR_ADD && def->op_count == 1u && def->ops[0] == hdr->params[i] &&
+            f->values[hdr->params[i]].type == IR_PTR16) {
+            if (p != IR_VAL_NONE) {
+                return 0;
+            }
+
+            p = hdr->params[i];
+            pointer_index = i;
+            stride = def->u.ptr_add.imm_offset;
+        }
+    }
+
+    if (p == IR_VAL_NONE || stride < 2 || stride > 16) {
+        return 0;
+    }
+
+    // The test compares that pointer, or the next one, with an end fixed outside the loop
+    {
+        const IrValue *cv = &f->values[test->ops[0]];
+
+        cmp = cv->is_param ? NULL : cv->def_inst;
+
+        if (!cmp || cmp->op != IR_CMP || cmp->block_id != hdr->id ||
+            cmp->u.cmp.pred != (body_on_true ? IR_CMP_NE : IR_CMP_EQ)) {
+            return 0;
+        }
+    }
+
+    for (uint32_t side = 0; side < 2u; ++side) {
+        IrValId other = cmp->ops[side ^ 1u];
+
+        if (reduction_tested_pointer(f, cmp->ops[side], p, hdr->id, &tested_offset, &tested_next) &&
+            val_defined_outside_loop(f, other, lp->in_loop) && ir_type_bytes(f->values[other].type) == 2u) {
+            end_val = other;
+            break;
+        }
+    }
+
+    if (end_val == IR_VAL_NONE || (tested_offset != 0 && tested_offset != stride)) {
+        return 0;
+    }
+
+    // Nothing else lives in the header
+    for (const IrInst *inst = hdr->first; inst; inst = inst->next) {
+        if (inst != test && inst != cmp && (tested_next == IR_VAL_NONE || inst->result != tested_next) &&
+            !(inst->op == IR_PTR_TO_INT && ir_inst_uses_value(cmp, inst->result))) {
+            return 0;
+        }
+    }
+
+    // A small read-only body whose branches stay in the loop
+    for (uint32_t k = 0; k < lp->block_count; ++k) {
+        IrBlockId bid = lp->blocks[k];
+        const IrBlock *b = f->blocks[bid];
+
+        if (bid == hdr->id) {
+            continue;
+        }
+
+        body_ids[body_count++] = bid;
+
+        for (const IrInst *inst = b->first; inst; inst = inst->next) {
+            if (!reduction_op_ok(inst) || ++insts > REDUCTION_MAX_INSTS) {
+                return 0;
+            }
+
+            // Rough bytes per copy: a load, a test and branch, a store for each value an update passes on, and
+            // a few bytes for other work. The latch's jump back and constant offsets cost nothing
+            if (inst->op == IR_LOAD) {
+                lane_bytes += 3u;
+            } else if (inst->op == IR_COND_BR) {
+                lane_bytes += 4u;
+            } else if (inst->op == IR_BR) {
+                lane_bytes += inst == back ? 0u : 2u * inst->u.br.args.count;
+            } else if (inst->op != IR_CMP && inst->op != IR_CONST && inst->op != IR_PTR_ADD) {
+                lane_bytes += 3u;
+            }
+
+            if (inst->op == IR_BR && !lp->in_loop[inst->u.br.target]) {
+                return 0;
+            }
+
+            if (inst->op == IR_COND_BR &&
+                (!lp->in_loop[inst->u.cond_br.true_target] || !lp->in_loop[inst->u.cond_br.false_target])) {
+                return 0;
+            }
+
+            // Only the next pointer crosses from the header into the body
+            for (const IrInst *h = hdr->first; h; h = h->next) {
+                if (h->result != IR_VAL_NONE && h->result != tested_next && ir_inst_uses_value(inst, h->result)) {
+                    return 0;
+                }
+            }
+        }
+    }
+
+    // After the loop, only the header's parameters may be read
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        if (lp->in_loop[bi]) {
+            continue;
+        }
+
+        for (const IrInst *u = f->blocks[bi]->first; u; u = u->next) {
+            for (uint32_t k = 0; k < lp->block_count; ++k) {
+                const IrBlock *b = f->blocks[lp->blocks[k]];
+
+                for (const IrInst *inst = b->first; inst; inst = inst->next) {
+                    if (inst->result != IR_VAL_NONE && ir_inst_uses_value(u, inst->result)) {
+                        return 0;
+                    }
+                }
+
+                if (b->id == hdr->id) {
+                    continue;
+                }
+
+                for (uint32_t pi = 0; pi < b->param_count; ++pi) {
+                    if (ir_inst_uses_value(u, b->params[pi])) {
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+
+    // The entry tests, the group step and the moves into the group's homes come once. Use four lanes when they
+    // fit the growth cap, else two
+    setup_bytes = 32u + 8u * (param_count - 1u);
+
+    if (setup_bytes + (REDUCTION_LANES - 1u) * lane_bytes <= REDUCTION_GROWTH_LIMIT) {
+        lanes = REDUCTION_LANES;
+    } else if (setup_bytes + lane_bytes <= REDUCTION_GROWTH_LIMIT) {
+        lanes = 2u;
+    } else {
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < param_count; ++i) {
+        init_args[i] = pre->last->u.br.args.items[i];
+    }
+
+    // A short table rarely repays the group's entry test
+    {
+        IrValId init_p = init_args[pointer_index];
+        const IrInst *base = f->values[init_p].is_param ? NULL : f->values[init_p].def_inst;
+
+        if (base && base->op == IR_SYM_ADDR && base->u.sym.sym && base->u.sym.sym->type.array &&
+            base->u.sym.offset == 0) {
+            unsigned extent = ast_type_width(NULL, base->u.sym.sym->type);
+
+            if (extent && extent < 8u * (unsigned)stride) {
+                return 0;
+            }
+        }
+    }
+
+    {
+        uint32_t value_limit = f->value_count;
+        IrAddrSpace pas = f->values[p].addr_space;
+        int32_t lookahead = (int32_t)(lanes - 1u) * stride + tested_offset;
+        IrBlock *setup;
+        IrBlock *group;
+        IrBlock *step;
+        IrBlock *entries[REDUCTION_LANES];
+        IrValId carried[REDUCTION_MAX_PARAMS];
+        IrValId *vmap = calloc(value_limit, sizeof *vmap);
+        IrValId end_u16;
+        IrValId lookahead_value;
+        IrValId limit;
+        IrValId gp;
+
+        if (!vmap) {
+            return 0;
+        }
+
+        setup = ir_func_add_block(f, "reduce_prep");
+        group = ir_func_add_block(f, "reduce_group");
+        step = ir_func_add_block(f, "reduce_latch");
+
+        // The group block takes the pointer and the carried values. Later lanes have one predecessor each, so they
+        // read the previous lane's values directly, which lets each carried value keep one home
+        entries[0] = group;
+
+        for (uint32_t lane = 1; lane < lanes; ++lane) {
+            entries[lane] = ir_func_add_block(f, "reduce_lane");
+        }
+
+        for (uint32_t i = 0; i < param_count; ++i) {
+            carried[i] = ir_block_add_param(f, group, f->values[hdr->params[i]].type,
+                                            f->values[hdr->params[i]].addr_space);
+        }
+
+        gp = carried[pointer_index];
+
+        // Groups need the lookahead before the end, without the limit wrapping below zero
+        ir_block_remove(pre, pre->last);
+
+        if (f->values[end_val].type == IR_U16) {
+            end_u16 = end_val;
+        } else {
+            end_u16 = ir_build_cast(f, pre, IR_PTR_TO_INT, IR_U16, AS_NONE, end_val)->result;
+        }
+
+        lookahead_value = ir_build_const(f, pre, IR_U16, (uint64_t)lookahead)->result;
+        ir_build_cond_br(f, pre, ir_build_cmp(f, pre, IR_CMP_UGE, end_u16, lookahead_value)->result,
+                         setup->id, NULL, 0u, hdr->id, init_args, param_count);
+
+        // Enter a group only while its last tested pointer is still below the end
+        {
+            IrValId start = ir_build_cast(f, setup, IR_PTR_TO_INT, IR_U16, AS_NONE,
+                                          init_args[pointer_index])->result;
+
+            limit = ir_build_binary(f, setup, IR_SUB, IR_U16, end_u16, lookahead_value)->result;
+            ir_build_cond_br(f, setup, ir_build_cmp(f, setup, IR_CMP_ULT, start, limit)->result,
+                             group->id, init_args, param_count, hdr->id, init_args, param_count);
+        }
+
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+            IrBlock *clones[REDUCTION_MAX_BLOCKS];
+            IrInst *copies[REDUCTION_MAX_INSTS];
+            uint32_t copy_count = 0;
+            IrValId lane_pointer = gp;
+
+            memset(vmap, 0, value_limit * sizeof *vmap);
+
+            if (lane != 0u) {
+                lane_pointer = ir_build_ptr_add(f, entries[lane], IR_PTR16, pas, gp, IR_VAL_NONE,
+                                                (int32_t)lane * stride, 1u, IR_MEM_NOWRAP)->result;
+            }
+
+            for (uint32_t i = 0; i < param_count; ++i) {
+                vmap[hdr->params[i]] = i == pointer_index ? lane_pointer : carried[i];
+            }
+
+            if (tested_next != IR_VAL_NONE) {
+                vmap[tested_next] = ir_build_ptr_add(f, entries[lane], IR_PTR16, pas, lane_pointer, IR_VAL_NONE,
+                                                     stride, 1u, IR_MEM_NOWRAP)->result;
+            }
+
+            for (uint32_t k = 0; k < body_count; ++k) {
+                const IrBlock *src = f->blocks[body_ids[k]];
+
+                clones[k] = ir_func_add_block(f, "reduce_body");
+
+                for (uint32_t pi = 0; pi < src->param_count; ++pi) {
+                    IrValId old = src->params[pi];
+
+                    vmap[old] = ir_block_add_param(f, clones[k], f->values[old].type, f->values[old].addr_space);
+                }
+            }
+
+            // Copy every instruction first, then remap operands once all of the lane's values exist
+            for (uint32_t k = 0; k < body_count; ++k) {
+                for (const IrInst *si = f->blocks[body_ids[k]]->first; si; si = si->next) {
+                    IrInst *cp = ir_inst_create(f, si->op, si->type, si->addr_space);
+
+                    cp->op_count = si->op_count;
+                    cp->u = si->u;
+
+                    for (uint32_t oi = 0; oi < si->op_count; ++oi) {
+                        cp->ops[oi] = si->ops[oi];
+                    }
+
+                    ir_block_append(clones[k], cp);
+
+                    if (cp->result != IR_VAL_NONE) {
+                        f->values[cp->result].def_block = clones[k]->id;
+                        f->values[cp->result].known = f->values[si->result].known;
+                        vmap[si->result] = cp->result;
+                    }
+
+                    copies[copy_count++] = cp;
+                }
+            }
+
+            for (uint32_t c = 0; c < copy_count; ++c) {
+                IrInst *cp = copies[c];
+                uint32_t edges = cp->op == IR_BR ? 1u : cp->op == IR_COND_BR ? 2u : 0u;
+
+                for (uint32_t oi = 0; oi < cp->op_count; ++oi) {
+                    IrValId v = cp->ops[oi];
+
+                    if (v < value_limit && vmap[v] != IR_VAL_NONE) {
+                        cp->ops[oi] = vmap[v];
+                    }
+                }
+
+                for (uint32_t e = 0; e < edges; ++e) {
+                    IrBlockId *target = cp->op == IR_BR ? &cp->u.br.target :
+                                        e == 0u ? &cp->u.cond_br.true_target : &cp->u.cond_br.false_target;
+                    IrValList *args = cp->op == IR_BR ? &cp->u.br.args :
+                                      e == 0u ? &cp->u.cond_br.true_args : &cp->u.cond_br.false_args;
+                    IrValList old = *args;
+                    int to_header = *target == hdr->id;
+
+                    memset(args, 0, sizeof *args);
+
+                    // The edge back to the header moves on to the next lane, or to the group's end test
+                    if (to_header) {
+                        *target = lane + 1u < lanes ? entries[lane + 1u]->id : step->id;
+                        continue;
+                    }
+
+                    for (uint32_t k = 0; k < body_count; ++k) {
+                        if (body_ids[k] == *target) {
+                            *target = clones[k]->id;
+                            break;
+                        }
+                    }
+
+                    for (uint32_t ai = 0; ai < old.count; ++ai) {
+                        IrValId v = old.items[ai];
+
+                        ir_vallist_push(f, args, v < value_limit && vmap[v] != IR_VAL_NONE ? vmap[v] : v);
+                    }
+                }
+            }
+
+            for (uint32_t k = 0; k < body_count; ++k) {
+                if (body_ids[k] == body_entry) {
+                    ir_build_br(f, entries[lane], clones[k]->id, NULL, 0u);
+                    break;
+                }
+            }
+
+            // The values this lane's latch would carry around the loop feed the next lane
+            for (uint32_t i = 0; i < param_count; ++i) {
+                IrValId v = back->u.br.args.items[i];
+
+                if (i != pointer_index) {
+                    carried[i] = v < value_limit && vmap[v] != IR_VAL_NONE ? vmap[v] : v;
+                }
+            }
+        }
+
+        free(vmap);
+
+        // Advance a whole group, then repeat it or leave the rest to the original loop
+        {
+            IrValId next = ir_build_ptr_add(f, step, IR_PTR16, pas, gp, IR_VAL_NONE,
+                                            (int32_t)lanes * stride, 1u, IR_MEM_NOWRAP)->result;
+            IrValId next_u16 = ir_build_cast(f, step, IR_PTR_TO_INT, IR_U16, AS_NONE, next)->result;
+            IrValId args[REDUCTION_MAX_PARAMS];
+
+            for (uint32_t i = 0; i < param_count; ++i) {
+                args[i] = i == pointer_index ? next : carried[i];
+            }
+
+            ir_build_cond_br(f, step, ir_build_cmp(f, step, IR_CMP_ULT, next_u16, limit)->result,
+                             group->id, args, param_count, hdr->id, args, param_count);
+        }
+    }
+
+    f->cfg_valid = 0;
+    f->dom_valid = 0;
+    return 1;
+}
+
 typedef struct {
     const Symbol *sym;
     int32_t lo;
@@ -16143,16 +16631,43 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
         } while (indexed);
     }
 
-    // Unroll tiny read-only pointer-scan loops by 2x
+    // Unroll tiny read-only pointer-scan loops into two or four lanes. Each one leaves its rolled loop behind for the
+    // remainder, which no longer qualifies, so keep going until every scan in the function is done
     if (allow_all_unroll) {
-        collect_loops_with_preheaders(f, &loops, &lcount);
+        uint32_t budget = 8u;
+        int unrolled;
 
-        for (i = 0; i < lcount; ++i) {
-            if (unroll_pointer_scan_loop(f, &loops[i])) {
-                changed = 1;
-                break;
+        do {
+            unrolled = 0;
+            collect_loops_with_preheaders(f, &loops, &lcount);
+
+            for (i = 0; i < lcount; ++i) {
+                if (unroll_pointer_scan_loop(f, &loops[i])) {
+                    changed = 1;
+                    unrolled = 1;
+                    break;
+                }
             }
-        }
+        } while (unrolled && --budget > 0u);
+    }
+
+    // Unroll read-only loops that fold records into carried values, such as running minimums and maximums
+    if (allow_all_unroll) {
+        uint32_t budget = 8u;
+        int unrolled;
+
+        do {
+            unrolled = 0;
+            collect_loops_with_preheaders(f, &loops, &lcount);
+
+            for (i = 0; i < lcount; ++i) {
+                if (unroll_pointer_reduction_loop(f, &loops[i])) {
+                    changed = 1;
+                    unrolled = 1;
+                    break;
+                }
+            }
+        } while (unrolled && --budget > 0u);
     }
 
     if (!p || (!p->no_strength_reduction && !p->no_body_optimizations)) {

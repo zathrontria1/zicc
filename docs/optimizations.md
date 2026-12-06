@@ -1322,6 +1322,44 @@ eight bytes, and the code fits the size budget, it can test two candidates
 per iteration. A final single-record check honors the actual end pointer.
 Implementation (`range_scans.inc`) and [scan tests](../tests/check-banked-rom.py).
 
+### Running minimums and maximums
+
+A loop that only reads records and keeps running values, such as a minimum
+and a maximum, can handle two or four records per end test. Each copy reads
+its record at a fixed offset from X and hands its values straight to the next
+copy, so each running value keeps one home.
+
+```c
+while (++p != end) {
+    if (p->x < min_x) min_x = p->x;
+    if (p->x > max_x) max_x = p->x;
+}
+```
+```asm
+ldy a:$0004,x
+cpy z:min_x
+bcs :+
+sty z:min_x
+:   cpy z:max_x
+bcc :+
+sty z:max_x
+:   ldy a:$0008,x
+; ...the next record
+```
+
+Conditions: a top-tested loop whose header only advances a near pointer by
+2 to 16 bytes and compares it with an end fixed before the loop, and a body
+with no stores, calls or exits that carries at most seven other values. Four
+copies are used when the estimated growth fits the 128-byte expansion cap,
+otherwise two. The original loop handles the records left over. A running
+update such as `if (x > m) m = x` is tested as `x >= m`, which picks the same
+value and needs one carry branch. When a carried value and a freshly loaded
+one could share a home, the register allocator keeps the carried value's home,
+so an update stores only on its own path. Implementation
+(`unroll_pointer_reduction_loop` in `ir_loops.c`, `relax_extreme_updates` in
+`ir_gvn.c`, copy coalescing in `mir_regalloc.c`) and
+[unroll tests](../tests/check-loop-unroll.py).
+
 ### Counted structure-product reductions
 
 Select a compact cursor/countdown implementation for a supported field-product

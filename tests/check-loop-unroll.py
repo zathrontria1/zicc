@@ -57,6 +57,9 @@ def semantics():
             assert '; visible final index: constant recovery' in block(text,name),name
         assert block(text,'five_reloads').count('lda a:.loword(global_value)')==5,'global value incorrectly hoisted'
         assert '; cost unroll:' not in block(text,'reverse'),'negative displacement fallback'
+        # Running minimums and maximums read four records per end test
+        for name in ('pair_bounds','triple_fold'):
+            assert len(re.findall(r'lda a:\$[0-9A-F]+,x',block(text,name)))>=8,name
         for body in re.findall(r'; cost unroll: [^\n]*bytes (\d+)',text):assert int(body)<=128
     sizes={mode:{name.removeprefix('__id_'):int(value,16) for name,value in re.findall(r'name="__size_([^"]+)"[^\n]*?val=0x([0-9A-Fa-f]+)',
         (OUT/('semantics_'+mode+'.dbg')).read_text())} for mode in ('disabled','enabled')}

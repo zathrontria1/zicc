@@ -1344,14 +1344,27 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
         uint32_t cand_cap = 0;
         uint32_t cand_count = 0;
         CopyCand *cands = NULL;
+        // Values written only by copies, such as a running total carried around a loop
+        uint8_t *copy_only = calloc(nv ? nv : 1u, 1);
+
+        if (!copy_only) {
+            fputs("zicc: out of memory in mir_regalloc\n", stderr);
+            exit(EXIT_FAILURE);
+        }
 
         for (bi = 0; bi < nb; ++bi) {
             MirInst *inst;
 
             for (inst = mf->blocks[bi]->first; inst; inst = inst->next) {
+                uint32_t wvr = 0;
+
                 if (inst->op == MP_COPY && inst->dst.kind == MOP_VREG &&
                     inst->src.kind == MOP_VREG) {
                     ++cand_cap;
+                }
+
+                if (mir_inst_writes_vreg(inst, &wvr) && wvr < nv) {
+                    copy_only[wvr] |= inst->op == MP_COPY ? 1u : 2u;
                 }
             }
         }
@@ -1417,7 +1430,14 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                     }
                 }
 
-                cands[i].depth = (cands[i].depth << 8) + (freq < 255u ? freq : 255u);
+                cands[i].depth = (cands[i].depth << 9) + ((freq < 255u ? freq : 255u) << 1);
+
+                // On equal terms, keep a carried value in one home before merging it with a fresh value. A
+                // conditional update then copies on its own rare path instead of on the common one
+                if (cands[i].dst < nv && cands[i].src < nv && copy_only[cands[i].dst] == 1u &&
+                    copy_only[cands[i].src] == 1u) {
+                    cands[i].depth += 1u;
+                }
             }
 
             // Sort by descending loop priority and pair frequency
@@ -1470,7 +1490,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
 
                     // Each edge's copy costs a load and a store, so a value merged on several edges
                     // can afford a few slower stack accesses
-                    uint32_t edges = cands[i].depth & 0xFFu;
+                    uint32_t edges = (cands[i].depth >> 1) & 0xFFu;
 
                     if (weight[less_constrained] > cands[i].copy_w * 2u * (edges ? edges : 1u)) {
                         continue;
@@ -1508,6 +1528,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
 
             free(cands);
         }
+
+        free(copy_only);
     }
 
     // Rewrite vregs to their coalesced union-find representatives

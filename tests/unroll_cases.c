@@ -110,6 +110,65 @@ void reverse(int m[][80],int value)
     int j;
     for(j=0;j<8;j++) m[1][79-j]=value;
 }
+typedef struct {unsigned short x,y;} Pair;
+typedef struct {unsigned short x,y,z;} Triple;
+Pair pairs[48];
+Triple triples[48];
+unsigned short extents[4];
+void pair_bounds(const Pair *p,const Pair *end,unsigned short *out)
+{
+    unsigned short min_x=p->x,max_x=min_x,min_y=p->y,max_y=min_y;
+    while(++p!=end){
+        unsigned short x=p->x,y=p->y;
+        if(x<min_x)min_x=x;
+        if(x>max_x)max_x=x;
+        if(y<min_y)min_y=y;
+        if(y>max_y)max_y=y;
+    }
+    out[0]=min_x;out[1]=max_x;out[2]=min_y;out[3]=max_y;
+}
+unsigned short triple_fold(const Triple *p,const Triple *end)
+{
+    unsigned short lo=p->x,hi=p->z,mix=p->y;
+    while(++p!=end){
+        if(p->x<lo)lo=p->x;
+        if(p->z>hi)hi=p->z;
+        mix=(unsigned short)(mix*3u+(p->y^p->x));
+    }
+    return (unsigned short)(lo+hi*5u+mix);
+}
+int check_folds(void)
+{
+    volatile int k;
+    unsigned short seed=1234,want[4],lo,hi,mix;
+    int start,n;
+    for(k=0;k<48;k++){
+        seed=(unsigned short)(seed*25173u+13849u);pairs[k].x=seed;triples[k].x=seed>>4;
+        seed=(unsigned short)(seed*25173u+13849u);pairs[k].y=(k&7)==3?pairs[k].x:seed;triples[k].y=seed;
+        seed=(unsigned short)(seed*25173u+13849u);triples[k].z=(k&3)==1?triples[k].x:seed;
+    }
+    for(start=0;start<4;start++)for(n=1;n<=40;n++){
+        want[0]=want[1]=pairs[start].x;want[2]=want[3]=pairs[start].y;
+        for(k=start+1;k<start+n;k++){
+            if(pairs[k].x<want[0])want[0]=pairs[k].x;
+            if(pairs[k].x>want[1])want[1]=pairs[k].x;
+            if(pairs[k].y<want[2])want[2]=pairs[k].y;
+            if(pairs[k].y>want[3])want[3]=pairs[k].y;
+        }
+        pair_bounds(pairs+start,pairs+start+n,extents);
+        if(extents[0]!=want[0]||extents[1]!=want[1]||extents[2]!=want[2]||extents[3]!=want[3])return 35;
+    }
+    for(start=0;start<4;start++)for(n=1;n<=40;n++){
+        lo=triples[start].x;hi=triples[start].z;mix=triples[start].y;
+        for(k=start+1;k<start+n;k++){
+            if(triples[k].x<lo)lo=triples[k].x;
+            if(triples[k].z>hi)hi=triples[k].z;
+            mix=(unsigned short)(mix*3u+(triples[k].y^triples[k].x));
+        }
+        if(triple_fold(triples+start,triples+start+n)!=(unsigned short)(lo+hi*5u+mix))return 36;
+    }
+    return 0;
+}
 int main(void)
 {
     int n,i,j;
@@ -182,5 +241,5 @@ int main(void)
             else if(column[i][j]!=-99)return 26;
         }
     }
-    return 0;
+    return check_folds();
 }

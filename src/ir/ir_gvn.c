@@ -6765,6 +6765,114 @@ static int bias_signed_cmp_keys(IrFunc *f)
     return 1;
 }
 
+// Finds where a branch edge leads once an empty forwarding block is skipped, and the values it passes
+static IrBlockId extreme_edge(const IrFunc *f, IrBlockId target, const IrValList *args, const IrValList **values)
+{
+    const IrBlock *b = f->blocks[target];
+
+    *values = args;
+
+    if (args->count == 0u && b->param_count == 0u && b->pred_count == 1u && b->first && b->first == b->last &&
+        b->first->op == IR_BR) {
+        *values = &b->first->u.br.args;
+        return b->first->u.br.target;
+    }
+
+    return target;
+}
+
+// A running extremum such as "if (x > m) m = x" picks the same value when x equals m, so the test may include
+// or exclude equality. Prefer the form that branches once on carry and leaves x in A for the store
+static int relax_extreme_updates(IrFunc *f)
+{
+    int changed = 0;
+
+    if (!f->cfg_valid) {
+        ir_func_rebuild_cfg(f);
+    }
+
+    ir_func_recompute_uses(f);
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        const IrBlock *b = f->blocks[bi];
+        const IrInst *br = b->last;
+        IrInst *cmp;
+        const IrValList *true_values;
+        const IrValList *false_values;
+        IrBlockId true_join;
+        IrBlockId false_join;
+        IrCmpPred relaxed;
+        uint32_t picks = 0;
+        int mixed = 0;
+
+        if (!b->reachable || !br || br->op != IR_COND_BR || f->values[br->ops[0]].is_param) {
+            continue;
+        }
+
+        cmp = f->values[br->ops[0]].def_inst;
+
+        if (!cmp || cmp->op != IR_CMP || f->values[cmp->result].use_count != 1u || cmp->ops[0] == cmp->ops[1] ||
+            !ir_type_is_int(f->values[cmp->ops[0]].type)) {
+            continue;
+        }
+
+        switch (cmp->u.cmp.pred) {
+        case IR_CMP_UGT:
+            relaxed = IR_CMP_UGE;
+            break;
+
+        case IR_CMP_ULE:
+            relaxed = IR_CMP_ULT;
+            break;
+
+        case IR_CMP_SGT:
+            relaxed = IR_CMP_SGE;
+            break;
+
+        case IR_CMP_SLE:
+            relaxed = IR_CMP_SLT;
+            break;
+
+        default:
+            continue;
+        }
+
+        true_join = extreme_edge(f, br->u.cond_br.true_target, &br->u.cond_br.true_args, &true_values);
+        false_join = extreme_edge(f, br->u.cond_br.false_target, &br->u.cond_br.false_args, &false_values);
+
+        // Both edges must meet at once, with nothing but the join's arguments to tell them apart
+        if (true_join != false_join || true_values->count != false_values->count) {
+            continue;
+        }
+
+        // Every argument that differs picks one compared value on one edge and the other on the other edge
+        for (uint32_t i = 0; i < true_values->count; ++i) {
+            IrValId t = true_values->items[i];
+            IrValId e = false_values->items[i];
+
+            if (t == e) {
+                continue;
+            }
+
+            if ((t == cmp->ops[0] && e == cmp->ops[1]) || (t == cmp->ops[1] && e == cmp->ops[0])) {
+                ++picks;
+            } else {
+                mixed = 1;
+                break;
+            }
+        }
+
+        if (mixed || picks == 0u) {
+            continue;
+        }
+
+        cmp->u.cmp.pred = relaxed;
+        changed = 1;
+    }
+
+    return changed;
+}
+
 // Rejecting the two highest or lowest values needs only one unsigned comparison
 static int merge_extreme_sentinels(IrFunc *f)
 {
@@ -9574,6 +9682,10 @@ int ir_gvn_optimize(IrFunc *f, const Parser *p)
     }
 
     if (merge_extreme_sentinels(f)) {
+        alg_changed = 1;
+    }
+
+    if ((!p || !p->no_body_optimizations) && relax_extreme_updates(f)) {
         alg_changed = 1;
     }
 
