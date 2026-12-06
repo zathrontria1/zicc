@@ -58,6 +58,24 @@ representation.
 A check or rewrite can expose new facts, so the driver revisits known values,
 CFG simplification, value numbering and dead-code elimination at several points.
 
+[Value placement](../../src/ir/ir_sink.c) moves eligible word shifts and expressions
+made from free operands into the guarded blocks that use them, without moving an
+outer computation into a repeating inner loop. This extension does not broaden
+sinking for dependent arithmetic, avoiding the extra saves and reloads observed
+when a computed bound was moved after the value being compared.
+It can reload an updated word counter on a guarded path when every
+path to that use leaves the counter's named object unchanged. This lets a hot
+`--array[index] == 0` test use indexed `DEC` even when a later branch needs the
+updated value. Unknown aliases, calls and volatile accesses keep the saved value.
+
+High-byte equality tests cancel matching page-aligned word adjustments before
+testing the differing high bits. This includes wrapping addition and subtraction;
+ordered comparisons and adjustments that can carry out of the low byte keep
+their original arithmetic. Near-index region and parallel-pointer loop versioning
+also limit the copied body to 96 cost units, counting memory accesses twice and
+other instructions once, with constants and symbol addresses free. Larger bodies
+keep their existing pointer code instead of gaining a duplicate fallback loop.
+
 ## MIR
 
 MIR describes 65816 instructions, operands, addressing modes, and register
@@ -78,6 +96,14 @@ branches. [mir.h](../../src/ir/mir.h) defines the representation.
    straight to a compatible return, preserving shared return targets.
 6. [Assembly emission](../../src/ir/mir_emit.c) prints the instructions,
    labels and symbol operands for ca65.
+
+Allocation weights repeated uses by loop depth and discounts blocks marked cold
+by one loop level, so a versioned fallback competes less strongly for direct-page
+scratch. Small-stride register preferences and retained offset cursors handle
+steps through four bytes. When two non-overlapping word stores share a base and
+index, MIR can place the store whose value is needed next last, keeping that value
+in the accumulator for the next operation. Volatile and overlapping stores keep
+their order.
 
 [mir_core.c](../../src/ir/mir_core.c) describes instruction effects and the
 direct-page words read and written by arithmetic helpers. The helper clobber

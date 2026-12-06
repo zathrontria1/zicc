@@ -7507,6 +7507,26 @@ static void sink_near_index_store_values(IrFunc *f, const ScanIteration *copy, u
     }
 }
 
+// A second large body also makes the original loop's short branches harder to reach
+static int near_version_fits(const IrFunc *f, const LoopInfo *region)
+{
+    unsigned cost = 0;
+
+    for (uint32_t i = 0; i < region->block_count; ++i) {
+        for (const IrInst *inst = f->blocks[region->blocks[i]]->first; inst; inst = inst->next) {
+            if (inst->op != IR_CONST && inst->op != IR_SYM_ADDR) {
+                cost += inst->op == IR_LOAD || inst->op == IR_STORE ? 2u : 1u;
+            }
+
+            if (cost > 96u) {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+
 static int version_near_index_region(IrFunc *f, const Parser *p, IrBlock *entry, IrInst *index,
                                      LoopInfo *region)
 {
@@ -7518,7 +7538,8 @@ static int version_near_index_region(IrFunc *f, const Parser *p, IrBlock *entry,
     IrBlockId fast;
     IrValId cursor, limit, check;
 
-    if (!count || !guard_region_values_local(f, region, index->next, NEAR_INDEX_REGION_VALUES, 0)) {
+    if (!count || !near_version_fits(f, region) ||
+        !guard_region_values_local(f, region, index->next, NEAR_INDEX_REGION_VALUES, 0)) {
         return 0;
     }
 
@@ -8500,7 +8521,7 @@ static int version_parallel_near_loop(IrFunc *f, const Parser *p, LoopInfo *loop
         }
     }
 
-    if (count < 3u || !parallel_loop_live_outs(f, loop, head, live))
+    if (count < 3u || !near_version_fits(f, loop) || !parallel_loop_live_outs(f, loop, head, live))
         return 0;
 
     for (uint32_t i = 0; i < count; ++i) {

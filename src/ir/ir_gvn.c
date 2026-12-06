@@ -729,12 +729,40 @@ static IrValId high_byte_source(const IrFunc *f, IrValId value, int *shared)
     }
 
     if (shift && shift->op == IR_LSHR && ir_type_bytes(shift->type) == 2u &&
-        is_const_val(f, shift->ops[1], &count) && count == 8u &&
-        f->values[shift->ops[0]].use_count > 1u) {
+        is_const_val(f, shift->ops[1], &count) && count == 8u) {
         return shift->ops[0];
     }
 
     return IR_VAL_NONE;
+}
+
+// Adding whole pages permutes the high byte, so equal adjustments cancel in equality tests
+static IrValId page_adjustment_base(const IrFunc *f, IrValId value, uint16_t *adjustment)
+{
+    const IrInst *inst = f->values[value].def_inst;
+    uint64_t constant;
+    unsigned side = 1u;
+
+    if (!inst || ir_type_bytes(inst->type) != 2u ||
+        (inst->op != IR_ADD && inst->op != IR_SUB)) {
+        return IR_VAL_NONE;
+    }
+
+    if (!is_const_val(f, inst->ops[side], &constant)) {
+        side = 0u;
+
+        if (inst->op != IR_ADD || !is_const_val(f, inst->ops[side], &constant)) {
+            return IR_VAL_NONE;
+        }
+    }
+
+    *adjustment = (uint16_t)(inst->op == IR_SUB ? 0u - constant : constant);
+
+    if ((*adjustment & 0xffu) || f->values[inst->ops[1u - side]].type != inst->type) {
+        return IR_VAL_NONE;
+    }
+
+    return inst->ops[1u - side];
 }
 
 // Move a constant adjustment to the other side of an equality at the same integer width
@@ -876,6 +904,8 @@ static int compare_word_high_bytes(IrFunc *f, IrBlock *b, IrInst *cmp)
     IrValId left, right, diff, mask;
     IrType type;
     int shared_left, shared_right;
+    uint16_t left_adjustment, right_adjustment;
+    IrValId left_base, right_base;
 
     if ((cmp->u.cmp.pred != IR_CMP_EQ && cmp->u.cmp.pred != IR_CMP_NE) ||
         f->values[cmp->ops[0]].type != f->values[cmp->ops[1]].type) {
@@ -885,7 +915,18 @@ static int compare_word_high_bytes(IrFunc *f, IrBlock *b, IrInst *cmp)
     left = high_byte_source(f, cmp->ops[0], &shared_left);
     right = high_byte_source(f, cmp->ops[1], &shared_right);
 
-    if (!left || !right || (shared_left && shared_right) || f->values[left].type != f->values[right].type) {
+    if (!left || !right || f->values[left].type != f->values[right].type) {
+        return 0;
+    }
+
+    left_base = page_adjustment_base(f, left, &left_adjustment);
+    right_base = page_adjustment_base(f, right, &right_adjustment);
+
+    if (left_base && right_base && left_adjustment == right_adjustment) {
+        left = left_base;
+        right = right_base;
+    } else if ((shared_left && shared_right) ||
+               f->values[left].use_count <= 1u || f->values[right].use_count <= 1u) {
         return 0;
     }
 

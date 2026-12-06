@@ -4651,6 +4651,58 @@ static int merge_immediate_chain(MirBlock *block, MirInst *second, uint32_t live
     return 1;
 }
 
+// Put the store whose value is needed next last, leaving that value in A
+static int order_stores_for_accumulator(MirBlock *block)
+{
+    int changed = 0;
+
+    for (MirInst *first = block->first; first;) {
+        MirInst *save_first = first->next;
+        MirInst *second = save_first ? save_first->next : NULL;
+        MirInst *save_second = second ? second->next : NULL;
+        MirInst *reload = save_second ? save_second->next : NULL;
+        uint16_t distance;
+
+        if (!reload || first->op != M65_LDA || !is_private_word(first) ||
+            first->width_req != MW_A16 || second->op != M65_LDA ||
+            !is_private_word(second) || second->width_req != MW_A16 ||
+            reload->op != M65_LDA || !is_private_word(reload) ||
+            !opnd_equal(&reload->src, &first->src) || reload->width_req != MW_A16 ||
+            save_first->op != M65_STA || save_second->op != M65_STA ||
+            save_first->width_req != MW_A16 || save_second->width_req != MW_A16 ||
+            save_first->is_volatile || save_second->is_volatile ||
+            first->is_volatile || second->is_volatile || reload->is_volatile ||
+            save_first->mode != save_second->mode ||
+            (save_first->mode != AM_ABS && save_first->mode != AM_ABS_X) ||
+            save_first->src.kind != MOP_SYM || save_second->src.kind != MOP_SYM ||
+            save_first->src.sym_mod != save_second->src.sym_mod ||
+            save_first->src.is_far != save_second->src.is_far ||
+            !save_first->src.sym || !save_second->src.sym || !mir_user_symbol(save_first->src.sym) ||
+            strcmp(save_first->src.sym, save_second->src.sym)) {
+            first = first->next;
+            continue;
+        }
+
+        distance = (uint16_t)(save_second->src.offset - save_first->src.offset);
+
+        // Both word stores use the same base and index; their two bytes must not overlap
+        if (distance < 2u || distance > UINT16_MAX - 1u) {
+            first = first->next;
+            continue;
+        }
+
+        mir_block_remove(block, first);
+        mir_block_remove(block, save_first);
+        mir_block_insert_before(block, reload, first);
+        mir_block_insert_before(block, reload, save_first);
+        mir_block_remove(block, reload);
+        first = save_first->next;
+        changed = 1;
+    }
+
+    return changed;
+}
+
 static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
 {
     MirLiveInfo li;
@@ -4661,6 +4713,11 @@ static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
 
     changed = avoid_staged_compare_reload(mf);
     changed |= carry_join_value_in_a(mf);
+
+    for (bi = 0; bi < mf->block_count; ++bi) {
+        changed |= order_stores_for_accumulator(mf->blocks[bi]);
+    }
+
     compute_liveness(mf, &li);
     changed |= fold_dp_byte_staging(mf, &li);
     live_sp = calloc(li.spill_words, sizeof *live_sp);
@@ -7832,7 +7889,7 @@ static int retain_offset_loop_index(MirFunc *mf, MirBlock *body, const MirLiveIn
 
     cmp = back->prev;
 
-    if (!add->src.imm || step != 2u ||
+    if (!add->src.imm || !step || step > 4u ||
         (cmp->op != M65_CPY && (cmp->op != M65_CMP || cmp->width_req != MW_A16)) ||
         (cmp->uses & MR_X)) {
         return 0;
@@ -7872,8 +7929,9 @@ static int retain_offset_loop_index(MirFunc *mf, MirBlock *body, const MirLiveIn
         inst = next;
     }
 
-    mir_block_insert_before(body, cmp, mir_inst_create(mf, M65_INX, AM_IMP, MW_ANY, mop_none()));
-    mir_block_insert_before(body, cmp, mir_inst_create(mf, M65_INX, AM_IMP, MW_ANY, mop_none()));
+    for (unsigned i = 0; i < step; ++i) {
+        mir_block_insert_before(body, cmp, mir_inst_create(mf, M65_INX, AM_IMP, MW_ANY, mop_none()));
+    }
     return 1;
 }
 

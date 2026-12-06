@@ -592,6 +592,7 @@ PARTS = [
     ('bitops', 180),
     ('indexed-operands', 120),
     ('index-retention', 120),
+    ('p2-codegen', 120),
     ('gradient-codegen', 120),
     ('known-values', 180),
     ('range-values', 180),

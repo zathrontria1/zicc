@@ -717,6 +717,7 @@ static int is_free_operand(const IrFunc *f, IrValId value)
 }
 
 // A value made only from free operands, which can be built anywhere below its block
+// Word shifts may also use non-free operands; the caller keeps them out of repeating paths
 static int is_rebuildable_value(const IrFunc *f, const IrInst *inst)
 {
     if (inst->result == IR_VAL_NONE || inst->op_count == 0u) {
@@ -727,6 +728,8 @@ static int is_rebuildable_value(const IrFunc *f, const IrInst *inst)
     case IR_ADD: case IR_SUB: case IR_AND: case IR_OR: case IR_XOR:
     case IR_ZEXT: case IR_TRUNC:
         break;
+    case IR_SHL: case IR_LSHR: case IR_ASHR:
+        return ir_type_is_int(inst->type) && ir_type_bytes(inst->type) <= 2u;
     case IR_SDIV: {
         const IrInst *divisor = f->values[inst->ops[1]].def_inst;
         uint64_t value = divisor && divisor->op == IR_CONST ? divisor->u.imm.u64 : 0;
@@ -991,7 +994,7 @@ static int sink_shared_values(IrFunc *f, uint8_t *forward, uint8_t *backward, Ir
             IrBlockId target = IR_BLOCK_NONE;
             int ok = 1;
 
-            if (inst->result == IR_VAL_NONE || f->values[inst->result].use_count < 2u ||
+            if (inst->result == IR_VAL_NONE || !f->values[inst->result].use_count ||
                 (!word_address && !is_rebuildable_value(f, inst) &&
                  (block->succ_count < 2u || !sinkable_difference(f, inst, reads, addresses)))) {
                 inst = prev;
@@ -1261,6 +1264,124 @@ static int may_write_object(const IrFunc *f, Symbol **params, const IrInst *inst
 
     target = value_object(f, params, inst->ops[0]);
     return !target || target == object;
+}
+
+// All paths to the reload must leave the stored object alone
+static int stored_value_path_is_clean(const IrFunc *f, Symbol **params, Symbol *object,
+                                      const IrInst *store, const IrInst *use,
+                                      uint8_t *forward, uint8_t *backward, IrBlockId *stack)
+{
+    IrBlockId from = store->block_id;
+    IrBlockId to = use->block_id;
+
+    memset(forward, 0, f->block_count);
+    mark_forward(f, to, from, forward, stack);
+
+    if (forward[to]) {
+        return 0;
+    }
+
+    memset(forward, 0, f->block_count);
+    memset(backward, 0, f->block_count);
+    mark_forward(f, from, from, forward, stack);
+    mark_backward(f, to, from, backward, stack);
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        const IrInst *first = bi == from ? store->next : f->blocks[bi]->first;
+        const IrInst *stop = bi == to ? use : NULL;
+
+        if (bi != from && !(forward[bi] && backward[bi])) {
+            continue;
+        }
+
+        for (const IrInst *inst = first; inst && inst != stop; inst = inst->next) {
+            if (may_write_object(f, params, inst, object)) {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+
+// Reload a stored counter on guarded paths so its hot zero test can use INC/DEC memory
+static void split_stored_counter_uses(IrFunc *f, uint8_t *forward, uint8_t *backward, IrBlockId *stack)
+{
+    Symbol **params = find_param_objects(f);
+
+    if (!params) {
+        return;
+    }
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *block = f->blocks[bi];
+
+        for (IrInst *store = block->first; store; store = store->next) {
+            const IrInst *step, *load, *one;
+            Symbol *object;
+            IrValId value;
+
+            if (store->op != IR_STORE || store->u.mem.access_bytes != 2u ||
+                (store->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
+                continue;
+            }
+
+            value = store->ops[1];
+            step = f->values[value].def_inst;
+            one = step && step->op_count == 2u ? f->values[step->ops[1]].def_inst : NULL;
+            load = step && step->op_count == 2u ? f->values[step->ops[0]].def_inst : NULL;
+
+            if (!step || (step->op != IR_ADD && step->op != IR_SUB) ||
+                ir_type_bytes(step->type) != 2u || step->block_id != bi ||
+                !one || one->op != IR_CONST || one->u.imm.u64 != 1u ||
+                !load || load->op != IR_LOAD || load->ops[0] != store->ops[0] ||
+                load->u.mem.access_bytes != 2u ||
+                (load->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) ||
+                !(object = value_object(f, params, store->ops[0]))) {
+                continue;
+            }
+
+            for (uint32_t target = 0; target < f->block_count; ++target) {
+                IrBlock *dest = f->blocks[target];
+
+                if (target == bi || !dest->reachable || dest->loop_depth > block->loop_depth ||
+                    !ir_block_dominates(f, bi, target)) {
+                    continue;
+                }
+
+                for (IrInst *use = dest->first; use; use = use->next) {
+                    IrInst *copy;
+                    int reads_value = 0;
+
+                    for (uint32_t i = 0; i < use->op_count; ++i) {
+                        reads_value |= use->ops[i] == value;
+                    }
+
+                    if (ir_op_is_terminator(use->op) || !reads_value ||
+                        !stored_value_path_is_clean(f, params, object, store, use,
+                                                    forward, backward, stack)) {
+                        continue;
+                    }
+
+                    copy = ir_inst_create(f, IR_LOAD, step->type, load->addr_space);
+                    copy->ops[0] = store->ops[0];
+                    copy->op_count = 1u;
+                    copy->u.mem = load->u.mem;
+                    ir_block_insert_before(dest, use, copy);
+                    f->values[copy->result].def_block = target;
+
+                    for (uint32_t i = 0; i < use->op_count; ++i) {
+                        if (use->ops[i] == value) {
+                            use->ops[i] = copy->result;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    free(params);
+    ir_func_recompute_uses(f);
 }
 
 // A use that would bring the value into the accumulator anyway, or a pointer that indirect
@@ -1758,6 +1879,7 @@ void ir_sink_single_use_loads(IrFunc *f)
         ir_func_recompute_uses(f);
     }
 
+    split_stored_counter_uses(f, forward, backward, stack);
     sink_shared_values(f, forward, backward, stack);
 
     for (uint32_t bi = 0; bi < n; ++bi) {

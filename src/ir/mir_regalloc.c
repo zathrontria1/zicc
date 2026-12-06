@@ -42,6 +42,18 @@ static uint32_t next_set_vreg(const uint32_t *bits, uint32_t nv, uint32_t from)
     return nv;
 }
 
+static uint32_t block_weight(const MirBlock *block)
+{
+    uint32_t weight = 1u;
+
+    for (uint32_t depth = 0; depth < block->loop_depth && depth < 4u; ++depth) {
+        weight *= 10u;
+    }
+
+    // A versioned fallback should not take scratch away from the loop it protects
+    return block->cold && weight > 1u ? weight / 10u : weight;
+}
+
 int mir_inst_writes_vreg(const MirInst *inst, uint32_t *out_vr)
 {
     if (inst->op == M65_STA || inst->op == M65_STX || inst->op == M65_STY || inst->op == M65_STZ) {
@@ -699,7 +711,7 @@ static int x_reloads_index_next(const MirFunc *mf, XReloadWalk *walk, uint32_t b
     }
 }
 
-// The value a word store steps by 1 or 2 from, as lda v / clc / adc #2 / sta w or lda v / inc / sta w
+// The value a word store steps by 1 through 4 from, as lda v / clc / adc #2 / sta w or lda v / inc / sta w
 static uint32_t stepped_source(const MirInst *store)
 {
     const MirInst *inst = store->prev;
@@ -710,7 +722,8 @@ static uint32_t stepped_source(const MirInst *store)
     }
 
     if (inst->op == M65_ADC && inst->mode == AM_IMM && inst->src.kind == MOP_IMM &&
-        (inst->src.imm == 1 || inst->src.imm == 2) && inst->prev && inst->prev->op == M65_CLC) {
+        !inst->src.sym && inst->src.imm >= 1 && inst->src.imm <= 4 &&
+        inst->prev && inst->prev->op == M65_CLC) {
         inst = inst->prev->prev;
     } else if (inst->op == M65_INC && inst->mode == AM_ACC) {
         inst = inst->prev;
@@ -844,7 +857,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
     uint32_t soft_pointer[SOFT_X_MAX]; // accepted soft pointers, each needing a DP word if not X or Y
     uint16_t soft_taken[SOFT_X_MAX]; // DP words already held by values overlapping each one
     uint32_t soft_pointer_count = 0;
-    uint32_t step_from[SOFT_X_MAX]; // loop values stepped by 1 or 2 into another value
+    uint32_t step_from[SOFT_X_MAX]; // loop values stepped by 1 through 4 into another value
     uint32_t step_to[SOFT_X_MAX];
     uint32_t step_weight[SOFT_X_MAX];
     uint32_t step_count = 0;
@@ -945,11 +958,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                     continue;
                 }
 
-                soft_weight[soft_count] = 1u;
-
-                for (uint32_t d = 0; d < mf->blocks[bi]->loop_depth && d < 4u; ++d) {
-                    soft_weight[soft_count] *= 10u;
-                }
+                soft_weight[soft_count] = block_weight(mf->blocks[bi]);
 
                 soft_copy[soft_count] = inst;
                 soft_access[soft_count++] = access;
@@ -1009,12 +1018,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
         MirInst *inst;
         uint32_t *buse = block_use + (size_t)bi * words;
         uint32_t *bdef = block_def + (size_t)bi * words;
-        uint32_t w = 1u;
-        uint32_t d;
-
-        for (d = 0; d < b->loop_depth && d < 4u; ++d) {
-            w *= 10u;
-        }
+        uint32_t w = block_weight(b);
 
         for (inst = b->first; inst; inst = inst->next) {
             uint32_t vr;
@@ -1380,14 +1384,9 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
             for (bi = 0; bi < nb; ++bi) {
                 MirBlock *b = mf->blocks[bi];
                 MirInst *inst;
-                uint32_t cw = 1u;
-                uint32_t d;
+                uint32_t cw = block_weight(b);
                 uint32_t prio;
                 int is_backedge = 0;
-
-                for (d = 0; d < b->loop_depth && d < 4u; ++d) {
-                    cw *= 10u;
-                }
 
                 if (b->last && b->last->op == M65_BRA && b->last->src.kind == MOP_LABEL &&
                     b->last->src.label_block <= b->id) {
