@@ -10,7 +10,7 @@
 
 Run native Windows GNU Make from the repository root with MSVC (C17), cc65, and Python 3. Override `CC65_BIN` if needed. Verification also uses PowerShell, Pillow, and Mesen.
 
-- Start Make with approved execution outside the sandbox from the first attempt, including Make launched by helper scripts. Sandboxed native tools can fail before building, including Make with Windows exception `0xc0000008` and LZ4 with DLL relocation error 623.
+- Start Make with approved execution outside the sandbox from the first attempt, including Make launched by helper scripts. Sandboxed native tools can fail before building, including Make with Windows exception `0xc0000008` and LZ4 with DLL relocation error 623. When running Make in another directory, change the working directory first (`cd <dir>; make`) instead of using `make -C <dir>`.
 
 - `make` builds the compiler, ROM utility, runtime library and target headers in `bin/`. Use `make samples` for the optional sample ROMs in `build/`.
 - `make check-prerequisites BINARY64=1` builds the fixtures for focused verification. `make smoke` builds only the dedicated link-smoke ROM and its dependencies.
