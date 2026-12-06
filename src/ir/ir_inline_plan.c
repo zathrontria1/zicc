@@ -516,6 +516,66 @@ static int wide_scalar_leaf(Parser *p, const InlineBody *callee)
                                            ir_type_bytes(callee->body->ret_type) <= 2));
 }
 
+static int cheap_inline_budget(const Parser *p, const InlineBody *caller, const InlineBody *callee,
+                               const IrBlock *block, unsigned argc, unsigned literals,
+                               unsigned fixed, unsigned cost)
+{
+    const IrFunc *body = callee->body;
+    const Symbol *symbol = body->symbol;
+    int cheap_leaf;
+    int literal_site;
+    int loop_leaf;
+    int private_address_leaf;
+    unsigned site_budget;
+    unsigned caller_budget;
+    unsigned pressure;
+    unsigned benefit;
+
+    cheap_leaf = ir_type_is_int(body->ret_type) && callee->words <= 3 &&
+                 !callee->has_calls && !callee->loops && !body->has_volatile &&
+                 (block->loop_depth || (symbol->internal && !symbol->address_taken && callee->calls == 1));
+
+    if (cheap_leaf && cost <= (block->loop_depth ? 40u : 28u) &&
+        caller->growth + cost <= (block->loop_depth ? 192u : 128u)) {
+        return 1;
+    }
+
+    // Literal arguments can simplify computations, but volatile accesses still have to run
+    literal_site = argc && argc == literals && callee->words <= 12 && !callee->loops &&
+                   !body->has_volatile && !p->no_body_optimizations && !p->no_strength_reduction;
+    loop_leaf = block->loop_depth && body->ret_type == IR_VOID && argc >= 2 && argc <= 4 &&
+                !callee->loops && !callee->has_calls && !body->has_volatile;
+    site_budget = symbol->inline_hint || literal_site || loop_leaf ? 96u : 32u;
+    caller_budget = symbol->inline_hint ? 384u : literal_site || loop_leaf ? 192u : 128u;
+    pressure = caller->words + callee->words;
+    pressure = pressure > 14 ? (pressure - 14) * 8 : 0;
+    benefit = 18 + argc * 4 + literals * 4 + (callee->frame ? 6 : 0) + (symbol->inline_hint ? 16 : 0);
+    benefit += loop_leaf ? 12 : 0;
+
+    if (cost <= site_budget && caller->growth + cost <= caller_budget && pressure + cost / 4 < benefit) {
+        return 1;
+    }
+
+    private_address_leaf = fixed > literals && symbol->internal && !symbol->address_taken &&
+                           callee->calls == 1 && !callee->has_calls && cost <= 96;
+
+    if (fixed && (fixed + 1 >= argc || private_address_leaf) && !callee->loops && !body->has_volatile &&
+        !p->no_body_optimizations && !p->no_strength_reduction &&
+        cost <= 224 && caller->growth + cost <= 288) {
+        // A bound address can turn indirect accesses into direct operands in the expanded body
+        if (literals && cost <= 64 && callee->has_calls && direct_call_dispatch(body)) {
+            return 1;
+        }
+
+        if (!callee->has_calls && (literals || cost <= 48 || private_address_leaf) &&
+            (fixed == argc || fixed > literals || block->loop_depth)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 static int ordinary_inline(const InlineUnit *unit, const InlineBody *caller,
                            const IrBlock *block, IrInst *call, const InlineBody *callee)
 {
@@ -524,9 +584,8 @@ static int ordinary_inline(const InlineUnit *unit, const InlineBody *caller,
     const Symbol *symbol = body->symbol;
     unsigned argc = call->u.call.args.count;
     unsigned literals = 0, fixed = 0;
-    unsigned pressure, benefit, cost, site_budget, caller_budget;
-    int cheap_leaf;
-    int literal_site, loop_leaf, try_unroll;
+    unsigned cost;
+    int try_unroll;
 
     if (p->no_inline || symbol->noinline || symbol->always_inline ||
         !symbol->defined || symbol->old_style || body->is_variadic || body->uses_varargs ||
@@ -660,6 +719,11 @@ static int ordinary_inline(const InlineUnit *unit, const InlineBody *caller,
         return 1;
     }
 
+    // Try cheap cost heuristics before running a speculative literal-argument preview
+    if (cheap_inline_budget(p, caller, callee, block, argc, literals, fixed, cost)) {
+        return 1;
+    }
+
     // Literal arguments can remove branches and arithmetic, so price the site by what remains
     if (literals && !callee->loops && !body->has_volatile && !caller->has_asm && cost <= 224 &&
         !p->no_body_optimizations && !p->no_strength_reduction && !p->no_known_values) {
@@ -668,8 +732,9 @@ static int ordinary_inline(const InlineUnit *unit, const InlineBody *caller,
         if (literal_site_body(unit->parser, caller->body, call, callee, &bound)) {
             unsigned bound_cost = bound.cost + callee->growth;
 
+            // The removed call sequence pushed all argc arguments, including literals
             if (caller->growth + bound_cost <= INLINE_MAX_GROWTH &&
-                smaller_than_call(&bound, bound_cost, argc - literals)) {
+                smaller_than_call(&bound, bound_cost, argc)) {
                 return 1;
             }
 
@@ -681,47 +746,11 @@ static int ordinary_inline(const InlineUnit *unit, const InlineBody *caller,
 
             if (bound_cost < cost) {
                 cost = bound_cost;
+
+                if (cheap_inline_budget(p, caller, callee, block, argc, literals, fixed, cost)) {
+                    return 1;
+                }
             }
-        }
-    }
-
-    cheap_leaf = ir_type_is_int(body->ret_type) && callee->words <= 3 &&
-                 !callee->has_calls && !callee->loops && !body->has_volatile &&
-                 (block->loop_depth || (symbol->internal && !symbol->address_taken && callee->calls == 1));
-    if (cheap_leaf && cost <= (block->loop_depth ? 40u : 28u) &&
-        caller->growth + cost <= (block->loop_depth ? 192u : 128u)) {
-        return 1;
-    }
-
-    // Literal arguments can simplify computations, but volatile accesses still have to run
-    literal_site = argc && argc == literals && callee->words <= 12 && !callee->loops &&
-                   !body->has_volatile && !p->no_body_optimizations && !p->no_strength_reduction;
-    loop_leaf = block->loop_depth && body->ret_type == IR_VOID && argc >= 2 && argc <= 4 &&
-                !callee->loops && !callee->has_calls && !body->has_volatile;
-    site_budget = symbol->inline_hint || literal_site || loop_leaf ? 96u : 32u;
-    caller_budget = symbol->inline_hint ? 384u : literal_site || loop_leaf ? 192u : 128u;
-    pressure = caller->words + callee->words;
-    pressure = pressure > 14 ? (pressure - 14) * 8 : 0;
-    benefit = 18 + argc * 4 + literals * 4 + (callee->frame ? 6 : 0) + (symbol->inline_hint ? 16 : 0);
-    benefit += loop_leaf ? 12 : 0;
-    if (cost <= site_budget && caller->growth + cost <= caller_budget && pressure + cost / 4 < benefit) {
-        return 1;
-    }
-
-    int private_address_leaf = fixed > literals && symbol->internal && !symbol->address_taken &&
-                               callee->calls == 1 && !callee->has_calls && cost <= 96;
-
-    if (fixed && (fixed + 1 >= argc || private_address_leaf) && !callee->loops && !body->has_volatile &&
-        !p->no_body_optimizations && !p->no_strength_reduction &&
-        cost <= 224 && caller->growth + cost <= 288) {
-        // A bound address can turn indirect accesses into direct operands in the expanded body
-        if (literals && cost <= 64 && callee->has_calls && direct_call_dispatch(body)) {
-            return 1;
-        }
-
-        if (!callee->has_calls && (literals || cost <= 48 || private_address_leaf) &&
-            (fixed == argc || fixed > literals || block->loop_depth)) {
-            return 1;
         }
     }
 

@@ -1447,16 +1447,28 @@ static int is_const_value(const IrFunc *f, IrValId v)
 // about the same as reading the stored flag and saves making the 0/1 at all
 static int splittable_test(const IrFunc *f, const IrInst *inst)
 {
+    IrType op_type;
+
     if (inst->result == IR_VAL_NONE || f->values[inst->result].use_count == 0u) {
         return 0;
     }
 
     if (inst->op == IR_BOOL) {
-        return inst->op_count == 1u;
+        if (inst->op_count != 1u) {
+            return 0;
+        }
+
+        op_type = f->values[inst->ops[0]].type;
+        return !ir_type_is_float(op_type) && ir_type_bytes(op_type) <= 2u;
     }
 
-    return inst->op == IR_CMP && inst->op_count == 2u &&
-           (is_const_value(f, inst->ops[0]) || is_const_value(f, inst->ops[1]));
+    if (inst->op != IR_CMP || inst->op_count != 2u ||
+        (!is_const_value(f, inst->ops[0]) && !is_const_value(f, inst->ops[1]))) {
+        return 0;
+    }
+
+    op_type = f->values[inst->ops[0]].type;
+    return !ir_type_is_float(op_type) && ir_type_bytes(op_type) <= 2u;
 }
 
 static int block_uses_value(const IrBlock *block, IrValId value)
@@ -1485,6 +1497,7 @@ void ir_split_shared_compares(IrFunc *f)
             // A test that steers its own block's branch is made here anyway
             int steers = branch && branch->op == IR_COND_BR && branch->ops[0] == cond;
             int moved = 0;
+            int kept_other = 0;
 
             if (!splittable_test(f, inst) || (steers && f->values[cond].use_count < 2u)) {
                 inst = next;
@@ -1501,8 +1514,15 @@ void ir_split_shared_compares(IrFunc *f)
                     continue;
                 }
 
-                // Testing again on every pass of a deeper loop costs more than one stored flag
+                // A non-steering test is only computed for later uses; keep one stored flag outside
+                // a deeper loop instead of re-testing on every iteration. A steering test already
+                // branches on flags here, so splitting it into the loop avoids materializing a 0/1
+                // home across the loop
                 if (!steers && at->loop_depth > block->loop_depth) {
+                    if (block_uses_value(at, cond)) {
+                        kept_other = 1;
+                    }
+
                     continue;
                 }
 
@@ -1533,12 +1553,8 @@ void ir_split_shared_compares(IrFunc *f)
             }
 
             // The original test is dead once every use moved to its own copy
-            if (moved && !steers) {
-                ir_func_recompute_uses(f);
-
-                if (f->values[cond].use_count == 0u && !block_uses_value(block, cond)) {
-                    ir_block_remove(block, inst);
-                }
+            if (moved && !steers && !kept_other && !block_uses_value(block, cond)) {
+                ir_block_remove(block, inst);
             }
 
             inst = next;

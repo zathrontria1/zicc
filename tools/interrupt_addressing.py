@@ -100,13 +100,13 @@ def select(text, known, library_nmi, low_has_slack):
                 # A byte element loaded as a word reads one byte past the last element
                 wide_read = op == 'lda' and width == 2
 
-                if record and not record[0] and end <= record[1] and (low_has_slack or not wide_read):
+                if record and end <= record[1] and (low_has_slack or not wide_read):
                     if wide_read:
                         wide_reads.add((symbol, record[1] + 1))
 
                     continue
 
-                bank_ok = dp_ok = False
+                bank_ok = False
                 continue
             if absolute or direct:
                 symbol, offset = (absolute or direct).groups()

@@ -38,32 +38,122 @@ typedef struct {
     uint8_t *pushed_arg; // A call result already on the outgoing argument stack
     uint8_t *packed_sample_lane; // 1 for low, 2 for high, or 0 for ordinary loads
     IrGuardIndex *guards; // branches listed by the value they test, for fast bound lookups
-    int8_t shared_cursor_loop; // 0 unknown, 1 a loop walks several arrays at once, -1 none
+    uint8_t *in_cursor_loop; // 1 for blocks inside a loop walking 3+ near arrays at once
 } IselCtx;
 
 // A loop that walks several near arrays in step can keep their shared offset in X for the whole
 // body, so short lookups inside it should leave X alone
-static void find_shared_cursor_loop(IselCtx *ic)
+static int loop_header_shares_cursor(const IselCtx *ic, uint32_t hdr_id)
 {
-    ic->shared_cursor_loop = -1;
+    const IrFunc *ir = ic->ir;
+    const IrBlock *hdr = ir->blocks[hdr_id];
+    unsigned cursors = 0;
 
-    for (uint32_t bi = 0; bi < ic->ir->block_count; ++bi) {
-        const IrBlock *block = ic->ir->blocks[bi];
-        unsigned cursors = 0;
+    for (uint32_t k = 0; k < hdr->param_count; ++k) {
+        const IrValue *param = &ir->values[hdr->params[k]];
 
-        if (!block->reachable || !block->loop_depth) {
+        cursors += param->type == IR_PTR16 && param->addr_space == AS_NEAR;
+    }
+
+    if (cursors >= 3u) {
+        return 1;
+    }
+
+    // A reduced loop may carry one shared integer offset for 3+ near arrays instead of pointers
+    for (uint32_t k = 0; k < hdr->param_count; ++k) {
+        IrValId idx = hdr->params[k];
+        const IrValue *param = &ir->values[idx];
+        const Symbol *syms[3] = { NULL, NULL, NULL };
+        unsigned sym_count = 0;
+
+        if (!ir_type_is_int(param->type) || ir_type_bytes(param->type) > 2u) {
             continue;
         }
 
-        for (uint32_t k = 0; k < block->param_count; ++k) {
-            const IrValue *param = &ic->ir->values[block->params[k]];
+        for (uint32_t bi = 0; bi < ir->block_count; ++bi) {
+            const IrBlock *b = ir->blocks[bi];
 
-            cursors += param->type == IR_PTR16 && param->addr_space == AS_NEAR;
+            if (!b->reachable || b->loop_depth < hdr->loop_depth) {
+                continue;
+            }
+
+            if (bi != hdr_id && ir->dom_valid && !ir_block_dominates(ir, hdr_id, bi)) {
+                continue;
+            }
+
+            for (const IrInst *inst = b->first; inst; inst = inst->next) {
+                const IrValue *bv;
+                const Symbol *sym;
+                unsigned si;
+
+                if (inst->op != IR_PTR_ADD || inst->op_count != 2u || inst->type != IR_PTR16 ||
+                    inst->u.ptr_add.scale != 1u || inst->ops[1] != idx) {
+                    continue;
+                }
+
+                bv = &ir->values[inst->ops[0]];
+
+                if (bv->is_param || !bv->def_inst || bv->def_inst->op != IR_SYM_ADDR ||
+                    (bv->addr_space != AS_NEAR && bv->addr_space != AS_LORAM) ||
+                    !bv->def_inst->u.sym.sym) {
+                    continue;
+                }
+
+                sym = bv->def_inst->u.sym.sym;
+
+                for (si = 0; si < sym_count; ++si) {
+                    if (syms[si] == sym) {
+                        break;
+                    }
+                }
+
+                if (si == sym_count) {
+                    syms[sym_count++] = sym;
+
+                    if (sym_count >= 3u) {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+static void find_shared_cursor_loop(IselCtx *ic)
+{
+    uint32_t nb = ic->ir->block_count;
+
+    if (!nb) {
+        return;
+    }
+
+    for (uint32_t bi = 0; bi < nb; ++bi) {
+        const IrBlock *hdr = ic->ir->blocks[bi];
+
+        if (!hdr->reachable || !hdr->loop_depth || !loop_header_shares_cursor(ic, bi)) {
+            continue;
         }
 
-        if (cursors >= 3u) {
-            ic->shared_cursor_loop = 1;
-            return;
+        if (!ic->in_cursor_loop) {
+            ic->in_cursor_loop = calloc(nb, 1);
+
+            if (!ic->in_cursor_loop) {
+                return;
+            }
+        }
+
+        for (uint32_t di = 0; di < nb; ++di) {
+            const IrBlock *b = ic->ir->blocks[di];
+
+            if (!b->reachable || b->loop_depth < hdr->loop_depth) {
+                continue;
+            }
+
+            if (di == bi || !ic->ir->dom_valid || ir_block_dominates(ic->ir, bi, di)) {
+                ic->in_cursor_loop[di] = 1u;
+            }
         }
     }
 }
@@ -74,9 +164,9 @@ static int transient_loop_index(const IselCtx *ic, IrValId value, const IrInst *
 {
     const IrValue *v;
 
-    if (!consumer || value == IR_VAL_NONE || value >= ic->ir->value_count ||
+    if (!consumer || !ic->in_cursor_loop || value == IR_VAL_NONE || value >= ic->ir->value_count ||
         (ic->parser && ic->parser->no_loop_index_retention) ||
-        !ic->ir->blocks[consumer->block_id]->loop_depth) {
+        !ic->in_cursor_loop[consumer->block_id]) {
         return 0;
     }
 
@@ -87,7 +177,7 @@ static int transient_loop_index(const IselCtx *ic, IrValId value, const IrInst *
         return 0;
     }
 
-    return ic->shared_cursor_loop > 0;
+    return 1;
 }
 
 // Largest unsigned value a ZIR value can hold in this block, using the branches that guard it
@@ -3088,14 +3178,12 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
             uint32_t umin = (uint32_t)ck->umin;
             uint32_t umax = (uint32_t)ck->umax;
             uint32_t span = umax - umin + 1u;
-            uint32_t max_step = umax > 7u ? 7u : umax;
-            MirBlock *targets[16];
+            uint32_t max_step = umin <= 7u ? (umax > 7u ? 7u : umax) : 0u;
+            MirBlock *targets[9];
             MirBlock *step_bbs[8];
             MirBlock *step8_bb = NULL;
-            MirBlock *done_bb = mir_func_add_block(ic->mf, "sh16_ld_done");
+            MirBlock *done_bb;
             uint32_t tid;
-
-            done_bb->loop_depth = ic->cur->loop_depth;
 
             if (umax == 8u) {
                 step8_bb = mir_func_add_block(ic->mf, "sh16_ld_8");
@@ -3106,6 +3194,10 @@ static void emit_shift16(IselCtx *ic, const IrInst *inst)
                 step_bbs[s] = mir_func_add_block(ic->mf, "sh16_ld_s");
                 step_bbs[s]->loop_depth = ic->cur->loop_depth;
             }
+
+            // Place done_bb last so the 1-shift step falls straight through into it
+            done_bb = mir_func_add_block(ic->mf, "sh16_ld_done");
+            done_bb->loop_depth = ic->cur->loop_depth;
 
             for (uint32_t c = umin; c <= umax; ++c) {
                 if (c == 0u) {
@@ -6315,6 +6407,23 @@ static void emit_load_word_y(IselCtx *ic, IrValId vid)
         return;
     }
 
+    // Rematerialize folded near sym_addr + idx pointer on cold uses
+    if (ic->folded && vid < ic->ir->value_count && ic->folded[vid]) {
+        const IrValue *v = &ic->ir->values[vid];
+        MirOpnd base_sym;
+
+        if (!v->is_param && v->def_inst && v->def_inst->op == IR_PTR_ADD &&
+            v->def_inst->type == IR_PTR16 && v->def_inst->op_count == 2u &&
+            v->def_inst->u.ptr_add.scale == 1u && v->def_inst->u.ptr_add.imm_offset == 0 &&
+            get_sym_imm_opnd(ic, v->def_inst->ops[0], 0, &base_sym)) {
+            emit_load_word_a(ic, v->def_inst->ops[1], 0);
+            mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
+            mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, base_sym);
+            mir_emit(ic->mf, ic->cur, M65_TAY, AM_IMP, MW_A16, mop_none());
+            return;
+        }
+    }
+
     mir_emit_copy(ic->mf, ic->cur, mop_phys(REG_Y), mop_vreg(vreg_w(ic, vid, 0)), MW_A16);
 }
 
@@ -6436,10 +6545,19 @@ static MirInst *emit_tile_mem_op(IselCtx *ic, MirOp op, MirWidthReq wreq,
     }
     case ADDR_TILE_NEAR_PTR: {
         char off_str[16];
+        MirMode mode = tile->is_zp ? AM_DP_X : AM_ABS_X;
+
+        if (tile->prefer_y) {
+            mode = AM_ABS_Y;
+
+            if (!mir_op_mode_valid(op, AM_ABS_Y)) {
+                mir_emit(ic->mf, ic->cur, M65_TYX, AM_IMP, MW_ANY, mop_none());
+                mode = AM_ABS_X;
+            }
+        }
 
         snprintf(off_str, sizeof off_str, "$%04X", (unsigned)(tile->offset + word_off));
-        m = mir_emit(ic->mf, ic->cur, op,
-                     tile->prefer_y ? AM_ABS_Y : (tile->is_zp ? AM_DP_X : AM_ABS_X), wreq,
+        m = mir_emit(ic->mf, ic->cur, op, mode, wreq,
                      mop_sym(off_str, 0, tile->is_zp, 0));
         break;
     }
@@ -14488,6 +14606,7 @@ MirFunc *mir_isel(IrFunc *f, const Parser *p, const IrEmitCallbacks *cb, void *c
     free(ic.byte_only);
     free(ic.pushed_arg);
     free(ic.packed_sample_lane);
+    free(ic.in_cursor_loop);
     ir_guard_index_destroy(ic.guards);
 
     mir_func_rebuild_cfg(ic.mf);

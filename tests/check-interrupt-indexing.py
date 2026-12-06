@@ -159,20 +159,27 @@ def check_selection(text):
     assert 'lda #$80' in body and 'pea $4300' in body, body
     assert '.assert q_bytes + 19 <= $7E2000' in body, body
 
-    # Each case must leave the handler alone: unknown or direct-page symbols, an offset past the object,
-    # and a word read past a byte that low RAM has no room for
+    # Direct-page symbols are mirrored in bank $80 too, so both rewrites still apply
+    zp_known = dict(known, seen=(True, sizes['seen']))
+    zp_body = handler(interrupt_addressing.select(text, zp_known, False, True))
+    assert 'lda #$80' in zp_body and 'pea $4300' in zp_body, zp_body
+
+    # Each case must keep bank $7E, while D=$4300 still applies because a:.loword(sym),x ignores D
     cases = {
         'unknown symbol': (dict(known, seen=None), True),
-        'direct page symbol': (dict(known, seen=(True, sizes['seen'])), True),
         'no slack for wide reads': (known, False),
     }
 
     for label, (records, slack) in cases.items():
         records = {name: record for name, record in records.items() if record}
-        assert handler(interrupt_addressing.select(text, records, False, slack)) == handler(text), label
+        rewritten = handler(interrupt_addressing.select(text, records, False, slack))
+        assert 'lda #$7E' in rewritten and 'lda #$80' not in rewritten, label
+        assert 'pea $4300' in rewritten, label
 
     past = text.replace('a:.loword(q_bank),', 'a:.loword(q_bank+$12),', 1)
-    assert handler(interrupt_addressing.select(past, known, False, True)) == handler(past), 'offset past object'
+    past_body = handler(interrupt_addressing.select(past, known, False, True))
+    assert 'lda #$7E' in past_body and 'lda #$80' not in past_body, 'offset past object'
+    assert 'pea $4300' in past_body, 'offset past object'
 
 
 def check_runtime():

@@ -293,6 +293,12 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
                 char *arg = trim(s + 6);
                 size_t arg_len = strlen(arg);
 
+                if (strchr(arg, ',')) {
+                    fprintf(stderr, "branch layout: unsupported multi-word directive: %s\n", s);
+                    free(scratch);
+                    return 0;
+                }
+
                 line->bytes = 2;
 
                 if (arg_len > 9 && !strncmp(arg, ".loword(", 8) && arg[arg_len - 1] == ')') {
@@ -366,7 +372,7 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
             line->kind = JUMP;
             line->bytes = 3;
 
-            if (p[0] == '(' && p[n - 1] == ')') {
+            if (n >= 2 && p[0] == '(' && p[n - 1] == ')') {
                 line->kind = RAW;
             } else if (n > 9 && !strncmp(p, ".loword(", 8) && p[n - 1] == ')')
                 line->target = copy_text(p + 8, n - 9);

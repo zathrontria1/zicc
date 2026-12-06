@@ -1065,7 +1065,7 @@ static void reuse_near_cursor(IrFunc *f, const LoopInfo *loop, const IrInst *gua
         IrBlock *block = f->blocks[bi];
         IrInst *inst;
 
-        if (!loop->in_loop[bi] && !ir_block_dominates(f, loop->header, bi)) {
+        if (!ir_block_dominates(f, loop->header, bi)) {
             continue;
         }
 
@@ -15376,39 +15376,67 @@ static void remap_block_vals_and_latch(IrBlock *b, const IrValId *val_map,
     }
 }
 
+static int block_has_disallowed_clone_op(const IrBlock *b)
+{
+    for (const IrInst *inst = b->first; inst; inst = inst->next) {
+        if (inst->op == IR_INLINE_ASM || inst->op == IR_VA_START) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 static void mark_arm_region(const IrFunc *f, const LoopInfo *lp, IrBlockId start,
                             uint8_t *arm_id, uint8_t tag, int *overlap)
 {
     uint32_t nb = f->block_count;
-    IrBlockId *stack = malloc((nb ? nb : 1u) * sizeof *stack);
+    IrBlockId *stack;
     uint32_t top = 0;
 
-    if (!stack) {
+    if (!lp->in_loop[start] || start == lp->header || start == lp->latch) {
         return;
     }
 
+    if (arm_id[start] != 0u) {
+        if (arm_id[start] != tag) {
+            *overlap = 1;
+        }
+
+        return;
+    }
+
+    stack = malloc((nb ? nb : 1u) * sizeof *stack);
+
+    if (!stack) {
+        *overlap = 1;
+        return;
+    }
+
+    arm_id[start] = tag;
     stack[top++] = start;
 
     while (top > 0) {
         IrBlockId bid = stack[--top];
         const IrBlock *b = f->blocks[bid];
 
-        if (!lp->in_loop[bid] || bid == lp->header || bid == lp->latch) {
-            continue;
-        }
+        for (uint32_t si = 0; si < b->succ_count; ++si) {
+            IrBlockId succ = b->succs[si];
 
-        if (arm_id[bid] != 0u) {
-            if (arm_id[bid] != tag) {
-                *overlap = 1;
+            if (!lp->in_loop[succ] || succ == lp->header || succ == lp->latch) {
+                continue;
             }
 
-            continue;
-        }
+            if (arm_id[succ] != 0u) {
+                if (arm_id[succ] != tag) {
+                    *overlap = 1;
+                }
 
-        arm_id[bid] = tag;
+                continue;
+            }
 
-        for (uint32_t si = 0; si < b->succ_count; ++si) {
-            stack[top++] = b->succs[si];
+            arm_id[succ] = tag;
+            stack[top++] = succ;
         }
     }
 
@@ -15443,6 +15471,7 @@ static int unswitch_one_loop(IrFunc *f, const LoopInfo *lp)
 
     // 1. Header dispatch unswitching (zero body duplication for disjoint arms of IR_COND_BR or IR_SWITCH)
     if (hdr->inst_count <= 12u && latch->inst_count <= 12u && latch->param_count == 0u &&
+        !block_has_disallowed_clone_op(hdr) && !block_has_disallowed_clone_op(latch) &&
         (hdr->last->op == IR_COND_BR || hdr->last->op == IR_SWITCH)) {
         IrValId disp_v = hdr->last->ops[0];
         int disp_inv = val_defined_outside_loop(f, disp_v, lp->in_loop);
@@ -15464,241 +15493,244 @@ static int unswitch_one_loop(IrFunc *f, const LoopInfo *lp)
         }
 
         if (disp_inv) {
-        IrBlockId arms[64];
-        uint32_t arm_count = 0;
-        int ok = 1;
+            IrBlockId arms[16];
+            uint32_t arm_count = 0;
+            int ok = 1;
 
-        if (hdr->last->op == IR_COND_BR) {
-            IrBlockId t = hdr->last->u.cond_br.true_target;
-            IrBlockId fl = hdr->last->u.cond_br.false_target;
+            if (hdr->last->op == IR_COND_BR) {
+                IrBlockId t = hdr->last->u.cond_br.true_target;
+                IrBlockId fl = hdr->last->u.cond_br.false_target;
 
-            if (lp->in_loop[t] && lp->in_loop[fl] && t != fl &&
-                t != hdr->id && fl != hdr->id && t != latch->id && fl != latch->id &&
-                f->blocks[t]->param_count == 0u && f->blocks[fl]->param_count == 0u) {
-                arms[0] = t;
-                arms[1] = fl;
-                arm_count = 2u;
+                if (lp->in_loop[t] && lp->in_loop[fl] && t != fl &&
+                    t != hdr->id && fl != hdr->id && t != latch->id && fl != latch->id &&
+                    f->blocks[t]->param_count == 0u && f->blocks[fl]->param_count == 0u) {
+                    arms[0] = t;
+                    arms[1] = fl;
+                    arm_count = 2u;
+                } else {
+                    ok = 0;
+                }
             } else {
-                ok = 0;
-            }
-        } else {
-            IrBlockId def = hdr->last->u.sw.default_target;
+                IrBlockId def = hdr->last->u.sw.default_target;
 
-            if (!lp->in_loop[def] || def == hdr->id || def == latch->id ||
-                f->blocks[def]->param_count != 0u) {
-                ok = 0;
-            } else {
-                arms[arm_count++] = def;
+                if (!lp->in_loop[def] || def == hdr->id || def == latch->id ||
+                    f->blocks[def]->param_count != 0u) {
+                    ok = 0;
+                } else {
+                    arms[arm_count++] = def;
 
-                for (uint32_t ci = 0; ci < hdr->last->u.sw.case_count; ++ci) {
-                    IrBlockId tgt = hdr->last->u.sw.cases[ci].target;
-                    uint32_t ai;
+                    for (uint32_t ci = 0; ci < hdr->last->u.sw.case_count; ++ci) {
+                        IrBlockId tgt = hdr->last->u.sw.cases[ci].target;
+                        uint32_t ai;
 
-                    if (!lp->in_loop[tgt] || tgt == hdr->id || tgt == latch->id ||
-                        f->blocks[tgt]->param_count != 0u) {
-                        ok = 0;
-                        break;
-                    }
-
-                    for (ai = 0; ai < arm_count; ++ai) {
-                        if (arms[ai] == tgt) {
-                            break;
-                        }
-                    }
-
-                    if (ai == arm_count) {
-                        if (arm_count >= 16u) {
+                        if (!lp->in_loop[tgt] || tgt == hdr->id || tgt == latch->id ||
+                            f->blocks[tgt]->param_count != 0u) {
                             ok = 0;
                             break;
                         }
 
-                        arms[arm_count++] = tgt;
-                    }
-                }
-            }
-        }
-
-        if (ok && arm_count >= 2u) {
-            uint32_t orig_blks = f->block_count;
-            uint32_t orig_vals = f->value_count;
-            uint8_t *arm_id = calloc(orig_blks, 1);
-            int overlap = 0;
-
-            if (!arm_id) {
-                return 0;
-            }
-
-            for (uint32_t ai = 0; ai < arm_count; ++ai) {
-                mark_arm_region(f, lp, arms[ai], arm_id, (uint8_t)(ai + 1u), &overlap);
-            }
-
-            // Verify no arm jumps directly back to header or uses values defined in another arm
-            if (!overlap) {
-                for (uint32_t bi = 0; bi < orig_blks && !overlap; ++bi) {
-                    if (arm_id[bi] != 0u) {
-                        const IrBlock *b = f->blocks[bi];
-
-                        for (uint32_t si = 0; si < b->succ_count; ++si) {
-                            if (b->succs[si] == hdr->id) {
-                                overlap = 1;
+                        for (ai = 0; ai < arm_count; ++ai) {
+                            if (arms[ai] == tgt) {
                                 break;
                             }
+                        }
+
+                        if (ai == arm_count) {
+                            if (arm_count >= 16u) {
+                                ok = 0;
+                                break;
+                            }
+
+                            arms[arm_count++] = tgt;
                         }
                     }
                 }
             }
 
-            if (!overlap) {
-                IrValId dispatch_val = hdr->last->ops[0];
-                IrOp dispatch_op = hdr->last->op;
-                IrSwitchCase *sw_cases = NULL;
-                uint32_t sw_count = 0;
-                IrBlockId sw_def = IR_BLOCK_NONE;
-                IrBlockId arm_hdrs[16];
-                IrValList pre_args_copy;
+            if (ok && arm_count >= 2u) {
+                uint32_t orig_blks = f->block_count;
+                uint32_t orig_vals = f->value_count;
+                uint8_t *arm_id = calloc(orig_blks, 1);
+                int overlap = 0;
 
-                memset(&pre_args_copy, 0, sizeof pre_args_copy);
-
-                for (uint32_t pi = 0; pi < pre->last->u.br.args.count; ++pi) {
-                    ir_vallist_push(f, &pre_args_copy, pre->last->u.br.args.items[pi]);
+                if (!arm_id) {
+                    return 0;
                 }
 
-                if (dispatch_op == IR_SWITCH) {
-                    sw_count = hdr->last->u.sw.case_count;
-                    sw_def = hdr->last->u.sw.default_target;
-                    sw_cases = malloc((sw_count ? sw_count : 1u) * sizeof *sw_cases);
+                for (uint32_t ai = 0; ai < arm_count; ++ai) {
+                    mark_arm_region(f, lp, arms[ai], arm_id, (uint8_t)(ai + 1u), &overlap);
+                }
 
-                    if (sw_cases && sw_count > 0) {
-                        memcpy(sw_cases, hdr->last->u.sw.cases, sw_count * sizeof *sw_cases);
+                // Verify no arm jumps directly back to header or uses values defined in another arm
+                if (!overlap) {
+                    for (uint32_t bi = 0; bi < orig_blks && !overlap; ++bi) {
+                        if (arm_id[bi] != 0u) {
+                            const IrBlock *b = f->blocks[bi];
+
+                            for (uint32_t si = 0; si < b->succ_count; ++si) {
+                                if (b->succs[si] == hdr->id) {
+                                    overlap = 1;
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Clone (hdr, latch) for each arm >= 1, leaving arm 0 on original (hdr, latch)
-                arm_hdrs[0] = hdr->id;
-
-                // Remove dispatch from hdr temporarily, replace with br arms[0]
-                ir_block_remove(hdr, hdr->last);
-                {
-                    IrInst *br0 = ir_inst_create(f, IR_BR, IR_VOID, AS_NONE);
-
-                    br0->u.br.target = arms[0];
-                    memset(&br0->u.br.args, 0, sizeof br0->u.br.args);
-                    ir_block_append(hdr, br0);
-                }
-
-                for (uint32_t ai = 1u; ai < arm_count; ++ai) {
-                    IrBlock *chdr = ir_func_add_block(f, "unsw_hdr");
-                    IrBlock *clatch = ir_func_add_block(f, "unsw_latch");
-                    IrValId *val_map = malloc(orig_vals * sizeof *val_map);
-                    IrBlockId *blk_map = malloc(orig_blks * sizeof *blk_map);
+                if (!overlap) {
+                    IrValId dispatch_val = hdr->last->ops[0];
+                    IrOp dispatch_op = hdr->last->op;
+                    IrSwitchCase *sw_cases = NULL;
+                    uint32_t sw_count = 0;
+                    IrBlockId arm_hdrs[16];
+                    IrValList pre_args_copy;
+                    IrValId *val_map = malloc((orig_vals ? orig_vals : 1u) * sizeof *val_map);
+                    IrBlockId *blk_map = malloc((orig_blks ? orig_blks : 1u) * sizeof *blk_map);
 
                     if (!val_map || !blk_map) {
                         free(val_map);
                         free(blk_map);
-                        free(sw_cases);
                         free(arm_id);
                         return 0;
                     }
 
-                    for (uint32_t vi = 0; vi < orig_vals; ++vi) {
-                        val_map[vi] = IR_VAL_NONE;
-                    }
+                    if (dispatch_op == IR_SWITCH) {
+                        sw_count = hdr->last->u.sw.case_count;
+                        sw_cases = malloc((sw_count ? sw_count : 1u) * sizeof *sw_cases);
 
-                    for (uint32_t bi = 0; bi < orig_blks; ++bi) {
-                        blk_map[bi] = IR_BLOCK_NONE;
-                    }
+                        if (!sw_cases) {
+                            free(val_map);
+                            free(blk_map);
+                            free(arm_id);
+                            return 0;
+                        }
 
-                    blk_map[hdr->id] = chdr->id;
-                    blk_map[latch->id] = clatch->id;
-
-                    for (uint32_t pi = 0; pi < hdr->param_count; ++pi) {
-                        IrValId op = hdr->params[pi];
-                        IrValId np = ir_block_add_param(f, chdr, f->values[op].type, f->values[op].addr_space);
-
-                        val_map[op] = np;
-                    }
-
-                    clone_block_insts_unswitch(f, hdr, chdr, val_map, orig_vals, blk_map, orig_blks);
-                    chdr->last->u.br.target = arms[ai];
-                    clone_block_insts_unswitch(f, latch, clatch, val_map, orig_vals, blk_map, orig_blks);
-
-                    for (uint32_t bi = 0; bi < orig_blks; ++bi) {
-                        if (arm_id[bi] == (uint8_t)(ai + 1u)) {
-                            remap_block_vals_and_latch(f->blocks[bi], val_map, orig_vals,
-                                                       latch->id, clatch->id);
+                        if (sw_count > 0) {
+                            memcpy(sw_cases, hdr->last->u.sw.cases, sw_count * sizeof *sw_cases);
                         }
                     }
 
-                    arm_hdrs[ai] = chdr->id;
-                    free(val_map);
-                    free(blk_map);
-                }
+                    memset(&pre_args_copy, 0, sizeof pre_args_copy);
 
-                // Rewrite preheader terminator to dispatch before entering the specialized loop
-                ir_block_remove(pre, pre->last);
-
-                if (dispatch_op == IR_COND_BR) {
-                    IrInst *cbr = ir_inst_create(f, IR_COND_BR, IR_VOID, AS_NONE);
-
-                    cbr->ops[0] = dispatch_val;
-                    cbr->op_count = 1u;
-                    cbr->u.cond_br.true_target = arm_hdrs[0];
-                    cbr->u.cond_br.false_target = arm_hdrs[1];
-                    memset(&cbr->u.cond_br.true_args, 0, sizeof cbr->u.cond_br.true_args);
-                    memset(&cbr->u.cond_br.false_args, 0, sizeof cbr->u.cond_br.false_args);
-
-                    for (uint32_t pi = 0; pi < pre_args_copy.count; ++pi) {
-                        ir_vallist_push(f, &cbr->u.cond_br.true_args, pre_args_copy.items[pi]);
-                        ir_vallist_push(f, &cbr->u.cond_br.false_args, pre_args_copy.items[pi]);
+                    for (uint32_t pi = 0; pi < pre->last->u.br.args.count; ++pi) {
+                        ir_vallist_push(f, &pre_args_copy, pre->last->u.br.args.items[pi]);
                     }
 
-                    ir_block_append(pre, cbr);
-                } else {
-                    IrBlockId entry_blks[16];
-                    IrInst *sw;
+                    // Clone (hdr, latch) for each arm >= 1, leaving arm 0 on original (hdr, latch)
+                    arm_hdrs[0] = hdr->id;
 
-                    for (uint32_t ai = 0; ai < arm_count; ++ai) {
-                        IrBlock *eb = ir_func_add_block(f, "unsw_pre");
-                        IrInst *ebr = ir_inst_create(f, IR_BR, IR_VOID, AS_NONE);
+                    // Remove dispatch from hdr temporarily, replace with br arms[0]
+                    ir_block_remove(hdr, hdr->last);
+                    {
+                        IrInst *br0 = ir_inst_create(f, IR_BR, IR_VOID, AS_NONE);
 
-                        ebr->u.br.target = arm_hdrs[ai];
-                        memset(&ebr->u.br.args, 0, sizeof ebr->u.br.args);
+                        br0->u.br.target = arms[0];
+                        memset(&br0->u.br.args, 0, sizeof br0->u.br.args);
+                        ir_block_append(hdr, br0);
+                    }
 
-                        for (uint32_t pi = 0; pi < pre_args_copy.count; ++pi) {
-                            ir_vallist_push(f, &ebr->u.br.args, pre_args_copy.items[pi]);
+                    for (uint32_t ai = 1u; ai < arm_count; ++ai) {
+                        IrBlock *chdr = ir_func_add_block(f, "unsw_hdr");
+                        IrBlock *clatch = ir_func_add_block(f, "unsw_latch");
+
+                        for (uint32_t vi = 0; vi < orig_vals; ++vi) {
+                            val_map[vi] = IR_VAL_NONE;
                         }
 
-                        ir_block_append(eb, ebr);
-                        entry_blks[ai] = eb->id;
-                    }
+                        for (uint32_t bi = 0; bi < orig_blks; ++bi) {
+                            blk_map[bi] = IR_BLOCK_NONE;
+                        }
 
-                    sw = ir_build_switch(f, pre, dispatch_val, entry_blks[0]);
+                        blk_map[hdr->id] = chdr->id;
+                        blk_map[latch->id] = clatch->id;
 
-                    for (uint32_t ci = 0; ci < sw_count; ++ci) {
-                        IrBlockId tgt = entry_blks[0];
+                        for (uint32_t pi = 0; pi < hdr->param_count; ++pi) {
+                            IrValId op = hdr->params[pi];
+                            IrValId np = ir_block_add_param(f, chdr, f->values[op].type, f->values[op].addr_space);
 
-                        for (uint32_t ai = 0; ai < arm_count; ++ai) {
-                            if (arms[ai] == sw_cases[ci].target) {
-                                tgt = entry_blks[ai];
-                                break;
+                            val_map[op] = np;
+                        }
+
+                        clone_block_insts_unswitch(f, hdr, chdr, val_map, orig_vals, blk_map, orig_blks);
+                        chdr->last->u.br.target = arms[ai];
+                        clone_block_insts_unswitch(f, latch, clatch, val_map, orig_vals, blk_map, orig_blks);
+
+                        for (uint32_t bi = 0; bi < orig_blks; ++bi) {
+                            if (arm_id[bi] == (uint8_t)(ai + 1u)) {
+                                remap_block_vals_and_latch(f->blocks[bi], val_map, orig_vals,
+                                                           latch->id, clatch->id);
                             }
                         }
 
-                        ir_switch_add_case(f, sw, sw_cases[ci].value, tgt);
+                        arm_hdrs[ai] = chdr->id;
                     }
 
-                    (void)sw_def;
+                    free(val_map);
+                    free(blk_map);
+
+                    // Rewrite preheader terminator to dispatch before entering the specialized loop
+                    ir_block_remove(pre, pre->last);
+
+                    if (dispatch_op == IR_COND_BR) {
+                        IrInst *cbr = ir_inst_create(f, IR_COND_BR, IR_VOID, AS_NONE);
+
+                        cbr->ops[0] = dispatch_val;
+                        cbr->op_count = 1u;
+                        cbr->u.cond_br.true_target = arm_hdrs[0];
+                        cbr->u.cond_br.false_target = arm_hdrs[1];
+                        memset(&cbr->u.cond_br.true_args, 0, sizeof cbr->u.cond_br.true_args);
+                        memset(&cbr->u.cond_br.false_args, 0, sizeof cbr->u.cond_br.false_args);
+
+                        for (uint32_t pi = 0; pi < pre_args_copy.count; ++pi) {
+                            ir_vallist_push(f, &cbr->u.cond_br.true_args, pre_args_copy.items[pi]);
+                            ir_vallist_push(f, &cbr->u.cond_br.false_args, pre_args_copy.items[pi]);
+                        }
+
+                        ir_block_append(pre, cbr);
+                    } else {
+                        IrBlockId entry_blks[16];
+                        IrInst *sw;
+
+                        for (uint32_t ai = 0; ai < arm_count; ++ai) {
+                            IrBlock *eb = ir_func_add_block(f, "unsw_pre");
+                            IrInst *ebr = ir_inst_create(f, IR_BR, IR_VOID, AS_NONE);
+
+                            ebr->u.br.target = arm_hdrs[ai];
+                            memset(&ebr->u.br.args, 0, sizeof ebr->u.br.args);
+
+                            for (uint32_t pi = 0; pi < pre_args_copy.count; ++pi) {
+                                ir_vallist_push(f, &ebr->u.br.args, pre_args_copy.items[pi]);
+                            }
+
+                            ir_block_append(eb, ebr);
+                            entry_blks[ai] = eb->id;
+                        }
+
+                        sw = ir_build_switch(f, pre, dispatch_val, entry_blks[0]);
+
+                        for (uint32_t ci = 0; ci < sw_count; ++ci) {
+                            IrBlockId tgt = entry_blks[0];
+
+                            for (uint32_t ai = 0; ai < arm_count; ++ai) {
+                                if (arms[ai] == sw_cases[ci].target) {
+                                    tgt = entry_blks[ai];
+                                    break;
+                                }
+                            }
+
+                            ir_switch_add_case(f, sw, sw_cases[ci].value, tgt);
+                        }
+                    }
+
+                    free(sw_cases);
+                    free(arm_id);
+                    f->cfg_valid = 0;
+                    f->dom_valid = 0;
+                    return 1;
                 }
 
-                free(sw_cases);
                 free(arm_id);
-                f->cfg_valid = 0;
-                f->dom_valid = 0;
-                return 1;
             }
-
-            free(arm_id);
-        }
         }
     }
 
