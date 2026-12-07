@@ -11821,20 +11821,93 @@ static void hoist_loop_carry_clear(MirFunc *mf)
     }
 }
 
-// ldx z:s; ...; ldx z:s  ->  ldx z:s; ..., when nothing between changes X or scratch memory
+// Stores to scratch slots that nothing reads afterwards, as left once their reloads are gone
+static void drop_dead_dp_stores(MirFunc *mf)
+{
+    MirLiveInfo li;
+
+    compute_liveness(mf, &li);
+
+    for (uint32_t bi = 0; bi < mf->block_count; ++bi) {
+        MirBlock *block = mf->blocks[bi];
+        uint64_t live = li.dp_out[bi];
+
+        for (MirInst *inst = block->last; inst;) {
+            MirInst *prev = inst->prev;
+            uint64_t defs;
+            uint64_t uses;
+            uint32_t d;
+            uint32_t u;
+
+            if (mir_op_is_branch(inst->op) && inst->src.kind == MOP_LABEL && inst->src.label_block < mf->block_count) {
+                live |= li.dp_in[inst->src.label_block];
+            } else {
+                uint32_t live_regs = 0;
+
+                merge_jtab_liveness(mf, &li, inst, &live_regs, &live, NULL);
+            }
+
+            inst_liveness_du(mf, inst, &d, &u);
+            dp_liveness_bytes(inst, d, u, &defs, &uses);
+
+            if (inst->mode == AM_DP && defs && !(defs & live) &&
+                (inst->op == M65_STA || inst->op == M65_STX || inst->op == M65_STY || inst->op == M65_STZ) &&
+                inst_can_delete_if_dead(mf, inst)) {
+                mir_block_remove(block, inst);
+            } else {
+                live = (live & ~defs) | uses;
+            }
+
+            inst = prev;
+        }
+    }
+
+    free_liveness(&li);
+}
+
+// ldx z:s; ...; ldx z:s  ->  ldx z:s; ..., when nothing between changes X or scratch memory. A word lda or sta
+// of z:s leaves A holding s, and tax or tay passes that on, so sta z:s; tax; ...; ldx z:s drops the reload too
 static void drop_repeated_index_reloads(MirFunc *mf)
 {
     MirLiveInfo li = {0};
     int have_liveness = 0;
+    int removed = 0;
 
     for (uint32_t bi = 0; bi < mf->block_count; ++bi) {
         MirBlock *block = mf->blocks[bi];
         const MirInst *held[2] = {NULL, NULL}; // scratch slot each of X and Y holds
+        const MirInst *held_a = NULL; // scratch slot the whole 16-bit A holds
 
         for (MirInst *inst = block->first; inst;) {
             MirInst *next = inst->next;
             int is_x = inst->op == M65_LDX || inst->op == M65_STX;
             int index = is_x ? 0 : 1;
+
+            if ((inst->op == M65_LDA || inst->op == M65_STA) && !inst->is_volatile && inst->mode == AM_DP &&
+                inst->src.kind == MOP_DP_SLOT && inst->width_req == MW_A16) {
+                // A store may overwrite the slot either index register holds
+                if (inst->op == M65_STA) {
+                    held[0] = NULL;
+                    held[1] = NULL;
+                }
+
+                held_a = inst;
+                inst = next;
+                continue;
+            }
+
+            // With 16-bit index registers, tax and tay copy all of C whatever the accumulator width
+            if (inst->op == M65_TAX || inst->op == M65_TAY) {
+                held[inst->op == M65_TAX ? 0 : 1] = held_a;
+                inst = next;
+                continue;
+            }
+
+            if ((inst->op == M65_TXA || inst->op == M65_TYA) && inst->width_req == MW_A16) {
+                held_a = held[inst->op == M65_TXA ? 0 : 1];
+                inst = next;
+                continue;
+            }
 
             if ((is_x || inst->op == M65_LDY || inst->op == M65_STY) && !inst->is_volatile &&
                 inst->mode == AM_DP && inst->src.kind == MOP_DP_SLOT) {
@@ -11851,14 +11924,16 @@ static void drop_repeated_index_reloads(MirFunc *mf)
                         mir_block_remove(block, inst);
                         free_liveness(&li);
                         have_liveness = 0;
+                        removed = 1;
                         inst = next;
                         continue;
                     }
                 }
 
-                // A store may overwrite the slot the other register holds
+                // A store may overwrite the slot the other register or A holds
                 if (inst->op == M65_STX || inst->op == M65_STY) {
                     held[1 - index] = NULL;
+                    held_a = NULL;
                 }
 
                 held[index] = inst;
@@ -11871,6 +11946,11 @@ static void drop_repeated_index_reloads(MirFunc *mf)
                 ((inst->defs | inst->clobbers) & MR_ALL_DP)) {
                 held[0] = NULL;
                 held[1] = NULL;
+                held_a = NULL;
+            }
+
+            if ((inst->defs | inst->clobbers) & MR_A_ALL) {
+                held_a = NULL;
             }
 
             if ((inst->defs | inst->clobbers) & MR_X) {
@@ -11887,6 +11967,10 @@ static void drop_repeated_index_reloads(MirFunc *mf)
 
     if (have_liveness) {
         free_liveness(&li);
+    }
+
+    if (removed) {
+        drop_dead_dp_stores(mf);
     }
 }
 

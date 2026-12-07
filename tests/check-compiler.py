@@ -670,6 +670,7 @@ PARTS = [
     ('ring-queue', 120),
     ('next-cell', 120),
     ('shared-loop-index', 120),
+    ('copied-index-reload', 120),
     ('guarded-move', 120),
     ('hit-flag', 120),
     ('call-sites', 120),
