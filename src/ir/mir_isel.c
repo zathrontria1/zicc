@@ -5588,9 +5588,11 @@ static int sym_is_u16_bounded_array(const IselCtx *ic, const IrInst *sym_inst, I
 // In C a load or store through an address made from a declared object must land inside that
 // object, and a near object never runs past the end of its bank, so absolute indexed addressing
 // off the symbol cannot carry into the wrong bank. Pointers of unknown origin keep wrapping
+#define NEAR_RAM_LOWEST 0x0100u // Every linker configuration starts near RAM at $7E0100 or later
+
 static int sym_access_stays_in_object(const IselCtx *ic, const IrInst *sym, IrValId idx,
-                                      int64_t total, uint32_t access_bytes, const IrInst *access,
-                                      IrValId *out_narrow_idx)
+                                      int64_t total, int exact_offsets, uint32_t access_bytes,
+                                      const IrInst *access, IrValId *out_narrow_idx)
 {
     const Symbol *s;
     const IrValue *iv;
@@ -5618,8 +5620,23 @@ static int sym_access_stays_in_object(const IselCtx *ic, const IrInst *sym, IrVa
 
     size = ast_type_width(ic->parser, s->type);
 
-    // The fixed part of the address must already be inside the object
-    if (size == 0u || size > 0xFFFFu || total < 0 || total + (int64_t)access_bytes > (int64_t)size) {
+    if (size == 0u || size > 0xFFFFu) {
+        return 0;
+    }
+
+    if (total < 0) {
+        // a[i - k] may step back from the symbol: near objects start at or after NEAR_RAM_LOWEST, so
+        // the operand itself cannot wrap. An index sum that wraps below zero would land at least
+        // 64K - k into the object, past the end of any object small enough, so that wrap is undefined
+        // The scaled index then reaches at most size - total, which must fit in X
+        if (total < -(int64_t)NEAR_RAM_LOWEST || ic->ir->is_interrupt || (int64_t)size - total > 0xFFFF ||
+            (!exact_offsets && (int64_t)size >= 65536 + total + (int64_t)access_bytes)) {
+            return 0;
+        }
+    } else if (!exact_offsets || total + (int64_t)access_bytes > (int64_t)size) {
+        // The fixed part of the address must already be inside the object, and only C pointer
+        // arithmetic may move into the operand, not a constant taken out of an index sum such as
+        // (uint16_t)(k + 1000) that wraps at 64K
         return 0;
     }
 
@@ -5777,16 +5794,87 @@ static int near_ptr_dereferenced_in_block(const IrBlock *block, const IrInst *st
         }
     }
 
-    // A non-volatile dereference later in the same block also proves the pointer stays in bank $7E
-    if (stop) {
-        for (const IrInst *inst = stop->next; inst; inst = inst->next) {
-            if (inst->op == IR_CALL || inst->op == IR_INLINE_ASM) {
-                break;
-            }
+    return 0;
+}
 
-            if ((inst->op == IR_LOAD || inst->op == IR_STORE) &&
-                (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
-                break;
+// A call, inline assembly or volatile access might not hand control on to a later dereference
+static int near_ptr_proof_barrier(const IrInst *inst)
+{
+    if (inst->op == IR_CALL || inst->op == IR_INLINE_ASM) {
+        return 1;
+    }
+
+    return (inst->op == IR_LOAD || inst->op == IR_STORE) &&
+           (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO));
+}
+
+// Whether block has nothing that could stop control from reaching its end
+static int near_ptr_block_passes_through(const IrBlock *block)
+{
+    for (const IrInst *inst = block->first; inst; inst = inst->next) {
+        if (near_ptr_proof_barrier(inst)) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// The block every path from block's end goes on to, through a straight branch or the diamond an
+// if statement without else leaves, or IR_BLOCK_NONE
+static IrBlockId near_ptr_next_certain_block(const IrFunc *f, const IrBlock *block)
+{
+    const IrInst *term = block->last;
+
+    if (!term) {
+        return IR_BLOCK_NONE;
+    }
+
+    if (term->op == IR_BR) {
+        return term->u.br.target;
+    }
+
+    if (term->op == IR_COND_BR) {
+        IrBlockId targets[2] = { term->u.cond_br.true_target, term->u.cond_br.false_target };
+
+        for (unsigned side = 0u; side < 2u; ++side) {
+            IrBlockId arm = targets[side];
+            IrBlockId join = targets[side ^ 1u];
+            const IrBlock *arm_block = arm < f->block_count ? f->blocks[arm] : NULL;
+
+            // The arm must fall through to the other target without stopping on the way
+            if (arm_block && arm_block->last && arm_block->last->op == IR_BR &&
+                arm_block->last->u.br.target == join && near_ptr_block_passes_through(arm_block)) {
+                return join;
+            }
+        }
+    }
+
+    return IR_BLOCK_NONE;
+}
+
+// A non-volatile dereference that control always reaches after stop also proves the pointer stays
+// in bank $7E. The walk follows the later blocks every path passes through, and stops before base
+// is defined again, so the dereference uses the same pointer value
+static int near_ptr_dereferenced_after(const IrFunc *f, const IrInst *stop, IrValId base,
+                                       int require_declared_array)
+{
+    const IrValue *v = &f->values[base];
+    IrBlockId def_block = v->is_param ? v->def_block :
+                          (v->def_inst ? v->def_inst->block_id : IR_BLOCK_NONE);
+    const IrBlock *block = f->blocks[stop->block_id];
+    const IrInst *inst = stop->next;
+
+    if (def_block == IR_BLOCK_NONE) {
+        return 0;
+    }
+
+    for (unsigned steps = 0u; steps < 8u; ++steps) {
+        IrBlockId next;
+
+        for (; inst; inst = inst->next) {
+            if (near_ptr_proof_barrier(inst)) {
+                return 0;
             }
 
             if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->ops[0] == base &&
@@ -5794,6 +5882,15 @@ static int near_ptr_dereferenced_in_block(const IrBlock *block, const IrInst *st
                 return 1;
             }
         }
+
+        next = near_ptr_next_certain_block(f, block);
+
+        if (next == IR_BLOCK_NONE || next >= f->block_count || next == def_block || !f->blocks[next]) {
+            return 0;
+        }
+
+        block = f->blocks[next];
+        inst = block->first;
     }
 
     return 0;
@@ -5810,7 +5907,8 @@ static int near_ptr_dereferenced_before(const IrFunc *f, const IrInst *consumer,
 
     block = f->blocks[consumer->block_id];
 
-    if (near_ptr_dereferenced_in_block(block, consumer, base, require_declared_array)) {
+    if (near_ptr_dereferenced_in_block(block, consumer, base, require_declared_array) ||
+        near_ptr_dereferenced_after(f, consumer, base, require_declared_array)) {
         return 1;
     }
 
@@ -6150,11 +6248,16 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
                 }
             }
 
-            if (!is_far && !in_object && exact_offsets &&
-                sym_access_stays_in_object(ic, sym, pa->ops[1], total, access_bytes, access,
-                                           &object_idx)) {
+            if (!is_far && !in_object &&
+                sym_access_stays_in_object(ic, sym, pa->ops[1], total, exact_offsets, access_bytes,
+                                           access, &object_idx)) {
                 in_object = 1;
                 object_bound = 1;
+
+                // A step back from the symbol is proved by the same object bound
+                if (total < 0) {
+                    off_ok = 1;
+                }
             }
 
             if (widened_symbol && total + access_bytes >
