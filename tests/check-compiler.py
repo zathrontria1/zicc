@@ -646,6 +646,7 @@ PARTS = [
     ('multi-errors', 60),
     ('void-values', 60),
     ('embed', 60),
+    ('include-search', 60),
     ('banked-rom', 600),
     ('volatile', 120),
     ('scalar-values', 600),

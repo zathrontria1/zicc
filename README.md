@@ -25,7 +25,9 @@ make
 
 This builds `bin/zicc.exe`, `bin/romtool.exe`, `bin/libc.a`, and the target
 headers in `bin/include/`. The compiler finds these headers beside its
-executable. Use `-I` to select a different header directory. Intermediate
+executable. Use `-I` to select a different header directory. Quoted
+`#include` and `#embed` names search the including file's folder, then each
+`-iquote` folder in order, then the header directory. Intermediate
 files and the tools used by the repository's ROM builder stay in `build/`.
 
 Pass `samples` to build the sample ROMs.

@@ -92,8 +92,9 @@ Explicit LoROM images use `$7FC0` metadata.
 Supported directives, search rules and parameter behavior are documented under
 [binary assets with `#embed`](../operations.md#binary-assets-with-embed).
 
-- The driver supplies the repository include directory through `-I`; there is
-  no separate embed search-path option.
+- The driver supplies the repository include directory through `-I`. Pass
+  `--compiler-flag=-iquote --compiler-flag=DIR` to add a folder that quoted
+  `#include` and `#embed` names search after the including file's own.
 - Outer global array dimensions can be inferred from nonempty numeric
   initializers, including embedded bytes.
 - Const embedded objects become independent ROM placement units. Writable

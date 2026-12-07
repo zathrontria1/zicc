@@ -722,7 +722,7 @@ const unsigned char tiles[] = {
 ```
 
 - Resource names can be macro-generated. Quoted resource names search relative to the containing source/header, then
-  `-I`; angle names search `-I`. Absolute paths are accepted.
+  each `-iquote` folder, then `-I`; angle names search `-I`. Absolute paths are accepted.
 - Files contribute 8-bit binary values, without character conversion or an
   implicit terminator. Use them in supported numeric global initializers.
 - `limit`, `prefix`, `suffix`, `if_empty` and their `__name__` spellings work.

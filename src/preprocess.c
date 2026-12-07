@@ -80,6 +80,15 @@ void preprocess_set_error_handler(void (*handler)(void))
     pp_error_handler = handler;
 }
 
+static const char *const *quote_directories; // -iquote folders, searched after the includer's own
+static unsigned quote_directory_count;
+
+void preprocess_set_quote_directories(const char *const *directories, unsigned count)
+{
+    quote_directories = directories;
+    quote_directory_count = count;
+}
+
 static void pp_abort(void)
 {
     if (pp_error_handler)
@@ -1568,6 +1577,62 @@ static void record_dependency(Preprocessor *pp, const char *path, int found)
         fprintf(pp->dependencies, "%c %s\n", found ? '+' : '-', path);
 }
 
+// Joins a folder and a name; a NULL folder keeps the bare name
+static void join_path(Preprocessor *pp, char *joined, size_t capacity, const char *directory,
+                      int directory_length, const char *name)
+{
+    int n;
+
+    if (directory)
+        n = snprintf(joined, capacity, "%.*s/%s", directory_length, directory, name);
+    else
+        n = snprintf(joined, capacity, "%s", name);
+
+    if (n < 0 || (size_t)n >= capacity)
+        fail(pp, "include path too long");
+}
+
+static int readable(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+
+    if (!f)
+        return 0;
+
+    fclose(f);
+    return 1;
+}
+
+// A quoted header is looked for beside the includer, then in each -iquote folder, then in the
+// system folder; misses are recorded so a header added there later invalidates cached compiles
+static void find_quoted_header(Preprocessor *pp, char *joined, size_t capacity, const char *includer,
+                               const char *name)
+{
+    const char *slash = strrchr(includer, '/'), *backslash = strrchr(includer, '\\');
+    unsigned i;
+
+    if (!slash || (backslash && backslash > slash))
+        slash = backslash;
+
+    join_path(pp, joined, capacity, slash ? includer : NULL, slash ? (int)(slash - includer) : 0, name);
+
+    if (readable(joined))
+        return;
+
+    record_dependency(pp, joined, 0);
+
+    for (i = 0; i < quote_directory_count; ++i) {
+        join_path(pp, joined, capacity, quote_directories[i], (int)strlen(quote_directories[i]), name);
+
+        if (readable(joined))
+            return;
+
+        record_dependency(pp, joined, 0);
+    }
+
+    join_path(pp, joined, capacity, pp->include_dir, (int)strlen(pp->include_dir), name);
+}
+
 static FILE *resource_file(Preprocessor *pp, Embed *e, const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -1588,6 +1653,7 @@ static FILE *open_embed(Preprocessor *pp, Embed *e)
     int n;
     FILE *f;
     const char *name = e->name.data;
+    unsigned i;
 
     if (name[0] == '/' || name[0] == '\\' || (strlen(name) > 1 && name[1] == ':'))
         return resource_file(pp, e, name);
@@ -1609,6 +1675,18 @@ static FILE *open_embed(Preprocessor *pp, Embed *e)
 
         if (f)
             return f;
+
+        for (i = 0; i < quote_directory_count; ++i) {
+            n = snprintf(joined, sizeof joined, "%s/%s", quote_directories[i], name);
+
+            if (n < 0 || (size_t)n >= sizeof joined)
+                fail(pp, "embed path too long");
+
+            f = resource_file(pp, e, joined);
+
+            if (f)
+                return f;
+        }
     }
 
     n = snprintf(joined, sizeof joined, "%s/%s", pp->include_dir, name);
@@ -2079,7 +2157,6 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                 Text target = {0};
                 char joined[2048];
                 size_t i, first = 2;
-                int n;
 
                 if (ts.count > 2 && ts.items[2].text[0] != '"' && !equal(&ts.items[2], "<")) {
                     Tokens operand = {0};
@@ -2108,22 +2185,10 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                     fail(pp, "empty header name");
 
                 if (equal(&ts.items[first], "<"))
-                    n = snprintf(joined, sizeof joined, "%s/%s", pp->include_dir, target.data);
-                else {
-                    const char *slash = strrchr(path, '/'), *backslash = strrchr(path, '\\');
-
-                    if (!slash || (backslash && backslash > slash))
-                        slash = backslash;
-
-                    if (slash)
-                        n = snprintf(joined, sizeof joined, "%.*s/%s", (int)(slash - path), path,
-                                     target.data);
-                    else
-                        n = snprintf(joined, sizeof joined, "%s", target.data);
-                }
-
-                if (n < 0 || (size_t)n >= sizeof joined)
-                    fail(pp, "include path too long");
+                    join_path(pp, joined, sizeof joined, pp->include_dir,
+                              (int)strlen(pp->include_dir), target.data);
+                else
+                    find_quoted_header(pp, joined, sizeof joined, path, target.data);
 
                 free(target.data);
                 file(pp, joined, depth + 1);

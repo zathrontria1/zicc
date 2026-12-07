@@ -2036,6 +2036,8 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
     unsigned lto_units_count = 0;
     char packaged_include[2048];
     const char *include_directory = NULL, *dependency_path = NULL;
+    const char *quote_directories[16]; // -iquote folders, in search order
+    unsigned quote_directory_count = 0;
     FILE *dependencies = NULL;
     int opt_level = 3; // default matches full single-file optimizations
     int opt_overrides[sizeof opt_toggle_specs / sizeof opt_toggle_specs[0]];
@@ -2047,7 +2049,8 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
     }
 
     if (argc < 4 || strcmp(argv[2], "-o")) {
-        fputs("usage: zicc input.c -o output.s [-I include-directory] [--dependencies file] "
+        fputs("usage: zicc input.c -o output.s [-I include-directory] [-iquote directory] "
+              "[--dependencies file] "
               "[-O0|-O1|-O2|-O3|-O4] [--loop-unroll=off|full|all] [--lut-synthesis=off|small|all] "
               "[--no-lut-synthesis] [--binary64] [--large-rom-objects] [--c89-keywords] "
               "[--no-strength-reduction] [--no-indexed-dpage] [--no-direct-dpage] "
@@ -2070,7 +2073,14 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
     for (i = 4; i < (unsigned)argc; ++i) {
         if (!strcmp(argv[i], "-I") && i + 1 < (unsigned)argc)
             include_directory = argv[++i];
-        else if (!strcmp(argv[i], "--dependencies") && i + 1 < (unsigned)argc)
+        else if (!strcmp(argv[i], "-iquote") && i + 1 < (unsigned)argc) {
+            if (quote_directory_count == sizeof quote_directories / sizeof quote_directories[0]) {
+                fputs("zicc: too many -iquote directories\n", stderr);
+                return EXIT_FAILURE;
+            }
+
+            quote_directories[quote_directory_count++] = argv[++i];
+        } else if (!strcmp(argv[i], "--dependencies") && i + 1 < (unsigned)argc)
             dependency_path = argv[++i];
         else if (!strcmp(argv[i], "--long-calls") && i + 1 < (unsigned)argc)
             p->long_calls = argv[++i];
@@ -2160,6 +2170,9 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
     if (!include_directory)
         include_directory =
             default_include_directory(argv[0], packaged_include, sizeof packaged_include);
+
+    // Set on every run, since batch jobs share this process
+    preprocess_set_quote_directories(quote_directories, quote_directory_count);
 
     if (dependency_path) {
         dependencies = fopen(dependency_path, "wb");
