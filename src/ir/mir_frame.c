@@ -75,6 +75,109 @@ static int entry_block_uses_a(const MirFunc *mf, const MirBlock *entry)
     return entry->id != 0u;
 }
 
+// Check whether one flag bit (N, Z, C or V) can be read before being overwritten from a block's entry
+static int flag_live_at_block_entry(const MirFunc *mf, uint32_t start_bid, uint32_t flag)
+{
+    uint8_t *seen;
+    uint32_t *stack;
+    uint32_t sp = 0;
+    int live = 0;
+
+    if (start_bid >= mf->block_count) {
+        return 1;
+    }
+
+    seen = calloc(mf->block_count, sizeof *seen);
+    stack = malloc(mf->block_count * sizeof *stack);
+
+    if (!seen || !stack) {
+        free(seen);
+        free(stack);
+        return 1;
+    }
+
+    seen[start_bid] = 1;
+    stack[sp++] = start_bid;
+
+    while (sp > 0u && !live) {
+        uint32_t bid = stack[--sp];
+        const MirBlock *b = mf->blocks[bid];
+        const MirInst *inst;
+        int killed = 0;
+
+        for (inst = b->first; inst; inst = inst->next) {
+            if ((inst->uses & flag) != 0u || inst->op == MP_RAW) {
+                live = 1;
+                break;
+            }
+
+            if (((inst->defs | inst->clobbers) & flag) != 0u ||
+                inst->op == M65_RTS || inst->op == M65_RTL || inst->op == M65_RTI ||
+                inst->op == MP_UNREACHABLE) {
+                killed = 1;
+                break;
+            }
+
+            if ((mir_op_is_branch(inst->op) || inst->op == M65_BRL) &&
+                inst->src.kind == MOP_LABEL && inst->src.label_block < mf->block_count) {
+                uint32_t sid = inst->src.label_block;
+
+                if (!seen[sid]) {
+                    seen[sid] = 1;
+                    stack[sp++] = sid;
+                }
+
+                if (mir_op_is_terminator(inst->op)) {
+                    killed = 1;
+                    break;
+                }
+            } else if (inst->op == M65_JMP && inst->mode == AM_IND_ABS_X &&
+                       inst->src.kind == MOP_IMM &&
+                       (uint32_t)inst->src.imm < mf->jump_table_count) {
+                const MirJumpTable *jt = &mf->jump_tables[inst->src.imm];
+
+                for (uint32_t ei = 0; ei < jt->count; ++ei) {
+                    uint32_t sid = jt->targets[ei]->id;
+
+                    if (sid < mf->block_count && !seen[sid]) {
+                        seen[sid] = 1;
+                        stack[sp++] = sid;
+                    }
+                }
+
+                killed = 1;
+                break;
+            } else if (mir_op_is_terminator(inst->op)) {
+                live = 1;
+                break;
+            }
+        }
+
+        if (!live && !killed && bid + 1u < mf->block_count && !seen[bid + 1u]) {
+            seen[bid + 1u] = 1;
+            stack[sp++] = bid + 1u;
+        }
+    }
+
+    free(seen);
+    free(stack);
+    return live;
+}
+
+// Check each requested flag bit separately so writing one flag does not hide a live read of another
+static int flags_live_at_block_entry(const MirFunc *mf, uint32_t bid, uint32_t mask)
+{
+    static const uint32_t flags[4] = {MR_N, MR_Z, MR_C, MR_V};
+
+    for (unsigned i = 0; i < 4u; ++i) {
+        if ((mask & flags[i]) && flag_live_at_block_entry(mf, bid, flags[i])) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 #define PUSHED_FRAME_MAX 8u // four pushes cost less than saving A around a stack pointer subtract
 
 static void insert_prologue(MirFunc *mf, MirBlock *entry, MirOp frame_push)
@@ -157,8 +260,11 @@ static void insert_prologue(MirFunc *mf, MirBlock *entry, MirOp frame_push)
         return;
     }
 
-    // Pushes keep A, so for a small frame they beat parking A in DP around TSC/SBC/TCS
-    if (frame <= 4u || (frame <= PUSHED_FRAME_MAX && entry_block_uses_a(mf, entry))) {
+    // Pushes keep A and all flags, so for a small frame they beat TSC/SBC/TCS when A or delayed-entry flags are live
+    if (frame <= 4u ||
+        (frame <= PUSHED_FRAME_MAX &&
+         (entry_block_uses_a(mf, entry) ||
+          (entry->id != 0u && flags_live_at_block_entry(mf, entry->id, MR_FLAGS))))) {
         uint32_t n;
 
         for (n = 0; n < frame; n += 2u) {
@@ -415,8 +521,9 @@ static int region_allows_sunk_saves(const MirFunc *mf, const uint8_t *cand_pre,
     uint32_t bi;
 
     // Moving TXY changes where N and Z are set; both sides must replace those flags first
-    if (sunk_txy && (register_needed_from(sunk_txy->next, MR_NZ) ||
-                     register_needed_from(mf->blocks[prologue_bid]->first, MR_NZ))) {
+    if (sunk_txy && (register_needed_from(sunk_txy->next, MR_N) ||
+                     register_needed_from(sunk_txy->next, MR_Z) ||
+                     flags_live_at_block_entry(mf, prologue_bid, MR_NZ))) {
         return 0;
     }
 
@@ -460,8 +567,10 @@ static int region_allows_sunk_saves(const MirFunc *mf, const uint8_t *cand_pre,
             return 0;
         }
 
-        // Reloading sunk_sta at prologue_bid clobbers A before pb_first
-        if (prologue_bid < mf->block_count && entry_block_uses_a(mf, mf->blocks[prologue_bid])) {
+        // Reloading sunk_sta at prologue_bid clobbers A and N/Z before pb_first
+        if (prologue_bid < mf->block_count &&
+            (entry_block_uses_a(mf, mf->blocks[prologue_bid]) ||
+             flags_live_at_block_entry(mf, prologue_bid, MR_NZ))) {
             return 0;
         }
     }
@@ -1419,9 +1528,10 @@ void mir_frame_lower(MirFunc *mf)
 
     prologue_bid = find_guard_prologue_block(mf, pre_frame, &sunk_txy, &sunk_sta);
 
-    // A large frame would save live A in scratch. That word can already be live after the guard
+    // A large delayed frame subtracts SP with TSC/SEC/SBC/TCS, which clobbers A and all flags
     if (prologue_bid && mf->frame_bytes > PUSHED_FRAME_MAX &&
-        entry_block_uses_a(mf, mf->blocks[prologue_bid])) {
+        (entry_block_uses_a(mf, mf->blocks[prologue_bid]) ||
+         flags_live_at_block_entry(mf, prologue_bid, MR_FLAGS))) {
         memset(pre_frame, 0, mf->block_count * sizeof *pre_frame);
         prologue_bid = 0;
         sunk_txy = NULL;

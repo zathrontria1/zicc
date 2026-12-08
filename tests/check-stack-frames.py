@@ -132,10 +132,108 @@ void process_words(unsigned count)
         }
     }
 }
+
+typedef struct
+{
+    int x;
+    int y;
+    unsigned char pad[19];
+    unsigned char hp;
+    unsigned char state;
+} guarded_actor_t;
+
+typedef struct
+{
+    int left;
+    int top;
+    int right;
+    int bottom;
+} guarded_reach_t;
+
+typedef struct
+{
+    int a;
+    int b;
+    int c;
+} guarded_triple_t;
+
+unsigned guarded_count;
+const int * __far guarded_targets;
+
+__noinline static void fill_guarded_reach(const guarded_actor_t *actor, guarded_reach_t *box)
+{
+    box->left = actor->x - 7;
+    box->top = actor->y - 14;
+    box->right = actor->x + 6;
+    box->bottom = actor->y - 1;
+}
+
+__noinline static void fill_guarded_triple(const guarded_actor_t *actor, guarded_triple_t *triple)
+{
+    triple->a = actor->x + 1;
+    triple->b = actor->y + 2;
+    triple->c = actor->x + actor->y;
+}
+
+// Large delayed frame (> 8 bytes) after a bcc guard whose body starts with &reach
+__noinline int check_guarded_reach(const guarded_actor_t *actor)
+{
+    unsigned count = guarded_count;
+
+    if (count == 0u || actor->state != 0u) {
+        return 0;
+    }
+
+    guarded_reach_t reach;
+    const int * __far p = guarded_targets;
+
+    fill_guarded_reach(actor, &reach);
+
+    while (count != 0u) {
+        int tx = p[0];
+        int ty = p[1];
+
+        if (reach.left < tx + 16 && reach.right >= tx &&
+            reach.top < ty + 16 && reach.bottom >= ty) {
+            return reach.left + reach.top + reach.right + reach.bottom;
+        }
+
+        p += 2;
+        --count;
+    }
+
+    return -1;
+}
+
+// Medium delayed frame (6 bytes) after a bcc guard whose body starts with &triple
+__noinline int check_guarded_triple(const guarded_actor_t *actor)
+{
+    if (guarded_count == 0u || actor->state != 0u) {
+        return 0;
+    }
+
+    guarded_triple_t triple;
+
+    fill_guarded_triple(actor, &triple);
+    return triple.a + triple.b + triple.c;
+}
 '''
 
 GUARDED_FRAME_DRIVER = '''
+typedef struct
+{
+    int x;
+    int y;
+    unsigned char pad[19];
+    unsigned char hp;
+    unsigned char state;
+} guarded_actor_t;
+
 void process_words(unsigned count);
+int check_guarded_reach(const guarded_actor_t *actor);
+int check_guarded_triple(const guarded_actor_t *actor);
+extern unsigned guarded_count;
+extern const int * __far guarded_targets;
 volatile unsigned limit, checksum;
 
 void observe_limit(unsigned last, unsigned base, unsigned coefficient)
@@ -150,6 +248,9 @@ void observe_word(unsigned value)
 
 int main(void)
 {
+    static const int targets[4] = {10, 10, 196, 80};
+    guarded_actor_t actor = {200, 94, {0}, 30, 0};
+
     process_words(219u);
 
     if (limit != 373u || checksum != 267u) {
@@ -163,7 +264,36 @@ int main(void)
     }
 
     process_words(0u);
-    return limit != 249u || checksum != 268u;
+
+    if (limit != 249u || checksum != 268u) {
+        return 3;
+    }
+
+    guarded_targets = targets;
+    guarded_count = 0u;
+
+    if (check_guarded_reach(&actor) != 0 || check_guarded_triple(&actor) != 0) {
+        return 4;
+    }
+
+    guarded_count = 2u;
+    actor.state = 1u;
+
+    if (check_guarded_reach(&actor) != 0 || check_guarded_triple(&actor) != 0) {
+        return 5;
+    }
+
+    actor.state = 0u;
+
+    if (check_guarded_reach(&actor) != (193 + 80 + 206 + 93)) {
+        return 6;
+    }
+
+    if (check_guarded_triple(&actor) != (201 + 96 + 294)) {
+        return 7;
+    }
+
+    return 0;
 }
 '''
 CONVERTED = ('factorial', 'fibonacci', 'large', 'branches', 'bytes', 'nested', 'args_sum', 'wide', 'bounded_choice')
