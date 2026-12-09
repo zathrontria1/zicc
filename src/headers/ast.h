@@ -75,7 +75,8 @@ enum {
     TOK_ATTRIBUTE,
     TOK_HIRAM,
     TOK_XBANKRAM,
-    TOK_SRAM
+    TOK_SRAM,
+    TOK_PACKED
 };
 
 enum { INT_NONE, INT_NMI, INT_IRQ, INT_BRK, INT_COP };
@@ -135,6 +136,7 @@ struct Member {
 struct Structure {
     char name[64];
     unsigned size, complete, defining, owner, scope, active, is_enum, is_union;
+    unsigned packed; // __packed: no padding, odd sizes allowed, byte alignment
     Member *members;
 };
 
@@ -161,7 +163,10 @@ struct Relocation {
     int32_t addend;
     Symbol *symbol;
     struct String *string;
-    int far_value;
+    int far_value;     // a 24-bit far address rather than a 16-bit near one
+    int integer_value; // an integer made from the address, not a pointer
+    unsigned shift;    // integer_value: bits shifted off the address
+    unsigned keep;     // integer_value: low bytes kept after the shift, the rest read as zero
     Relocation *next;
 };
 
@@ -569,6 +574,10 @@ static inline unsigned ast_type_alignment(Type t)
     }
 
     if (!t.pointers && t.base == TY_CHAR) {
+        return 1;
+    }
+
+    if (!t.pointers && t.base == TY_STRUCT && t.structure && t.structure->packed) {
         return 1;
     }
 

@@ -436,6 +436,30 @@ static int wram_placement_known(Parser *p, Symbol *s)
     return 0;
 }
 
+// An integer made from an address, e.g. (uint16_t)(unsigned long)&table. A near address reads as
+// its 16-bit offset; a far one as its 24-bit address, where near RAM gains bank $7E like a runtime
+// near-to-far conversion. The linker then shifts and masks it to the kept bytes
+static void emit_integer_relocation(const Relocation *r, const char *target)
+{
+    char address[200];
+    unsigned keep = r->keep < r->size ? r->keep : r->size;
+    unsigned long mask = keep >= 4 ? 0xfffffffful : (1ul << (8 * keep)) - 1;
+
+    if (!r->far_value)
+        snprintf(address, sizeof address, ".loword(%s%+ld)", target, (long)r->addend);
+    else if (r->symbol && !r->symbol->type.banked)
+        snprintf(address, sizeof address, "($7E0000 | .loword(%s%+ld))", target, (long)r->addend);
+    else
+        snprintf(address, sizeof address, "(%s%+ld)", target, (long)r->addend);
+
+    if (r->shift)
+        code("    %s ((%s >> %u) & $%lX)\n",
+             r->size == 1 ? ".byte" : r->size == 2 ? ".word" : ".dword", address, r->shift, mask);
+    else
+        code("    %s (%s & $%lX)\n", r->size == 1 ? ".byte" : r->size == 2 ? ".word" : ".dword",
+             address, mask);
+}
+
 static void emit_program(FILE *out, Parser *p)
 {
     Function *f;
@@ -530,8 +554,9 @@ static void emit_program(FILE *out, Parser *p)
                  size, kind, s->asm_name);
         }
 
-        if (structure_object(s->type) ||
-            ((s->initializer || s->runtime_ram || s->wram) && alignment(s->type) == 2))
+        // Packed structs have byte alignment, so only word-aligned objects get .align 2
+        if (alignment(s->type) == 2 &&
+            (structure_object(s->type) || s->initializer || s->runtime_ram || s->wram))
             code(".align 2\n");
 
         if (s->initializer) {
@@ -570,9 +595,12 @@ static void emit_program(FILE *out, Parser *p)
                         r->string->used = 1;
                     }
 
-                    code("    .word .loword(%s%+ld)\n", target, (long)r->addend);
+                    if (r->integer_value)
+                        emit_integer_relocation(r, target);
+                    else
+                        code("    .word .loword(%s%+ld)\n", target, (long)r->addend);
 
-                    if (r->far_value) {
+                    if (r->far_value && !r->integer_value) {
                         if (r->symbol && !r->symbol->function && !r->symbol->type.banked)
                             code("    .byte $7E, $00\n");
                         else

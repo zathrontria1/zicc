@@ -358,10 +358,14 @@ void mir_width_place(MirFunc *mf)
                 want = 1;
             } else if (first_req[bi] == 0) {
                 const MirInst *first = b->first;
-                int clears_carry = first && first->width_req == MW_A16 &&
-                                   (first->op == M65_TXA || first->op == M65_TYA) &&
-                                   first->next && first->next->op == M65_CLC &&
-                                   first->next->next && first->next->next->op == M65_ADC;
+                const MirInst *second = first ? first->next : NULL;
+                const MirInst *third = second ? second->next : NULL;
+                // A counter step may clear carry before or after copying the index into A
+                const MirInst *copy = first && first->op == M65_CLC ? second : first;
+                const MirInst *carry = first && first->op == M65_CLC ? first : second;
+                int clears_carry = copy && copy->width_req == MW_A16 &&
+                                   (copy->op == M65_TXA || copy->op == M65_TYA) &&
+                                   carry && carry->op == M65_CLC && third && third->op == M65_ADC;
 
                 // Put the REP where it can serve several edges or clear carry for the first add
                 want = m8_score[bi] > 0 && m16_score[bi] == 0 &&

@@ -748,8 +748,8 @@ static int fold_initialized_near_pointer(IrFunc *f, IrInst *load, const Parser *
     for (const Relocation *rel = object->relocations; rel; rel = rel->next) {
         Symbol *target = rel->symbol;
 
-        if (rel->offset != (uint32_t)offset || rel->size != 2u || rel->far_value || !target ||
-            target->function || target->storage || target->runtime_ram || target->type.banked ||
+        if (rel->offset != (uint32_t)offset || rel->size != 2u || rel->far_value ||
+            rel->integer_value || !target || target->function || target->storage || target->runtime_ram || target->type.banked ||
             target->wram || target->loram || target->dpage) {
             continue;
         }
@@ -805,7 +805,8 @@ static int fold_rom_pointer(IrFunc *f, IrInst *load, const Parser *p)
     for (const Relocation *rel = table->relocations; rel; rel = rel->next) {
         Symbol *target = rel->symbol;
 
-        if (rel->offset != (uint32_t)offset || rel->size != 4u || !rel->far_value || !target) {
+        if (rel->offset != (uint32_t)offset || rel->size != 4u || !rel->far_value || rel->integer_value ||
+            !target) {
             continue;
         }
 

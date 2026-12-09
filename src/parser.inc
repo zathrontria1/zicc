@@ -2484,6 +2484,10 @@ static void structure_definition(Parser *p, Structure *record)
 
                 unsigned bits;
 
+                // Bit-fields pack into 16-bit units, which a byte-packed layout cannot keep
+                if (record->packed)
+                    error_at(at, "bit-fields are not supported in __packed structs");
+
                 if (t.base != TY_INT || t.pointers || t.array || t.is_short || t.enum_tag)
                     error_at(at, "bit-field requires plain, signed, or unsigned int");
 
@@ -2538,6 +2542,9 @@ static void structure_definition(Parser *p, Structure *record)
 
             align = alignment(t);
 
+            if (record->packed)
+                align = 1;
+
             if (!record->is_union)
                 offset = (offset + align - 1) & ~(align - 1);
             if (size > MAX_WRAM_OBJECT - (record->is_union ? 0 : offset))
@@ -2564,7 +2571,9 @@ static void structure_definition(Parser *p, Structure *record)
         error_at(p->token.location, "empty %ss are not supported", kind);
 
     lex(p);
-    record->size = (offset + 1) & ~1u;
+
+    // Packed structs keep their exact (possibly odd) size, so arrays step by it
+    record->size = record->packed ? offset : (offset + 1) & ~1u;
     record->complete = 1;
     record->defining = 0;
 }

@@ -1019,6 +1019,207 @@ static int initializer_address(Expr *e, Relocation *r, uint32_t *absolute, int a
     return 0;
 }
 
+// An integer initializer built from an address: which low bytes of the address survive, after
+// shifting, and whether the value is sign-extended from its top surviving bit
+typedef struct {
+    unsigned shift, keep;
+    int sign;
+} AddressBits;
+
+static const char address_integer_forms[] =
+    "integer initializer from an address supports only a static object or string address with "
+    "a constant pointer offset, through pointer and integer casts, optionally shifted right by 8 or 16 and "
+    "narrowed by an integer cast or a 0xff, 0xffff or 0xffffff mask";
+
+static int initializer_has_address(const Expr *e)
+{
+    if (!e)
+        return 0;
+
+    // Numeric pointer constants such as (char *)0x2118 fold to pointer-typed numbers
+    if (e->type.pointers || e->type.array || function_type(e->type))
+        return 1;
+
+    if (e->kind == EX_INT)
+        return 0;
+
+    return initializer_has_address(e->left) || initializer_has_address(e->right) ||
+           initializer_has_address(e->third);
+}
+
+static int address_integer_type(Type t)
+{
+    return !t.pointers && !t.array && !t.is_bool &&
+           (t.base == TY_CHAR || t.base == TY_INT || t.base == TY_LONG);
+}
+
+// Convert the tracked value to integer type t the way a runtime cast would
+static int address_bits_convert(AddressBits *bits, Type t, Location at)
+{
+    unsigned w = width(t);
+
+    if (!address_integer_type(t)) {
+        report_error(at, "%s", address_integer_forms);
+        return 0;
+    }
+
+    if (w > bits->keep) {
+        // Widening a value whose top kept bit may be set would copy that bit upward
+        if (bits->sign) {
+            report_error(at, "address initializer cannot sign-extend a narrowed address; "
+                             "narrow with an unsigned type");
+            return 0;
+        }
+
+        return 1;
+    }
+
+    bits->keep = w;
+    bits->sign = !t.is_unsigned;
+    return 1;
+}
+
+static int initializer_address_bits(Expr *e, Relocation *r, uint32_t *absolute, AddressBits *bits)
+{
+    Type pointer = value_type(e->type);
+
+    // The address itself: a near pointer gives its 16-bit offset, a far one its 24-bit address
+    if (pointer.pointers) {
+        if (!initializer_address(e, r, absolute, 0)) {
+            report_error(e->location, "%s", address_integer_forms);
+            return 0;
+        }
+
+        if (r->symbol && r->symbol->function) {
+            report_error(e->location, "function addresses cannot initialize integers");
+            return 0;
+        }
+
+        r->far_value = far_pointer(pointer);
+        bits->shift = 0;
+        bits->keep = r->far_value ? 3 : 2;
+        bits->sign = 0;
+        return 1;
+    }
+
+    if (e->kind == EX_CAST) {
+        return initializer_address_bits(e->left, r, absolute, bits) &&
+               address_bits_convert(bits, e->type, e->location);
+    }
+
+    if (e->kind == EX_BINARY && e->op == TOK_SHR && !initializer_has_address(e->right)) {
+        uint32_t count;
+
+        if (!initializer_address_bits(e->left, r, absolute, bits) ||
+            !address_bits_convert(bits, promoted(e->left->type), e->location))
+            return 0;
+
+        integer_constant_operands(e->right, "address initializer shift");
+        count = initializer_constant(e->right, 1);
+
+        // Shifting a value that may be negative would pull in copies of its sign bit
+        if ((count != 8 && count != 16) || bits->shift + count > 16 || bits->sign ||
+            bits->keep * 8 <= count) {
+            report_error(e->location, "%s", address_integer_forms);
+            return 0;
+        }
+
+        bits->shift += count;
+        bits->keep -= count / 8;
+        return 1;
+    }
+
+    if (e->kind == EX_BINARY && e->op == '&') {
+        Expr *address = e->left, *mask = e->right;
+        uint32_t m;
+        unsigned mask_bytes;
+
+        if (initializer_has_address(mask)) {
+            address = e->right;
+            mask = e->left;
+        }
+
+        if (initializer_has_address(mask) || !initializer_address_bits(address, r, absolute, bits) ||
+            !address_bits_convert(bits, e->type, e->location))
+            return 0;
+
+        integer_constant_operands(mask, "address initializer mask");
+        m = initializer_constant(mask, 1);
+        mask_bytes = m == 0xffu ? 1 : m == 0xffffu ? 2 : m == 0xffffffu ? 3 : 0;
+
+        // A mask wider than the kept bytes would keep copies of a sign bit
+        if (!mask_bytes || (bits->sign && mask_bytes > bits->keep)) {
+            report_error(e->location, "%s", address_integer_forms);
+            return 0;
+        }
+
+        if (mask_bytes <= bits->keep) {
+            bits->keep = mask_bytes;
+            bits->sign = 0;
+        }
+
+        return 1;
+    }
+
+    report_error(e->location, "%s", address_integer_forms);
+    return 0;
+}
+
+static void initializer_append_relocation(Symbol *symbol, Relocation *r)
+{
+    Relocation **tail = &symbol->relocations;
+
+    while (*tail) {
+        tail = &(*tail)->next;
+    }
+
+    *tail = r;
+}
+
+// Store an integer computed from a static address, leaving the bytes to the linker when needed
+static void initializer_integer_address(Symbol *symbol, Type t, unsigned offset, Expr *e)
+{
+    Relocation *r = allocate(sizeof *r);
+    AddressBits bits = {0};
+    uint32_t absolute = 0, value;
+    unsigned i;
+
+    if (!initializer_address_bits(e, r, &absolute, &bits) ||
+        !address_bits_convert(&bits, t, e->location)) {
+        free(r);
+        free_expression(e);
+        return;
+    }
+
+    if (r->symbol || r->string) {
+        r->offset = offset;
+        r->size = width(t);
+        r->integer_value = 1;
+        r->shift = bits.shift;
+        r->keep = bits.keep;
+
+        if (r->symbol)
+            r->symbol->used = 1;
+
+        if (r->string)
+            r->string->used = 1;
+
+        initializer_append_relocation(symbol, r);
+        free_expression(e);
+        return;
+    }
+
+    // A numeric address such as (uint16_t)(char *)0x2100 folds right away
+    value = (absolute >> bits.shift) & (uint32_t)(((uint64_t)1 << (8 * bits.keep)) - 1);
+
+    for (i = 0; i < width(t); ++i) {
+        symbol->initializer[offset + i] = (unsigned char)(value >> (8 * i));
+    }
+
+    free(r);
+    free_expression(e);
+}
+
 typedef struct {
     Parser *p;
     Symbol *symbol;
@@ -1067,6 +1268,18 @@ static void initializer_store(Initializer *init, Type t, unsigned offset, Expr *
         s->expression = assignment;
         *init->tail = s;
         init->tail = &s->next;
+        return;
+    }
+
+    // Integers built from addresses become link-time values, so they skip numeric folding
+    if (!t.pointers && initializer_has_address(e)) {
+        if (init->bitfield || !address_integer_type(t)) {
+            report_error(at, "%s", address_integer_forms);
+            free_expression(e);
+            return;
+        }
+
+        initializer_integer_address(init->symbol, t, offset, e);
         return;
     }
 
@@ -1196,15 +1409,7 @@ static void initializer_store(Initializer *init, Type t, unsigned offset, Expr *
             if (r->string)
                 r->string->used = 1;
 
-            {
-                Relocation **tail = &init->symbol->relocations;
-
-                while (*tail) {
-                    tail = &(*tail)->next;
-                }
-
-                *tail = r;
-            }
+            initializer_append_relocation(init->symbol, r);
             free_expression(e);
             return;
         }

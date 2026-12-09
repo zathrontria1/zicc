@@ -252,8 +252,8 @@ far pointer to reach data stored in ROM or in the other RAM bank.
   low bits in narrower integers. A near pointer zero-extends its 16-bit offset
   (`0x0000AAAA`) in 32-bit and 64-bit integers without adding bank `$7E`;
   widen to `__far` first if you need the full `$7E` address.
-  Pointer-to-integer casts are runtime conversions and cannot initialize
-  static integers from symbol addresses.
+  Static integer initializers may use the same casts on a static object or
+  string address, as listed under [global initializers](#global-initializers).
 - Explicit casts from an integer to a pointer use the low 16 bits for near
   pointers and the low 24 bits (clearing the padding byte) for far pointers;
   signed 16-bit inputs sign-extend before masking to 24 bits.
@@ -305,11 +305,21 @@ far pointer to reach data stored in ROM or in the other RAM bank.
   preserved by typedefs. Matching layouts alone do not make types compatible.
 - Block tags can shadow outer tags. An inner standalone forward declaration
   introduces a new tag; an ordinary reference uses the nearest visible tag.
-- Character members align to one byte. Other scalars, pointers and nested
-  aggregates align to two bytes. Structure members retain declaration order.
-- Every structure has two-byte alignment and an even total size. Array stride
+- Character members and nested packed structures align to one byte. Other
+  scalars, pointers and nested aggregates align to two bytes. Structure members retain declaration order.
+- Every structure except a packed one has two-byte alignment and an even total size. Array stride
   includes tail padding, without rounding to a power of two. For example,
   `{ char flag; unsigned long value; }` has offsets 0 and 2 and size 6.
+- `struct __packed tag { ... }` and `typedef struct __packed { ... } name;`
+  define a packed structure: members sit at consecutive offsets with no
+  padding, the size is the exact sum of the members (it may be odd), and the
+  alignment is one byte. Arrays of packed structures step by that size, so
+  `struct __packed { unsigned char count; unsigned data; }` has size 3, as in
+  an HDMA indirect table. `__packed` must appear on the definition, applies
+  only to structures, and is the only spelling (no `__attribute__((packed))`
+  or `#pragma pack`). Packed structures can nest in ordinary ones and the
+  reverse; a nested ordinary structure keeps its own layout. Bit-fields inside
+  packed structures are rejected.
 - Union members overlap at offset zero. Union size is the largest member's size
   rounded up to an even byte count, with two-byte alignment.
 - Unions have no runtime discriminator. Reading another member interprets the
@@ -370,6 +380,16 @@ far pointer to reach data stored in ROM or in the other RAM bank.
 - Pointer fields and arrays retain linker relocations for static object/string
   addresses. Near-to-far RAM addresses gain bank `$7E`; ROM banks are resolved
   by the linker. Incompatible pointer types and implicit narrowing are rejected.
+- Integer scalars, array elements and members can be initialized from a static
+  object or string address, with any constant pointer offset, through pointer
+  and integer casts, for example `(uint16_t)(unsigned long)&table[2]`. The
+  value may be shifted right by 8 or 16 and narrowed by an unsigned integer
+  cast or a `0xff`, `0xffff` or `0xffffff` mask. Values match the runtime
+  casts: a near address gives its 16-bit offset (bank 0), a far address its
+  24-bit address, and a near RAM address widened to `__far` first gains bank
+  `$7E`. The linker fills in the bytes. Other arithmetic on addresses, other
+  shifts and masks, sign-extending a narrowed address, function addresses and
+  64-bit or floating targets are rejected.
 - Nested arrays, structs and unions can omit their inner braces. Explicit inner
   braces limit initialization to that subobject, and omitted entries are zero filled.
 - Designators and empty initializer lists are unsupported.
@@ -620,6 +640,10 @@ __interrupt(nmi) void vblank(void)
 - Registers, interrupted widths and overwritten compiler scratch are restored
   on return. Account for interrupt stack usage when sizing local storage.
 - User NMI work precedes library work, including after an early `return;`.
+- Index low RAM tables as `table[i].field` or `table[i]`. A loop over the table
+  steps a byte offset and each access names the table plus its field
+  (`a:.loword(table+field),x`), which lets the build move the handler's data
+  bank to `$80` and its direct page to `$4300` for faster register access.
 - Generated handlers perform no implicit RDNMI or TIMEUP reads. The application
   owns hardware acknowledgement, NMI enabling and IRQ configuration/CLI.
 - BRK/COP resume past their signature operand. Emulation-mode handlers are not
@@ -745,12 +769,13 @@ Check this list before porting existing C code:
 - **Initializers and literals:** designated initializers (`.field = ...`,
   `[i] = ...`), empty initializer lists (`{}`), compound literals
   (`(struct S){ ... }`), union initializers past the first member, initializers
-  on explicit `__dpage` globals, and pointer-to-integer casts in constant
-  global initializers.
+  on explicit `__dpage` globals, and integer initializers built from addresses
+  beyond the casts, shifts and masks listed under global initializers.
 - **Types and declarations:** variable-length arrays (VLAs), flexible array
   members, anonymous struct/union member promotion, incomplete `enum` forward
   declarations, C99 `restrict`, and C11 keywords (`_Static_assert`, `_Generic`,
-  `_Alignas`, `_Alignof`, `_Atomic`, `_Thread_local`, `_Noreturn`).
+  `_Alignas`, `_Alignof`, `_Atomic`, `_Thread_local`, `_Noreturn`), and
+  `__attribute__((packed))` or `#pragma pack` (use `__packed`).
 - **Expressions and inline assembly:** aggregate casts, aggregate conditional
   (`?:`) and comma values, aggregate arithmetic or comparison, file-scope
   inline assembly, and extended `asm` operands or clobbers.

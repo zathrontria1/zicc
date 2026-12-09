@@ -103,8 +103,8 @@ def main():
         assert re.search(r'^    tax\n    inc a\n    beq (\w+)\n', release_cell, re.M), release_cell
         assert len(re.findall(r'^    rts$', release_cell, re.M)) == 1, release_cell
 
-        # Carry is cleared once before the loop, which then exits on bcc
-        assert re.search(r'^    ldx #\.loword\(sprites\)\n    clc\n', reset_sprites, re.M), reset_sprites
+        # Carry is cleared once before the loop, which steps an offset off the table and exits on bcc
+        assert re.search(r'^    ldx #\$0000\n    clc\n', reset_sprites, re.M), reset_sprites
         assert reset_sprites.count('clc') == 1 and re.search(r'^    bcc ', reset_sprites, re.M), reset_sprites
 
         # The far spawn record is staged once for both reads

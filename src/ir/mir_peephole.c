@@ -11727,12 +11727,16 @@ static int steps_index_exactly_to(const MirBlock *loop, const MirInst *start, co
         return 0;
     }
 
-    // The only X write is txa; clc; adc #step; tax
+    // The only X write is txa; clc; adc #step; tax, with the clear before or after the copy
     for (const MirInst *inst = loop->first; inst; inst = inst->next) {
-        if (inst->op == M65_TAX && inst->prev && inst->prev->op == M65_ADC &&
-            inst->prev->mode == AM_IMM && inst->prev->src.kind == MOP_IMM && !inst->prev->src.sym &&
-            inst->prev->prev && inst->prev->prev->op == M65_CLC &&
-            inst->prev->prev->prev && inst->prev->prev->prev->op == M65_TXA) {
+        const MirInst *add = inst->prev;
+        const MirInst *first = add ? add->prev : NULL;
+        const MirInst *second = first ? first->prev : NULL;
+
+        if (inst->op == M65_TAX && add && add->op == M65_ADC &&
+            add->mode == AM_IMM && add->src.kind == MOP_IMM && !add->src.sym && first && second &&
+            ((first->op == M65_CLC && second->op == M65_TXA) ||
+             (first->op == M65_TXA && second->op == M65_CLC))) {
             step = inst->prev->src.imm;
             ++steps;
         } else if (((inst->defs | inst->clobbers) & MR_X) || inst->op == MP_RAW) {
@@ -14939,6 +14943,12 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
                 // TXA and TYA leave carry unchanged
                 if (widen && (widen->op == M65_TXA || widen->op == M65_TYA)) {
                     widen = widen->prev;
+                }
+
+                // A width switch right after the clear can clear carry itself
+                if (!(widen && widen->op == M65_REP && widen->mode == AM_IMM &&
+                      widen->src.kind == MOP_IMM && widen->src.imm == 0x20)) {
+                    widen = next;
                 }
 
                 if (widen && widen->op == M65_REP && widen->mode == AM_IMM &&

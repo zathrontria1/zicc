@@ -5723,6 +5723,60 @@ static int match_dp_ptr_load(const IselCtx *ic, IrValId val, const IrInst *consu
     return 1;
 }
 
+// Whether a value is only the address of loads and stores (not a stored value) later in one block
+static int addresses_only_rest_of_block(const IrInst *from, IrValId ptr, uint32_t use_count)
+{
+    uint32_t found = 0;
+
+    for (const IrInst *inst = from->next; inst; inst = inst->next) {
+        if (!ir_inst_uses_value(inst, ptr)) {
+            continue;
+        }
+
+        if (!((inst->op == IR_LOAD && inst->ops[0] == ptr) ||
+              (inst->op == IR_STORE && inst->ops[0] == ptr && inst->ops[1] != ptr))) {
+            return 0;
+        }
+
+        ++found;
+    }
+
+    return found == use_count;
+}
+
+// Fields of one table entry, such as t[i].a and t[i].b, written or read in the same block share
+// one scaled index. Each access names the table plus its field (a:.loword(t+field),x) instead of
+// first adding the table's address to the index
+static int shared_entry_fields(const IrFunc *f, const IrValue *value)
+{
+    const IrInst *def = value->def_inst;
+    IrValId ptr = def->result;
+    uint32_t found = 0;
+
+    for (const IrInst *inst = def->next; inst; inst = inst->next) {
+        if (!ir_inst_uses_value(inst, ptr)) {
+            continue;
+        }
+
+        if ((inst->op == IR_LOAD && inst->ops[0] == ptr) ||
+            (inst->op == IR_STORE && inst->ops[0] == ptr && inst->ops[1] != ptr)) {
+            ++found;
+            continue;
+        }
+
+        // A field offset whose own uses are all accesses later in this block
+        if (inst->op == IR_PTR_ADD && inst->op_count == 1u && inst->ops[0] == ptr &&
+            addresses_only_rest_of_block(inst, inst->result, f->values[inst->result].use_count)) {
+            ++found;
+            continue;
+        }
+
+        return 0;
+    }
+
+    return found >= 2u && found == value->use_count;
+}
+
 // Keep a shared index for nearby loads and stores that use it as their address
 static int shared_local_address_pair(const IrValue *value)
 {
@@ -6245,7 +6299,10 @@ static int match_address_tile_with_access(const IselCtx *ic, IrValId ptr, uint32
             }
 
             // Keep a complete pointer when another use needs the full address
-            if (shared_scaled && !shared_local_address_pair(pval)) {
+            // A handler needs every operand off a known object; elsewhere computing the full pointer
+            // once keeps A free for the values stored through it
+            if (shared_scaled && !shared_local_address_pair(pval) &&
+                !(ic->ir->is_interrupt && shared_entry_fields(ic->ir, pval))) {
                 off_ok = 0;
             }
 

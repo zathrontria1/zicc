@@ -284,7 +284,7 @@ static int structure_object(Type t)
 
 static unsigned alignment(Type t)
 {
-    return t.array && t.element ? alignment(*t.element) : !t.pointers && t.base == TY_CHAR ? 1 : 2;
+    return ast_type_alignment(t);
 }
 
 static Type declaration_base(Parser *p);
@@ -928,6 +928,7 @@ static void lex(Parser *p)
                         {"__farram", TOK_HIRAM},
                         {"__xbankram", TOK_XBANKRAM},
                         {"__sram", TOK_SRAM},
+                        {"__packed", TOK_PACKED},
                         {"if", TOK_IF},
                         {"else", TOK_ELSE},
                         {"inline", TOK_INLINE},
@@ -1616,8 +1617,10 @@ static Type declaration_base_with_storage(Parser *p, int *storage, int local, in
         found = 1;
     } else if (p->token.kind == TOK_STRUCT || p->token.kind == TOK_UNION) {
         int is_union = p->token.kind == TOK_UNION;
+        int packed;
 
         lex(p);
+        packed = accept(p, TOK_PACKED);
         result.base = TY_STRUCT;
         found = 1;
         {
@@ -1664,9 +1667,14 @@ static Type declaration_base_with_storage(Parser *p, int *storage, int local, in
             result.tag = (unsigned)(record - p->tags) + 1;
             result.structure = record;
 
+            // __packed belongs to the definition, so a plain reference cannot change the layout
+            if (packed && (is_union || p->token.kind != '{'))
+                error_at(p->token.location, "__packed requires a struct definition");
+
             if (p->token.kind == '{') {
                 // Nested definitions recurse, so they share the parser's nesting limit
                 enter_nested_parse(p);
+                record->packed = (unsigned)packed;
                 structure_definition(p, record);
                 --p->parse_depth;
             }

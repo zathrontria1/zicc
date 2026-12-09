@@ -288,7 +288,8 @@ static RvValue rv_read(RvContext *c, RvFlow *f, Expr *e)
     }
 
     if (e->kind == EX_OBJECT && !volatile_expression(e) && vr_immutable(e->symbol) &&
-        e->symbol->initializer && known_integer(e->type) && width(e->type) <= 2) {
+        e->symbol->initializer && !e->symbol->relocations && known_integer(e->type) &&
+        width(e->type) <= 2) {
         uint32_t value = e->symbol->initializer[0];
 
         if (width(e->type) == 2)
@@ -310,7 +311,8 @@ static RvValue rv_read(RvContext *c, RvFlow *f, Expr *e)
             index = rv_expr(c, f, e->left->right, 0);
 
             if (base->type.array && !volatile_expression(e) && !object_volatile(base->type) &&
-                vr_immutable(base) && base->initializer && known_integer(e->type) && w <= 2 &&
+                vr_immutable(base) && base->initializer && !base->relocations &&
+                known_integer(e->type) && w <= 2 &&
                 w == width(pointed_type(value_type(base->type))) && index.valid &&
                 index.lo == index.hi && index.lo >= 0) {
                 offset = (unsigned)index.lo * w;

@@ -75,10 +75,10 @@ def main():
         assert re.search(r'^    adc a:\.loword\(shot_range\+\$0004\)$', wrapper, re.M), wrapper
         assert re.search(r'^    adc a:\.loword\(shot_range\+\$0006\)$', wrapper, re.M), wrapper
 
-        # Four positions are written with one pointer advance and one countdown
+        # Four positions are written with one offset advance and one countdown, each off the table symbol
         fill = body(assembly, 'hide_sprite_positions')
         assert '    ldy #$0008\n' in fill and '    adc #$0010\n' in fill, fill
-        assert all('    sta a:$%04X,x\n' % offset in fill for offset in (0, 4, 8, 12)), fill
+        assert all('    sta a:.loword(sprite_words+$%04X),x\n' % offset in fill for offset in (4, 8, 12, 16)), fill
 
         # The two ROM words use the same scaled index
         direction = body(assembly, 'read_direction_pair')

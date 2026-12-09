@@ -474,7 +474,8 @@ static Symbol *body_rom_home(Expr *e, int address, int64_t *offset)
             return s;
         if (far_pointer(e->type) && s->type.banked && object_constant(s->type) &&
             !object_volatile(s->type) && s->defined && r && r->symbol && !r->symbol->function &&
-            !r->next && !r->offset && r->size == width(s->type) && r->far_value) {
+            !r->next && !r->offset && r->size == width(s->type) && r->far_value &&
+            !r->integer_value) {
             *offset += r->addend;
             return r->symbol;
         }

@@ -106,6 +106,7 @@ static Symbol *scalar_function_target(Expr *e)
 
     for (Relocation *r = home->relocations; r; r = r->next) {
         if (r->offset == offset && r->size == width(e->type) && !r->addend && r->far_value &&
+            !r->integer_value &&
             r->symbol && r->symbol->function)
             return r->symbol;
     }

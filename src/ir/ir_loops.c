@@ -2461,6 +2461,449 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
     return changed;
 }
 
+// The object and offset a near address names when it is a fixed place inside a declared object
+static int symbol_place(const IrFunc *f, IrValId value, const Symbol **out_sym, int64_t *out_offset)
+{
+    const IrValue *v = &f->values[value];
+    const IrInst *def = v->is_param ? NULL : v->def_inst;
+    int64_t extra = 0;
+
+    // A fresh cursor starts at base + constant * scale + offset
+    if (def && def->op == IR_PTR_ADD && (def->op_count == 1u || def->op_count == 2u)) {
+        int32_t index = 0;
+
+        if (def->op_count == 2u && !is_const_i16(f, def->ops[1], &index)) {
+            return 0;
+        }
+
+        extra = def->u.ptr_add.imm_offset + (int64_t)index * def->u.ptr_add.scale;
+        v = &f->values[def->ops[0]];
+        def = v->is_param ? NULL : v->def_inst;
+    }
+
+    if (!def || def->op != IR_SYM_ADDR || !def->u.sym.sym || def->u.sym.str || def->u.sym.is_func_adapter ||
+        (v->addr_space != AS_NEAR && v->addr_space != AS_LORAM)) {
+        return 0;
+    }
+
+    *out_sym = def->u.sym.sym;
+    *out_offset = (int64_t)def->u.sym.offset + extra;
+    return 1;
+}
+
+// How a cursor value is used, checked before anything is rewritten
+typedef struct
+{
+    const Symbol *sym;
+    int64_t base_offset; // Where the counter's zero sits inside the object
+    uint32_t size;
+    int is_loram;
+} SymbolCursorCheck;
+
+// An access through the cursor plus offset must land inside the object, like the C access it came from
+static int symbol_cursor_access_ok(const SymbolCursorCheck *check, const IrInst *use, int64_t offset)
+{
+    int64_t start = check->base_offset + offset;
+
+    if (use->u.mem.flags & IR_MEM_MMIO) {
+        return 0;
+    }
+
+    // A volatile low RAM access keeps its address wrapping inside the bank
+    if (check->is_loram && (use->u.mem.flags & IR_MEM_VOLATILE)) {
+        return 0;
+    }
+
+    return start >= 0 && start + (int64_t)use->u.mem.access_bytes <= (int64_t)check->size;
+}
+
+// How many branch arguments of a terminator are this value
+static uint32_t terminator_uses(const IrInst *term, IrValId value)
+{
+    uint32_t count = 0;
+
+    if (term->op == IR_BR) {
+        for (uint32_t k = 0; k < term->u.br.args.count; ++k) {
+            count += term->u.br.args.items[k] == value;
+        }
+    } else if (term->op == IR_COND_BR) {
+        for (uint32_t k = 0; k < term->u.cond_br.true_args.count; ++k) {
+            count += term->u.cond_br.true_args.items[k] == value;
+        }
+
+        for (uint32_t k = 0; k < term->u.cond_br.false_args.count; ++k) {
+            count += term->u.cond_br.false_args.items[k] == value;
+        }
+
+        count += term->ops[0] == value;
+    }
+
+    return count;
+}
+
+// Every use of a cursor value is a field access, its step, or a test against the same object
+static int symbol_cursor_uses_ok(const IrFunc *f, const SymbolCursorCheck *check, IrValId value,
+                                 const IrInst *step, const IrInst *latch_branch, const IrValList *latch_args,
+                                 uint32_t position)
+{
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        for (const IrInst *use = f->blocks[bi]->first; use; use = use->next) {
+            if (!ir_inst_uses_value(use, value) || use == step) {
+                continue;
+            }
+
+            if (use->op == IR_LOAD && use->ops[0] == value) {
+                if (!symbol_cursor_access_ok(check, use, 0)) {
+                    return 0;
+                }
+
+                continue;
+            }
+
+            if (use->op == IR_STORE && use->ops[0] == value && use->ops[1] != value) {
+                if (!symbol_cursor_access_ok(check, use, 0)) {
+                    return 0;
+                }
+
+                continue;
+            }
+
+            // A field: every access through it must stay inside the object
+            if (use->op == IR_PTR_ADD && use->op_count == 1u && use->ops[0] == value &&
+                !(use->u.ptr_add.flags & IR_MEM_INDEX_WRAP)) {
+                IrValId field = use->result;
+
+                for (uint32_t bj = 0; bj < f->block_count; ++bj) {
+                    for (const IrInst *access = f->blocks[bj]->first; access; access = access->next) {
+                        if (!ir_inst_uses_value(access, field)) {
+                            continue;
+                        }
+
+                        if (!((access->op == IR_LOAD && access->ops[0] == field) ||
+                              (access->op == IR_STORE && access->ops[0] == field && access->ops[1] != field)) ||
+                            !symbol_cursor_access_ok(check, access, use->u.ptr_add.imm_offset)) {
+                            return 0;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            // A pointer test against another place in the same object compares offsets instead
+            if (use->op == IR_CMP && use->op_count == 2u && (use->ops[0] == value) != (use->ops[1] == value)) {
+                IrValId other = use->ops[0] == value ? use->ops[1] : use->ops[0];
+                const Symbol *other_sym;
+                int64_t other_offset;
+                int64_t relative;
+                IrCmpPred pred = use->u.cmp.pred;
+
+                if (pred != IR_CMP_EQ && pred != IR_CMP_NE && pred != IR_CMP_ULT && pred != IR_CMP_ULE &&
+                    pred != IR_CMP_UGT && pred != IR_CMP_UGE) {
+                    return 0;
+                }
+
+                if (!symbol_place(f, other, &other_sym, &other_offset) || other_sym != check->sym) {
+                    return 0;
+                }
+
+                relative = other_offset - check->base_offset;
+
+                if (relative < 0 || relative > (int64_t)check->size) {
+                    return 0;
+                }
+
+                continue;
+            }
+
+            // The loop's own back edge carries the stepped cursor, and no other edge carries either value
+            if (use == latch_branch && latch_args->items[position] == value &&
+                terminator_uses(use, value) == 1u) {
+                continue;
+            }
+
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// Point the uses of a cursor value at the object plus an offset counter
+static void rewrite_symbol_cursor_uses(IrFunc *f, const SymbolCursorCheck *check, IrValId value,
+                                       IrValId counter, IrValId symbol, const IrInst *step,
+                                       const IrInst *latch_branch)
+{
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        IrBlock *block = f->blocks[bi];
+
+        for (IrInst *use = block->first; use; use = use->next) {
+            if (use == step || use == latch_branch || !ir_inst_uses_value(use, value)) {
+                continue;
+            }
+
+            if (use->op == IR_PTR_ADD) {
+                // The field keeps its displacement, which now sits in the operand
+                use->ops[0] = symbol;
+                use->ops[1] = counter;
+                use->op_count = 2u;
+                use->u.ptr_add.scale = 1u;
+                use->u.ptr_add.flags &= ~(uint32_t)IR_MEM_CURSOR_FIELD;
+                continue;
+            }
+
+            if (use->op == IR_LOAD || use->op == IR_STORE) {
+                IrInst *address = ir_inst_create(f, IR_PTR_ADD, IR_PTR16, f->values[value].addr_space);
+
+                address->ops[0] = symbol;
+                address->ops[1] = counter;
+                address->op_count = 2u;
+                address->u.ptr_add.scale = 1u;
+                ir_block_insert_before(block, use, address);
+                f->values[address->result].def_block = block->id;
+                use->ops[0] = address->result;
+                continue;
+            }
+
+            if (use->op == IR_CMP) {
+                int left = use->ops[0] == value;
+                IrValId other = left ? use->ops[1] : use->ops[0];
+                const Symbol *other_sym;
+                int64_t other_offset;
+                IrInst *constant = ir_inst_create(f, IR_CONST, IR_U16, AS_NONE);
+
+                symbol_place(f, other, &other_sym, &other_offset);
+                constant->u.imm.u64 = (uint16_t)(other_offset - check->base_offset);
+                ir_block_insert_before(block, use, constant);
+                f->values[constant->result].def_block = block->id;
+                use->ops[left ? 0 : 1] = counter;
+                use->ops[left ? 1 : 0] = constant->result;
+            }
+        }
+    }
+}
+
+// Whether a load or store reaches a cursor value through a nonzero field offset
+static int symbol_cursor_has_field(const IrFunc *f, IrValId value)
+{
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        for (const IrInst *access = f->blocks[bi]->first; access; access = access->next) {
+            const IrValue *address;
+
+            if (access->op != IR_LOAD && access->op != IR_STORE) {
+                continue;
+            }
+
+            address = &f->values[access->ops[0]];
+
+            if (!address->is_param && address->def_inst && address->def_inst->op == IR_PTR_ADD &&
+                address->def_inst->op_count == 1u && address->def_inst->ops[0] == value &&
+                address->def_inst->u.ptr_add.imm_offset != 0) {
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+// How many instructions anywhere use a value
+static uint32_t value_user_count(const IrFunc *f, IrValId value)
+{
+    uint32_t count = 0;
+
+    for (uint32_t bi = 0; bi < f->block_count; ++bi) {
+        for (const IrInst *use = f->blocks[bi]->first; use; use = use->next) {
+            count += ir_inst_uses_value(use, value) ? 1u : 0u;
+        }
+    }
+
+    return count;
+}
+
+// A cursor over a declared object that can step an offset instead
+typedef struct
+{
+    uint32_t position; // Header parameter
+    SymbolCursorCheck check;
+    IrValId symbol;
+    int64_t start; // Offset of the first element from the counter's zero
+    int32_t delta;
+    int has_field;
+    IrValId counter; // Set once converted
+    IrValId stepped;
+} SymbolCursor;
+
+// A near cursor that walks a declared object steps a byte offset instead, so each access names the
+// object in its operand (a:.loword(table+field),x). This costs the same as the cursor and keeps
+// every operand a fixed place in a known object, which interrupt handlers need for their addressing.
+// Tables walked in step share one offset counter
+static int index_symbol_cursors(IrFunc *f, const LoopInfo *lp)
+{
+    IrBlock *hdr;
+    IrBlock *pre;
+    IrBlock *latch;
+    IrValList *pre_args;
+    IrValList *latch_args;
+    SymbolCursor found[8];
+    uint32_t found_count = 0;
+    uint32_t param_count;
+    int changed = 0;
+
+    if (!f->parser || lp->latch_count != 1u || lp->preheader == IR_BLOCK_NONE) {
+        return 0;
+    }
+
+    hdr = f->blocks[lp->header];
+    pre = f->blocks[lp->preheader];
+    latch = f->blocks[lp->latch];
+
+    if (hdr->pred_count != 2u || !pre->last || !latch->last) {
+        return 0;
+    }
+
+    pre_args = get_edge_args(pre, hdr->id);
+    latch_args = get_edge_args(latch, hdr->id);
+
+    if (!pre_args || !latch_args) {
+        return 0;
+    }
+
+    ir_func_recompute_uses(f);
+    param_count = hdr->param_count;
+
+    for (uint32_t pi = 0; pi < param_count && pi < pre_args->count && pi < latch_args->count &&
+                          found_count < 8u; ++pi) {
+        IrValId cursor = hdr->params[pi];
+        IrValId init = pre_args->items[pi];
+        IrValId next = latch_args->items[pi];
+        const IrValue *cv = &f->values[cursor];
+        const IrInst *step = f->values[next].is_param ? NULL : f->values[next].def_inst;
+        SymbolCursor *candidate = &found[found_count];
+        const IrInst *sym_def;
+        int64_t start;
+
+        if (cv->type != IR_PTR16 || (cv->addr_space != AS_NEAR && cv->addr_space != AS_LORAM) || !step ||
+            step->op != IR_PTR_ADD || step->op_count != 1u || step->ops[0] != cursor ||
+            step->u.ptr_add.imm_offset == 0 || step->u.ptr_add.imm_offset < -16384 ||
+            step->u.ptr_add.imm_offset > 16384 || !symbol_place(f, init, &candidate->check.sym, &start)) {
+            continue;
+        }
+
+        // The object's own address anchors the counter at its first byte
+        sym_def = f->values[init].def_inst;
+
+        if (sym_def->op == IR_PTR_ADD) {
+            sym_def = f->values[sym_def->ops[0]].def_inst;
+        }
+
+        candidate->position = pi;
+        candidate->symbol = sym_def->result;
+        candidate->check.base_offset = sym_def->u.sym.offset;
+        candidate->check.size = ast_type_width(f->parser, candidate->check.sym->type);
+        candidate->check.is_loram = f->values[candidate->symbol].addr_space == AS_LORAM;
+        candidate->start = start - candidate->check.base_offset;
+        candidate->delta = step->u.ptr_add.imm_offset;
+        candidate->counter = IR_VAL_NONE;
+        candidate->stepped = IR_VAL_NONE;
+
+        if (candidate->check.size == 0u || candidate->check.size > 0xFFFFu ||
+            ast_function_type(candidate->check.sym->type) ||
+            f->values[candidate->symbol].addr_space != cv->addr_space || candidate->start < 0 ||
+            candidate->start > (int64_t)candidate->check.size ||
+            !symbol_cursor_uses_ok(f, &candidate->check, cursor, step, latch->last, latch_args, pi) ||
+            !symbol_cursor_uses_ok(f, &candidate->check, next, NULL, latch->last, latch_args, pi)) {
+            continue;
+        }
+
+        candidate->has_field = symbol_cursor_has_field(f, cursor) || symbol_cursor_has_field(f, next);
+        ++found_count;
+    }
+
+    // Cursors whose stepped value has other readers go first, so the rest can share their counters
+    for (uint32_t k = 0; k < 2u * found_count; ++k) {
+        SymbolCursor *cursor_info = &found[k % found_count];
+        uint32_t pi = cursor_info->position;
+        IrValId cursor = hdr->params[pi];
+        IrValId init = pre_args->items[pi];
+        IrValId next = latch_args->items[pi];
+        IrInst *step_inst;
+        IrBlock *step_block;
+        const SymbolCursor *partner = NULL;
+        int back_edge_only;
+        int in_step = 0;
+
+        if (cursor_info->counter != IR_VAL_NONE || next == init) {
+            continue;
+        }
+
+        back_edge_only = value_user_count(f, next) == 1u;
+
+        if ((k < found_count) == back_edge_only) {
+            continue;
+        }
+
+        step_inst = f->values[next].def_inst;
+        step_block = f->blocks[step_inst->block_id];
+
+        // Tables walked in step can share one counter, which frees an index register
+        for (uint32_t j = 0; j < found_count; ++j) {
+            if (&found[j] != cursor_info && found[j].start == cursor_info->start &&
+                found[j].delta == cursor_info->delta) {
+                in_step = 1;
+
+                if (found[j].counter != IR_VAL_NONE && !partner) {
+                    partner = &found[j];
+                }
+            }
+        }
+
+        // Outside handlers, a pointer only read or written at its own address can use (dp) addressing
+        // without an index register, so it stays a pointer unless it shares a counter
+        if (!f->is_interrupt && !cursor_info->has_field && !in_step) {
+            continue;
+        }
+
+        if (partner && back_edge_only) {
+            // Only the back edge reads the stepped cursor, so the partner's counter serves both
+            cursor_info->counter = partner->counter;
+            cursor_info->stepped = partner->stepped;
+            rewrite_symbol_cursor_uses(f, &cursor_info->check, cursor, cursor_info->counter,
+                                       cursor_info->symbol, step_inst, latch->last);
+        } else {
+            int32_t delta = cursor_info->delta;
+            IrInst *amount = ir_inst_create(f, IR_CONST, IR_U16, AS_NONE);
+            IrInst *advance = ir_inst_create(f, delta > 0 ? IR_ADD : IR_SUB, IR_U16, AS_NONE);
+
+            cursor_info->counter = ir_block_add_param(f, hdr, IR_U16, AS_NONE);
+            ir_vallist_push(f, pre_args, const_before_branch(f, pre, IR_U16, (uint16_t)cursor_info->start));
+
+            amount->u.imm.u64 = (uint16_t)(delta > 0 ? delta : -delta);
+            ir_block_insert_before(step_block, step_inst, amount);
+            f->values[amount->result].def_block = step_block->id;
+
+            advance->ops[0] = cursor_info->counter;
+            advance->ops[1] = amount->result;
+            advance->op_count = 2u;
+            ir_block_insert_before(step_block, step_inst, advance);
+            f->values[advance->result].def_block = step_block->id;
+            cursor_info->stepped = advance->result;
+            ir_vallist_push(f, latch_args, cursor_info->stepped);
+
+            rewrite_symbol_cursor_uses(f, &cursor_info->check, cursor, cursor_info->counter,
+                                       cursor_info->symbol, step_inst, latch->last);
+            rewrite_symbol_cursor_uses(f, &cursor_info->check, next, cursor_info->stepped,
+                                       cursor_info->symbol, NULL, latch->last);
+        }
+
+        // The old cursor now only feeds itself, so dead-code removal erases it
+        latch_args->items[pi] = init;
+        changed = 1;
+    }
+
+    return changed;
+}
+
 // Count from the offset start when the loop only reads the counter plus one invariant value
 static int rebase_offset_counter(IrFunc *f, const LoopInfo *lp)
 {
@@ -16715,6 +17158,17 @@ void ir_loops_optimize(IrFunc *f, const Parser *p)
 
         if (strength_reduce_append_cursors(f)) {
             changed = 1;
+        }
+
+        // Cursors over declared objects step an offset instead, once nothing else reshapes them
+        if (!f->parser || !f->parser->no_indexed_operands) {
+            collect_loops_with_preheaders(f, &loops, &lcount);
+
+            for (i = 0; i < lcount; ++i) {
+                if (index_symbol_cursors(f, &loops[i])) {
+                    changed = 1;
+                }
+            }
         }
     }
 
