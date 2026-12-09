@@ -134,6 +134,179 @@ static int only_addresses_memory(const IrFunc *f, IrValId pointer)
     return 1;
 }
 
+// Whether value is index itself or index widened with zero bits
+static int is_index_or_widened(const IrFunc *f, IrValId value, IrValId index)
+{
+    const IrValue *v = &f->values[value];
+
+    if (value == index) {
+        return 1;
+    }
+
+    return !v->is_param && v->def_inst && v->def_inst->op == IR_ZEXT &&
+           v->def_inst->op_count == 1u && v->def_inst->ops[0] == index;
+}
+
+// Whether both values are the address of the same symbol and field
+static int same_symbol_address(const IrFunc *f, IrValId a, IrValId b)
+{
+    const IrInst *da = f->values[a].is_param ? NULL : f->values[a].def_inst;
+    const IrInst *db = f->values[b].is_param ? NULL : f->values[b].def_inst;
+
+    if (a == b) {
+        return 1;
+    }
+
+    return da && db && da->op == IR_SYM_ADDR && db->op == IR_SYM_ADDR && da->u.sym.sym &&
+           da->u.sym.sym == db->u.sym.sym && da->u.sym.offset == db->u.sym.offset &&
+           da->type == db->type && da->addr_space == db->addr_space &&
+           !da->u.sym.is_func_adapter && !db->u.sym.is_func_adapter;
+}
+
+// Bytes from a symbol address to the end of its object, or 0 when unknown
+static uint32_t symbol_object_bytes(const IrFunc *f, const Parser *p, IrValId base)
+{
+    const IrInst *sym = f->values[base].is_param ? NULL : f->values[base].def_inst;
+    const Symbol *s;
+    uint32_t size;
+
+    if (!p || !sym || sym->op != IR_SYM_ADDR || !sym->u.sym.sym || sym->u.sym.str ||
+        sym->u.sym.is_func_adapter || sym->u.sym.offset < 0) {
+        return 0u;
+    }
+
+    s = sym->u.sym.sym->storage ? sym->u.sym.sym->storage : sym->u.sym.sym;
+
+    if (ast_function_type(s->type)) {
+        return 0u;
+    }
+
+    size = ast_type_width(p, s->type);
+
+    // A ROM object declared without its size still spans at most 64 KiB
+    if (size == 0u && sym->addr_space == AS_ROM && !p->large_rom_objects) {
+        size = 0x10000u;
+    }
+
+    if (size > 0x10000u || size <= (uint32_t)sym->u.sym.offset) {
+        return 0u;
+    }
+
+    return size - (uint32_t)sym->u.sym.offset;
+}
+
+typedef struct {
+    IrValId base; // Symbol address
+    IrValId index; // Subscript the accesses share
+    uint32_t scale;
+    uint32_t object_bytes; // Bytes the object spans from base
+    uint64_t max_offset; // Largest index * scale a found access leaves inside the object
+} SubscriptBound;
+
+// Whether inst reads or writes base[index] with no displacement. C keeps that access inside the
+// object, so it bounds index * scale
+static int bounds_subscript(const IrFunc *f, const IrInst *inst, SubscriptBound *bound)
+{
+    const IrValue *address;
+    const IrInst *step;
+    uint32_t bytes;
+
+    if ((inst->op != IR_LOAD && inst->op != IR_STORE) || inst->op_count < 1u ||
+        (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO))) {
+        return 0;
+    }
+
+    address = &f->values[inst->ops[0]];
+    step = address->is_param ? NULL : address->def_inst;
+    bytes = inst->u.mem.access_bytes ? inst->u.mem.access_bytes : 1u;
+
+    if (!step || step->op != IR_PTR_ADD || step->op_count != 2u || step->u.ptr_add.imm_offset != 0 ||
+        step->u.ptr_add.scale != bound->scale || (step->u.ptr_add.flags & IR_MEM_INDEX_WRAP) ||
+        !same_symbol_address(f, step->ops[0], bound->base) ||
+        !is_index_or_widened(f, step->ops[1], bound->index) || bytes > bound->object_bytes) {
+        return 0;
+    }
+
+    bound->max_offset = bound->object_bytes - bytes;
+    return 1;
+}
+
+// Looks for a plain base[index] access that runs whenever at runs: earlier in its block, in a
+// dominating block, or later on every path before anything could stop control or bring a new index
+static int find_subscript_bound(IrFunc *f, const IrInst *at, SubscriptBound *bound)
+{
+    const IrBlock *block = f->blocks[at->block_id];
+    const IrValue *index = &f->values[bound->index];
+    IrBlockId index_block = index->is_param ? index->def_block :
+                            (index->def_inst ? index->def_inst->block_id : IR_BLOCK_NONE);
+    const IrBlock *walk = block;
+    const IrInst *inst = at->next;
+    int stopped = index_block == IR_BLOCK_NONE;
+
+    for (const IrInst *before = block->first; before && before != at; before = before->next) {
+        if (bounds_subscript(f, before, bound)) {
+            return 1;
+        }
+    }
+
+    for (unsigned steps = 0u; steps < 8u && !stopped; ++steps) {
+        IrBlockId next;
+
+        for (; inst; inst = inst->next) {
+            if (ir_inst_may_stop_control(inst)) {
+                stopped = 1;
+                break;
+            }
+
+            if (bounds_subscript(f, inst, bound)) {
+                return 1;
+            }
+        }
+
+        if (stopped) {
+            break;
+        }
+
+        next = ir_next_certain_block(f, walk);
+
+        if (next == IR_BLOCK_NONE || next >= f->block_count || next == index_block || !f->blocks[next]) {
+            break;
+        }
+
+        walk = f->blocks[next];
+        inst = walk->first;
+    }
+
+    if (!f->dom_valid) {
+        ir_func_compute_doms(f);
+    }
+
+    IrBlockId dom_id = block->idom;
+
+    for (unsigned steps = 0u; steps < 8u && dom_id != IR_BLOCK_NONE && dom_id < f->block_count &&
+         dom_id != block->id; ++steps) {
+        const IrBlock *dom = f->blocks[dom_id];
+
+        if (!dom) {
+            break;
+        }
+
+        for (const IrInst *earlier = dom->first; earlier; earlier = earlier->next) {
+            if (bounds_subscript(f, earlier, bound)) {
+                return 1;
+            }
+        }
+
+        if (dom->idom == dom_id) {
+            break;
+        }
+
+        dom_id = dom->idom;
+    }
+
+    return 0;
+}
+
 static IrValId near_address_base(const IrFunc *f, IrValId id, uint16_t *offset)
 {
     const IrInst *d = f->values[id].def_inst;
@@ -1151,7 +1324,7 @@ static void replace_current_uses(IrFunc *f, IrInst *def, IrValId new_val)
     }
 }
 
-static int simplify_algebraic(IrFunc *f, int reduce_strength)
+static int simplify_algebraic(IrFunc *f, const Parser *parser, int reduce_strength)
 {
     int changed = 0;
     uint32_t r;
@@ -2165,10 +2338,23 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                         const IrValue *index = &f->values[add->ops[0]];
                         uint32_t scale = inst->u.ptr_add.scale;
                         int64_t offset = (int64_t)inst->u.ptr_add.imm_offset + (int64_t)bias * scale;
+                        uint64_t index_max = index->known.valid ? index->known.umax : UINT16_MAX;
 
-                        if (index->type == IR_U16 && index->known.valid &&
-                            (uint64_t)index->known.umax + bias <= UINT16_MAX &&
-                            (uint64_t)index->known.umax * scale <= UINT16_MAX &&
+                        // A plain base[index] that always runs alongside keeps index inside the object
+                        if (index->type == IR_U16 && offset >= 0 && offset <= INT16_MAX &&
+                            (index_max + bias > UINT16_MAX || index_max * scale > UINT16_MAX)) {
+                            SubscriptBound bound = { inst->ops[0], add->ops[0], scale,
+                                                     symbol_object_bytes(f, parser, inst->ops[0]), 0u };
+
+                            if (bound.object_bytes && find_subscript_bound(f, inst, &bound) &&
+                                bound.max_offset / scale < index_max) {
+                                index_max = bound.max_offset / scale;
+                            }
+                        }
+
+                        if (index->type == IR_U16 &&
+                            index_max + bias <= UINT16_MAX &&
+                            index_max * scale <= UINT16_MAX &&
                             offset >= 0 && offset <= INT16_MAX) {
                             inst->ops[1] = add->ops[0];
                             inst->u.ptr_add.imm_offset = (int32_t)offset;
@@ -2275,6 +2461,25 @@ static int simplify_algebraic(IrFunc *f, int reduce_strength)
                         if (!step_changed) {
                             break;
                         }
+                    }
+                }
+
+                // A plain base[i] that always runs alongside base[i + k] leaves i * scale inside the
+                // object, so the displacement cannot carry past the bank of an access that lands there
+                if (inst->op_count == 2u && inst->type == IR_PTR16 &&
+                    (inst->u.ptr_add.flags & IR_MEM_INDEX_WRAP) && inst->u.ptr_add.imm_offset > 0 &&
+                    ir_type_bytes(f->values[inst->ops[1]].type) <= 2u) {
+                    const IrInst *base = f->values[inst->ops[0]].def_inst;
+                    SubscriptBound bound = { inst->ops[0], inst->ops[1], inst->u.ptr_add.scale,
+                                             symbol_object_bytes(f, parser, inst->ops[0]), 0u };
+
+                    if (base && base->op == IR_SYM_ADDR && base->addr_space == AS_NEAR &&
+                        base->u.sym.offset == 0 && bound.object_bytes &&
+                        find_subscript_bound(f, inst, &bound) &&
+                        bound.max_offset + (uint64_t)inst->u.ptr_add.imm_offset <= UINT16_MAX &&
+                        only_addresses_memory(f, inst->result)) {
+                        inst->u.ptr_add.flags &= ~IR_MEM_INDEX_WRAP;
+                        changed = 1;
                     }
                 }
 
@@ -9487,7 +9692,7 @@ int ir_gvn_optimize(IrFunc *f, const Parser *p)
     for (i = 0; i < 4u; ++i) {
         int step = 0;
 
-        if (simplify_algebraic(f, !p || !p->no_strength_reduction)) {
+        if (simplify_algebraic(f, p, !p || !p->no_strength_reduction)) {
             step = 1;
             alg_changed = 1;
             ir_func_recompute_uses(f);
@@ -9705,7 +9910,7 @@ int ir_gvn_optimize(IrFunc *f, const Parser *p)
 
     if (gc.changed) {
         ir_func_recompute_uses(f);
-        simplify_algebraic(f, !p || !p->no_strength_reduction);
+        simplify_algebraic(f, p, !p || !p->no_strength_reduction);
     }
 
     if ((!p || !p->no_body_optimizations) && fold_comparison_masks(f)) {

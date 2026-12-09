@@ -581,6 +581,8 @@ void ir_func_recompute_uses(IrFunc *f);
 void ir_func_rebuild_cfg(IrFunc *f);
 void ir_func_compute_doms(IrFunc *f);
 int ir_block_dominates(const IrFunc *f, IrBlockId a, IrBlockId b);
+int ir_inst_may_stop_control(const IrInst *inst);
+IrBlockId ir_next_certain_block(const IrFunc *f, const IrBlock *block);
 void ir_dce(IrFunc *f);
 void ir_cfg_simplify(IrFunc *f);
 int ir_thread_jumps(IrFunc *f);

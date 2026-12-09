@@ -37,9 +37,14 @@ def main():
         assembly = (OUT / 'copied_index_reload.s').read_text()
         row = body(assembly, 'build_row')
 
-        # Each cell's entry goes straight from A into X, and only the loop's cell counter is read back
+        # Each cell's entry goes straight from A into X, and only the loop's cell counter is read back,
+        # once for each cell's grid read
         assert not re.search(r'^    sta z:\S+\n    tax$', row, re.M), row
-        assert len(re.findall(r'^    ldx z:', row, re.M)) == 1, row
+        assert len(set(re.findall(r'^    ldx (z:\S+)$', row, re.M))) == 1, row
+
+        # The row pointer stays in Y for every store; stepping the next row from rows + 1 would keep a
+        # second pointer alive through the cell and store through it
+        assert not re.search(r'^    sta \(', row, re.M), row
 
     print('PASS: entries copied into X are not reloaded from their slot, Mesen and MSVC agree')
 

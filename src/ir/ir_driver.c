@@ -292,6 +292,35 @@ static int addresses_memory(const IrFunc *f, IrValId value)
     return 0;
 }
 
+// Whether pointer can die at the step small once big is made from small. Small must be the first
+// step the block makes from pointer, and nothing but big may read pointer after the block's last
+// read of small. Otherwise pointer stays alive anyway, and small gives up its folded displacement
+// for nothing
+static int pointer_dies_at_step(const IrBlock *b, const IrInst *small, const IrInst *big, IrValId pointer)
+{
+    const IrInst *last_step_read = small;
+
+    for (const IrInst *inst = b->first; inst != small; inst = inst->next) {
+        if (inst != big && inst->op == IR_PTR_ADD && inst->ops[0] == pointer) {
+            return 0;
+        }
+    }
+
+    for (const IrInst *inst = small->next; inst; inst = inst->next) {
+        if (inst != big && inst_reads_value(inst, small->result)) {
+            last_step_read = inst;
+        }
+    }
+
+    for (const IrInst *inst = last_step_read->next; inst; inst = inst->next) {
+        if (inst != big && inst_reads_value(inst, pointer)) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 // When a block makes p + a and p + b from one near pointer with a < b, make the larger step
 // from the smaller one, right after it, when the larger one only carries the cursor on.
 // Then p can die at its first step, and the cursor can keep one home, as in *p++ = x; *p++ = y
@@ -317,6 +346,10 @@ static void rebase_pointer_steps(IrFunc *f)
                     big->ops[0] != small->ops[0] || big->u.ptr_add.flags != small->u.ptr_add.flags ||
                     big->u.ptr_add.imm_offset <= small->u.ptr_add.imm_offset ||
                     addresses_memory(f, big->result)) {
+                    continue;
+                }
+
+                if (!pointer_dies_at_step(b, small, big, small->ops[0])) {
                     continue;
                 }
 

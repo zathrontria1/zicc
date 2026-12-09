@@ -702,7 +702,7 @@ static void check_shared_scaled_address(unsigned flags, int wide_index, int esca
     ir_func_destroy(f);
 }
 
-static void check_near_fill_displacements(uint32_t upper, int disable_known)
+static void check_near_fill_displacements(uint32_t upper, int disable_known, unsigned step_flags)
 {
     IrFunc *f = ir_func_create("near_fill_displacements", IR_VOID, AS_NONE);
     IrBlock *entry = ir_func_add_block(f, "entry");
@@ -711,14 +711,16 @@ static void check_near_fill_displacements(uint32_t upper, int disable_known)
     static Parser parser;
     MirFunc *mf;
     unsigned stores = 0, steps = 0;
-    int bounded = upper <= 0xfff6u && !disable_known;
+    // The first store goes through the base, which keeps the later ones in its bank, unless the
+    // steps came out of an index sum that may wrap
+    int bounded = !(step_flags & IR_MEM_INDEX_WRAP) || (upper <= 0xfff6u && !disable_known);
 
     parser.no_known_values = disable_known;
     ir_build_store(f, entry, base, value, AS_NEAR, 0, 2u);
 
     for (int32_t offset = 2; offset <= 8; offset += 2) {
         IrValId dest = ir_build_ptr_add(f, entry, IR_PTR16, AS_NEAR, base, IR_VAL_NONE,
-                                      offset, 1u, 0)->result;
+                                      offset, 1u, step_flags)->result;
         ir_build_store(f, entry, dest, value, AS_NEAR, 0, 2u);
     }
 
@@ -750,9 +752,12 @@ static void check_near_fill_displacements(uint32_t upper, int disable_known)
 
 int main(void)
 {
-    check_near_fill_displacements(0xfff6u, 0);
-    check_near_fill_displacements(0xfff7u, 0);
-    check_near_fill_displacements(0xfff6u, 1);
+    check_near_fill_displacements(0xfff6u, 0, 0u);
+    check_near_fill_displacements(0xfff7u, 0, 0u);
+    check_near_fill_displacements(0xfff6u, 1, 0u);
+    check_near_fill_displacements(0xfff6u, 0, IR_MEM_INDEX_WRAP);
+    check_near_fill_displacements(0xfff7u, 0, IR_MEM_INDEX_WRAP);
+    check_near_fill_displacements(0xfff6u, 1, IR_MEM_INDEX_WRAP);
     check_complement_shift_table(0u);
     check_complement_shift_table(1u);
     check_complement_shift_table(2u);

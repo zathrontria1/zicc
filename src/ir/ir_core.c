@@ -1651,6 +1651,62 @@ int ir_block_dominates(const IrFunc *f, IrBlockId a, IrBlockId b)
     return ba->dom_tin != 0 && ba->dom_tin <= bb->dom_tin && bb->dom_tout <= ba->dom_tout;
 }
 
+// A call, inline assembly or volatile access might not hand control on to later code
+int ir_inst_may_stop_control(const IrInst *inst)
+{
+    if (inst->op == IR_CALL || inst->op == IR_INLINE_ASM) {
+        return 1;
+    }
+
+    return (inst->op == IR_LOAD || inst->op == IR_STORE) &&
+           (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO));
+}
+
+// Whether block has nothing that could stop control from reaching its end
+static int block_passes_through(const IrBlock *block)
+{
+    for (const IrInst *inst = block->first; inst; inst = inst->next) {
+        if (ir_inst_may_stop_control(inst)) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// The block every path from block's end goes on to, through a straight branch or the diamond an
+// if statement without else leaves, or IR_BLOCK_NONE
+IrBlockId ir_next_certain_block(const IrFunc *f, const IrBlock *block)
+{
+    const IrInst *term = block->last;
+
+    if (!term) {
+        return IR_BLOCK_NONE;
+    }
+
+    if (term->op == IR_BR) {
+        return term->u.br.target;
+    }
+
+    if (term->op == IR_COND_BR) {
+        IrBlockId targets[2] = { term->u.cond_br.true_target, term->u.cond_br.false_target };
+
+        for (unsigned side = 0u; side < 2u; ++side) {
+            IrBlockId arm = targets[side];
+            IrBlockId join = targets[side ^ 1u];
+            const IrBlock *arm_block = arm < f->block_count ? f->blocks[arm] : NULL;
+
+            // The arm must fall through to the other target without stopping on the way
+            if (arm_block && arm_block->last && arm_block->last->op == IR_BR &&
+                arm_block->last->u.br.target == join && block_passes_through(arm_block)) {
+                return join;
+            }
+        }
+    }
+
+    return IR_BLOCK_NONE;
+}
+
 static void remove_param_at(IrFunc *f, IrBlock *b, uint32_t pidx)
 {
     uint32_t bi;

@@ -5797,62 +5797,6 @@ static int near_ptr_dereferenced_in_block(const IrBlock *block, const IrInst *st
     return 0;
 }
 
-// A call, inline assembly or volatile access might not hand control on to a later dereference
-static int near_ptr_proof_barrier(const IrInst *inst)
-{
-    if (inst->op == IR_CALL || inst->op == IR_INLINE_ASM) {
-        return 1;
-    }
-
-    return (inst->op == IR_LOAD || inst->op == IR_STORE) &&
-           (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO));
-}
-
-// Whether block has nothing that could stop control from reaching its end
-static int near_ptr_block_passes_through(const IrBlock *block)
-{
-    for (const IrInst *inst = block->first; inst; inst = inst->next) {
-        if (near_ptr_proof_barrier(inst)) {
-            return 0;
-        }
-    }
-
-    return 1;
-}
-
-// The block every path from block's end goes on to, through a straight branch or the diamond an
-// if statement without else leaves, or IR_BLOCK_NONE
-static IrBlockId near_ptr_next_certain_block(const IrFunc *f, const IrBlock *block)
-{
-    const IrInst *term = block->last;
-
-    if (!term) {
-        return IR_BLOCK_NONE;
-    }
-
-    if (term->op == IR_BR) {
-        return term->u.br.target;
-    }
-
-    if (term->op == IR_COND_BR) {
-        IrBlockId targets[2] = { term->u.cond_br.true_target, term->u.cond_br.false_target };
-
-        for (unsigned side = 0u; side < 2u; ++side) {
-            IrBlockId arm = targets[side];
-            IrBlockId join = targets[side ^ 1u];
-            const IrBlock *arm_block = arm < f->block_count ? f->blocks[arm] : NULL;
-
-            // The arm must fall through to the other target without stopping on the way
-            if (arm_block && arm_block->last && arm_block->last->op == IR_BR &&
-                arm_block->last->u.br.target == join && near_ptr_block_passes_through(arm_block)) {
-                return join;
-            }
-        }
-    }
-
-    return IR_BLOCK_NONE;
-}
-
 // A non-volatile dereference that control always reaches after stop also proves the pointer stays
 // in bank $7E. The walk follows the later blocks every path passes through, and stops before base
 // is defined again, so the dereference uses the same pointer value
@@ -5873,7 +5817,7 @@ static int near_ptr_dereferenced_after(const IrFunc *f, const IrInst *stop, IrVa
         IrBlockId next;
 
         for (; inst; inst = inst->next) {
-            if (near_ptr_proof_barrier(inst)) {
+            if (ir_inst_may_stop_control(inst)) {
                 return 0;
             }
 
@@ -5883,7 +5827,7 @@ static int near_ptr_dereferenced_after(const IrFunc *f, const IrInst *stop, IrVa
             }
         }
 
-        next = near_ptr_next_certain_block(f, block);
+        next = ir_next_certain_block(f, block);
 
         if (next == IR_BLOCK_NONE || next >= f->block_count || next == def_block || !f->blocks[next]) {
             return 0;
@@ -14171,6 +14115,7 @@ static const IrInst *emit_near_word_fill(IselCtx *ic, const IrInst *first)
     unsigned count;
     int use_displacements;
     int no_wrap = 1;
+    int index_wrap = 0;
 
     if (first->op != IR_STORE || first->u.mem.access_bytes != 2u ||
         (first->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) ||
@@ -14224,6 +14169,7 @@ static const IrInst *emit_near_word_fill(IselCtx *ic, const IrInst *first)
 
         last = store;
         no_wrap &= (step->u.ptr_add.flags & IR_MEM_NOWRAP) != 0u;
+        index_wrap |= (step->u.ptr_add.flags & IR_MEM_INDEX_WRAP) != 0u;
         ++count;
 
         if (f->values[step->result].use_count != 1u) {
@@ -14236,10 +14182,13 @@ static const IrInst *emit_near_word_fill(IselCtx *ic, const IrInst *first)
         return first;
     }
 
-    // Absolute indexing may carry into the next bank, unlike a near pointer increment
+    // Absolute indexing may carry into the next bank, unlike a near pointer increment. When the
+    // first store goes through the cursor itself, that store proves the later ones stay in its bank,
+    // as it does for any other constant offset from a dereferenced near pointer
     use_displacements = stride > 0 &&
-        (no_wrap || ((!ic->parser || !ic->parser->no_known_values) &&
-                    ir_unsigned_max_at(f, cursor, first->block_id) <= 65534u - (uint32_t)stride * count));
+        (no_wrap || (start == 0 && !index_wrap) ||
+         ((!ic->parser || !ic->parser->no_known_values) &&
+          ir_unsigned_max_at(f, cursor, first->block_id) <= 65534u - (uint32_t)stride * count));
     emit_tile_setup_x(ic, &tile);
     emit_load_word_a(ic, value, 0);
     emit_tile_mem_op(ic, M65_STA, MW_A16, &tile, 0, 0);
