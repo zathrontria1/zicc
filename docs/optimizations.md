@@ -1465,6 +1465,39 @@ Overwritten incoming values can omit their entry spill, while live arguments
 retain homes. [Details](technical/register-argument-homes.md),
 [stack reservations](technical/stack-argument-reservations.md).
 
+The IR backend weighs where a value is cheapest to keep. A stack argument stays
+in its incoming slot unless its reads cost more there than the copy to direct
+page, and a value that lives across a call merges with its later copies when
+that removes more work than the slower stack accesses add. Both estimates count
+how often each block runs: branches share the flow equally and loops multiply
+it. Implementation (`mir_estimate_frequency` in `mir_regalloc_params.c`, copy
+coalescing in `mir_regalloc.c`) and
+[stack home tests](../tests/check-stack-homes.py).
+
+### Equality flags that only steer branches
+
+Keep the difference of two words instead of a stored 0/1 when later branches are
+the only readers.
+
+```c
+int differs = a != b;
+if (p->state) update(p);
+if (differs) p->dirty = 1;
+```
+```asm
+lda z:a
+eor z:b      ; zero only when equal
+sta z:differs
+; ...
+lda z:differs
+beq done
+```
+
+Conditions: both sides are words that are not constants, and no other use needs
+the 0/1. An `==` test swaps the branch arms instead. Implementation
+(`ir_split_shared_compares` in `ir_sink.c`) and
+[stack home tests](../tests/check-stack-homes.py).
+
 ### Tiny frames, smaller epilogues and early guards
 
 Allocate very small frames with pushes, preserve only the needed result during

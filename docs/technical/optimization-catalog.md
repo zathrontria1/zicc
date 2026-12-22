@@ -136,7 +136,7 @@ potentially wrapping C loop finite.
 | Guarded field-update leaf | `guarded_updates.inc` | [guarded updates](guarded-updates.md); frames suite |
 | Parameter homes, spills, stack reservations | [codegen.inc](../../src/codegen/codegen.inc) | [register homes](register-argument-homes.md), [stack reservations](stack-argument-reservations.md); frames suite |
 | Small frame allocation, result restoration and early guards | [codegen.inc](../../src/codegen/codegen.inc) | [tiny frames](word-call-optimization.md), [early guards](frame-optimization.md); frames suite |
-| Function/regional DP allocation and helper/callee summaries | [mir_regalloc.c](../../src/ir/mir_regalloc.c) | [allocation contracts](operations.md#direct-page-homes-and-register-cursors); dp-homes/region-homes parts |
+| Function/regional DP allocation and helper/callee summaries | [mir_regalloc.c](../../src/ir/mir_regalloc.c) | [allocation contracts](operations.md#direct-page-homes-and-register-cursors); dp-homes/region-homes/stack-homes parts |
 | Physical private-slot coloring | `frame_packing.inc`, [codegen.inc](../../src/codegen/codegen.inc) | packing and address relocation; private-cleanups/decimal-assembly/frame checks |
 | Dead-home word accumulation | [codegen.inc](../../src/codegen/codegen.inc) | gradient completion; gradient-codegen/private-cleanups parts |
 | Direct staging, fixed addresses and discarded call results | [codegen.inc](../../src/codegen/codegen.inc) | call setup, [argument scheduling](structured-codegen.md); private-cleanups/bank-pointers parts |

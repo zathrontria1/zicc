@@ -704,6 +704,7 @@ PARTS = [
     ('interrupt-indexing', 300),
     ('table-fields', 300),
     ('dp-homes', 600),
+    ('stack-homes', 120),
     ('compare-constants', 600),
     ('index-elimination', 300),
     ('region-homes', 300),

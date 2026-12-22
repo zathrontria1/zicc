@@ -104,6 +104,10 @@ def check_ir_cursor(name, pair):
         escaped = body(assembly, 'run')
         assert 1 <= escaped.count('sta a:.loword(escaped)') <= 2 and 'stz a:.loword(escaped)' in escaped, name
         return
+    elif name == 'recursive':
+        # The unrolled passes step from the first record to the second and third price
+        run_body = body(assembly, 'run')
+        assert 'adc #$000C' in run_body and 'adc #$0014' in run_body, name
     else:
         stride = 6 if name.endswith('_six') else 8
         run_body = body(assembly, 'run')

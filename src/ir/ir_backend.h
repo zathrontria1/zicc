@@ -127,7 +127,12 @@ void mir_split_cold_call_values(MirFunc *mf);
 void mir_drop_saves_kept_at_home(MirFunc *mf);
 int mir_accumulator_live_after(const MirInst *inst);
 void mir_find_param_homes(const MirFunc *mf, uint32_t *home_slot, MirInst **home_store);
+void mir_prefer_param_slots(const MirFunc *mf, const uint32_t *home_slot, MirInst *const *home_store,
+                            uint8_t *prefer_slot);
 void mir_drop_param_home_copy(MirFunc *mf, MirInst *store);
+uint32_t mir_block_weight(const MirBlock *block);
+uint32_t *mir_estimate_frequency(const MirFunc *mf);
+uint32_t *mir_count_slot_penalty(const MirFunc *mf, const uint32_t *frequency);
 void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void *ctx);
 void mir_peephole_optimize(MirFunc *mf, const Parser *p);
 void mir_width_place(MirFunc *mf);

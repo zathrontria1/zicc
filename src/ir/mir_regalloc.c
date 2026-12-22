@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Cycles saved by removing one copy from a stack slot into a direct page word or an index register
+#define COPY_CYCLES_DP 9u
+#define COPY_CYCLES_INDEX 6u
+
 static int bit_test(const uint32_t *bits, uint32_t idx)
 {
     return (bits[idx >> 5] & (1u << (idx & 31u))) != 0;
@@ -42,7 +46,7 @@ static uint32_t next_set_vreg(const uint32_t *bits, uint32_t nv, uint32_t from)
     return nv;
 }
 
-static uint32_t block_weight(const MirBlock *block)
+uint32_t mir_block_weight(const MirBlock *block)
 {
     uint32_t weight = 1u;
 
@@ -840,6 +844,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
     uint32_t *home_slot; // incoming stack word a value may keep as its own home, plus one
     MirInst **home_store;
     uint8_t *home_used;
+    uint8_t *prefer_slot; // argument that is cheaper to read where the caller put it
     uint32_t *parent;
     uint32_t *order;
     uint32_t bi;
@@ -958,7 +963,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                     continue;
                 }
 
-                soft_weight[soft_count] = block_weight(mf->blocks[bi]);
+                soft_weight[soft_count] = mir_block_weight(mf->blocks[bi]);
 
                 soft_copy[soft_count] = inst;
                 soft_access[soft_count++] = access;
@@ -995,6 +1000,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
     home_slot = calloc(nv, sizeof *home_slot);
     home_store = calloc(nv, sizeof *home_store);
     home_used = calloc(nv, sizeof *home_used);
+    prefer_slot = calloc(nv, sizeof *prefer_slot);
     parent = calloc(nv, sizeof *parent);
     order = calloc(nv, sizeof *order);
 
@@ -1003,7 +1009,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
         !dp_in || !dp_out ||
         !interfere || !dp_forbidden || !phys_forbidden || !vreg_no_phys ||
         !vreg_in_loop || !weight || !pref_x || !pref_y || !pref_dp || !home_slot || !home_store ||
-        !home_used || !parent || !order) {
+        !home_used || !prefer_slot || !parent || !order) {
         fputs("zicc: out of memory in mir_regalloc\n", stderr);
         exit(EXIT_FAILURE);
     }
@@ -1018,7 +1024,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
         MirInst *inst;
         uint32_t *buse = block_use + (size_t)bi * words;
         uint32_t *bdef = block_def + (size_t)bi * words;
-        uint32_t w = block_weight(b);
+        uint32_t w = mir_block_weight(b);
 
         for (inst = b->first; inst; inst = inst->next) {
             uint32_t vr;
@@ -1342,7 +1348,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
             uint32_t dst;
             uint32_t src;
             uint32_t depth;
-            uint32_t copy_w;
+            uint32_t copy_flow; // how often this copy runs
         } CopyCand;
 
         uint32_t cand_cap = 0;
@@ -1350,6 +1356,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
         CopyCand *cands = NULL;
         // Values written only by copies, such as a running total carried around a loop
         uint8_t *copy_only = calloc(nv ? nv : 1u, 1);
+        uint32_t *frequency = mir_estimate_frequency(mf);
+        uint32_t *slot_penalty = mir_count_slot_penalty(mf, frequency);
 
         if (!copy_only) {
             fputs("zicc: out of memory in mir_regalloc\n", stderr);
@@ -1384,7 +1392,6 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
             for (bi = 0; bi < nb; ++bi) {
                 MirBlock *b = mf->blocks[bi];
                 MirInst *inst;
-                uint32_t cw = block_weight(b);
                 uint32_t prio;
                 int is_backedge = 0;
 
@@ -1410,7 +1417,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                         cands[cand_count].dst = inst->dst.vreg;
                         cands[cand_count].src = inst->src.vreg;
                         cands[cand_count].depth = prio;
-                        cands[cand_count].copy_w = cw;
+                        cands[cand_count].copy_flow = frequency[bi];
                         ++cand_count;
                     }
                 }
@@ -1477,21 +1484,30 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                     }
                 }
 
-                // Avoid spilling a hot DP-eligible vreg by merging it with a call-crossing vreg,
-                // but DO coalesce a pure phi-temp (weight <= 2*copy_w) to avoid sta dp; lda dp; sta stack
+                // A value that lives across a call needs a stack home. Merge a value that could stay in
+                // direct page into it only if the copies this removes cost more than the slower accesses
                 comb_dp = dp_forbidden[rd] | dp_forbidden[rs];
 
                 if (dp_forbidden[rd] != dp_forbidden[rs] && popcount16(~comb_dp) < 4u) {
-                    uint32_t less_constrained = (popcount16(~dp_forbidden[rs]) >
-                                                 popcount16(~dp_forbidden[rd]))
-                                                    ? rs
-                                                    : rd;
+                    uint32_t value = popcount16(~dp_forbidden[rs]) > popcount16(~dp_forbidden[rd]) ? rs : rd;
+                    int may_use_x = !(phys_forbidden[value] & MR_X);
+                    int may_use_y = !(phys_forbidden[value] & MR_Y) && pref_y[value];
+                    int may_use_index = !vreg_no_phys[value] && (may_use_x || may_use_y);
+                    uint32_t copies = 0;
 
-                    // Each edge's copy costs a load and a store, so a value merged on several edges
-                    // can afford a few slower stack accesses
-                    uint32_t edges = (cands[i].depth >> 1) & 0xFFu;
+                    // Once the value has a stack home, its copies to other stack values can go as well
+                    for (uint32_t j = 0; j < cand_count; ++j) {
+                        uint32_t jd = uf_find(parent, cands[j].dst);
+                        uint32_t js = uf_find(parent, cands[j].src);
+                        uint32_t other = jd == value ? js : js == value ? jd : 0u;
 
-                    if (weight[less_constrained] > cands[i].copy_w * 2u * (edges ? edges : 1u)) {
+                        if (other && jd != js && popcount16(~dp_forbidden[other]) < 4u &&
+                            !bit_test(interfere + (size_t)jd * words, js)) {
+                            copies += cands[j].copy_flow;
+                        }
+                    }
+
+                    if (slot_penalty[value] > copies * (may_use_index ? COPY_CYCLES_INDEX : COPY_CYCLES_DP)) {
                         continue;
                     }
                 }
@@ -1504,6 +1520,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                 vreg_no_phys[rd] |= vreg_no_phys[rs];
                 vreg_in_loop[rd] |= vreg_in_loop[rs];
                 weight[rd] += weight[rs];
+                slot_penalty[rd] += slot_penalty[rs];
                 pref_x[rd] += pref_x[rs];
                 pref_y[rd] += pref_y[rs];
 
@@ -1529,6 +1546,8 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
         }
 
         free(copy_only);
+        free(slot_penalty);
+        free(frequency);
     }
 
     // Rewrite vregs to their coalesced union-find representatives
@@ -1557,6 +1576,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
 
     if (!mf->is_interrupt) {
         mir_find_param_homes(mf, home_slot, home_store);
+        mir_prefer_param_slots(mf, home_slot, home_store, prefer_slot);
     }
 
     // A cold call save slot is only ever copied, so keep it out of the scarce index registers
@@ -1911,8 +1931,13 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
                     }
                 }
 
+                // A far pointer needs both words in direct page, and a soft pointer needs one
+                int read_argument_in_place = prefer_slot[vr] && !soft_first[vr] &&
+                                             mf->vregs[vr].reg_class != RC_DP_PTR &&
+                                             (vr <= 1u || mf->vregs[vr - 1u].reg_class != RC_DP_PTR);
+
                 // Tier 1: Direct Page scratch $02..$21
-                if (!assigned && allow_dp && !mf->is_interrupt) {
+                if (!assigned && allow_dp && !mf->is_interrupt && !read_argument_in_place) {
                     uint32_t k;
                     int want_adj = -1;
 
@@ -2183,6 +2208,7 @@ void mir_regalloc(MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void 
     free(pref_x);
     free(pref_y);
     free(pref_dp);
+    free(prefer_slot);
     free(home_slot);
     free(home_store);
     free(home_used);

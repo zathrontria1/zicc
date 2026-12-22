@@ -1556,6 +1556,17 @@ void ir_split_global_reloads(IrFunc *f)
     ir_func_recompute_uses(f);
 }
 
+static int vallist_has(const IrValList *list, IrValId value)
+{
+    for (uint32_t i = 0; i < list->count; ++i) {
+        if (list->items[i] == value) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 static int is_const_value(const IrFunc *f, IrValId v)
 {
     const IrInst *def = f->values[v].def_inst;
@@ -1603,6 +1614,90 @@ static int block_uses_value(const IrBlock *block, IrValId value)
     return 0;
 }
 
+// Whether an equality test of two changing words only steers branches, at least one of them in
+// another block. Such a test would be kept as a stored 0/1
+static int is_shared_equality(const IrFunc *f, const IrBlock *block, const IrInst *inst)
+{
+    int used_later = 0;
+
+    if (inst->op != IR_CMP || inst->op_count != 2u || is_const_value(f, inst->ops[0]) ||
+        is_const_value(f, inst->ops[1]) ||
+        (inst->u.cmp.pred != IR_CMP_EQ && inst->u.cmp.pred != IR_CMP_NE)) {
+        return 0;
+    }
+
+    for (uint32_t k = 0; k < 2u; ++k) {
+        IrType type = f->values[inst->ops[k]].type;
+
+        if (type != IR_I16 && type != IR_U16) {
+            return 0;
+        }
+    }
+
+    for (uint32_t ui = 0; ui < f->block_count; ++ui) {
+        const IrBlock *at = f->blocks[ui];
+
+        for (const IrInst *use = at->first; use; use = use->next) {
+            if (!ir_inst_uses_value(use, inst->result)) {
+                continue;
+            }
+
+            if (use->op != IR_COND_BR || use->ops[0] != inst->result ||
+                vallist_has(&use->u.cond_br.true_args, inst->result) ||
+                vallist_has(&use->u.cond_br.false_args, inst->result)) {
+                return 0;
+            }
+
+            used_later |= at != block;
+        }
+    }
+
+    return used_later;
+}
+
+// Keep the difference of the two words instead of a 0/1. It is zero exactly when they are equal, so
+// each branch can test it directly and nothing has to build the flag
+static void branch_on_difference(IrFunc *f, IrBlock *block, IrInst *inst)
+{
+    IrValId cond = inst->result;
+    IrInst *difference = ir_inst_create(f, IR_XOR, IR_U16, AS_NONE);
+
+    difference->op_count = 2u;
+    difference->ops[0] = inst->ops[0];
+    difference->ops[1] = inst->ops[1];
+    ir_block_insert_before(block, inst, difference);
+    f->values[difference->result].def_block = block->id;
+
+    for (uint32_t ui = 0; ui < f->block_count; ++ui) {
+        IrBlock *at = f->blocks[ui];
+        IrInst *branch = at->last;
+        IrInst *test;
+
+        if (!branch || branch->op != IR_COND_BR || branch->ops[0] != cond) {
+            continue;
+        }
+
+        test = ir_inst_create(f, IR_BOOL, inst->type, AS_NONE);
+        test->op_count = 1u;
+        test->ops[0] = difference->result;
+        ir_block_insert_before(at, branch, test);
+        f->values[test->result].def_block = at->id;
+        branch->ops[0] = test->result;
+
+        if (inst->u.cmp.pred == IR_CMP_EQ) {
+            IrBlockId target = branch->u.cond_br.true_target;
+            IrValList args = branch->u.cond_br.true_args;
+
+            branch->u.cond_br.true_target = branch->u.cond_br.false_target;
+            branch->u.cond_br.true_args = branch->u.cond_br.false_args;
+            branch->u.cond_br.false_target = target;
+            branch->u.cond_br.false_args = args;
+        }
+    }
+
+    ir_block_remove(block, inst);
+}
+
 void ir_split_shared_compares(IrFunc *f)
 {
     ir_func_recompute_uses(f);
@@ -1613,6 +1708,13 @@ void ir_split_shared_compares(IrFunc *f)
 
         while (inst) {
             IrInst *next = inst->next;
+
+            if (is_shared_equality(f, block, inst)) {
+                branch_on_difference(f, block, inst);
+                inst = next;
+                continue;
+            }
+
             IrValId cond = inst->result;
             const IrInst *branch = block->last;
             // A test that steers its own block's branch is made here anyway
