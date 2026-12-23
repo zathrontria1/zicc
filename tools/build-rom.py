@@ -1263,6 +1263,153 @@ def share_shift_tables(inputs):
     return result
 
 
+# Only compiler-emitted entries carry a known return convention
+CODE_ENTRY = re.compile(r'^\.segment "(C_\w+)"\n\.export (\w+)\n\2:$', re.M)
+DIRECT_TRANSFER = re.compile(r'^    (jsl|jml) (\w+)$', re.M)
+
+
+def shorten_calls(sources, placements, imports):
+    banks = {}
+    bodies = {}
+
+    for path, text in sources.items():
+        for match in interrupt_addressing.FUNCTION.finditer(text):
+            body = match[0]
+            entry = CODE_ENTRY.search(body)
+
+            if not entry or entry[1] not in placements or body.count('.segment ') != 1:
+                continue
+
+            name = entry[2]
+            banks[name] = placements[entry[1]][0]
+            bodies[name] = (path, body)
+
+    # A near return pops one byte less. Keep the long entry whenever a caller
+    # can escape this unit or the body can observe its incoming stack layout
+    near = set()
+    calls = {}
+
+    for name, (path, body) in bodies.items():
+        if ('; private direct entry\n' in body and name not in imports and
+                '    rtl\n' in body and not re.search(r',s\b|^    (?:tsc|tsx|jml|rti|rts)\b', body, re.M)):
+            near.add(name)
+
+        for op, target in DIRECT_TRANSFER.findall(body):
+            calls.setdefault(target, []).append((name, op))
+
+    for target in near.copy():
+        callers = calls.get(target, [])
+
+        if not callers or any(op != 'jsl' or banks[name] != banks[target] or
+                              bodies[name][0] != bodies[target][0] for name, op in callers):
+            near.remove(target)
+            continue
+
+        # Calls outside ordinary functions (including interrupt segments) stay long
+        text = sources[bodies[target][0]]
+
+        if text.count(f'    jsl {target}\n') != len(callers) or f'    jml {target}\n' in text:
+            near.remove(target)
+
+    def rewrite(match):
+        body = match[0]
+        entry = CODE_ENTRY.search(body)
+
+        if not entry or entry[2] not in bodies or bodies[entry[2]][1] != body:
+            return body
+
+        name = entry[2]
+
+        def transfer(site):
+            op, target = site.groups()
+
+            if op == 'jml' and banks.get(target) == banks[name]:
+                return f'    jmp .loword({target})'
+
+            if op == 'jsl' and target in near:
+                return f'    jsr .loword({target})'
+
+            return site[0]
+
+        if name in near:
+            body = body.replace('    rtl\n', '    rts\n')
+
+        return DIRECT_TRANSFER.sub(transfer, body)
+
+    return {path: interrupt_addressing.FUNCTION.sub(rewrite, text) for path, text in sources.items()}
+
+
+def compact_code(units, placements, free, previous_sizes):
+    # Slide code left within each contiguous run. Data, batch padding and
+    # reserved ROM ranges stay put, and no transfer changes banks
+    code = [unit for unit in units if unit.kind == 'code']
+    cursor = {}
+
+    for unit in sorted(code, key=lambda item: placements[item.name]):
+        bank, start = placements[unit.name]
+        end = start + previous_sizes[unit.name]
+        old_end, new_end = cursor.get(bank, (start, start))
+
+        if start != old_end:
+            free[bank].append((new_end, old_end))
+            new_end = start
+
+        offset = (new_end + unit.alignment - 1) & -unit.alignment
+        free[bank].append((new_end, offset))
+        placements[unit.name] = bank, offset
+        cursor[bank] = end, offset + unit.size
+
+    for bank, (old_end, new_end) in cursor.items():
+        free[bank].append((new_end, old_end))
+
+    for spans in free:
+        merged = []
+
+        for lo, hi in sorted(spans):
+            if lo == hi:
+                continue
+
+            if merged and merged[-1][1] == lo:
+                merged[-1] = merged[-1][0], hi
+            else:
+                merged.append((lo, hi))
+
+        spans[:] = merged
+
+
+def finalize_calls(selected, units, placements, free, log):
+    objects = {o['path']: o for o in selected if o['source'].suffix == '.c' and o['owner'] == 'application'}
+    sources = {obj: obj.with_suffix('.s').read_text() for obj in objects}
+    imports = set().union(*(o.get('imports', set()) for o in selected))
+    by_name = {unit.name: unit for unit in units}
+    previous_sizes = {unit.name: unit.size for unit in units}
+
+    for obj, text in shorten_calls(sources, placements, imports).items():
+        if sources[obj] == text:
+            continue
+
+        info = objects[obj]
+        asm = obj.with_suffix('.s')
+        save(asm, text)
+        run([CC65/f'ca65{EXE}', '--cpu', '65816', '-g', '-I', ROOT, '-I', info['source'].parent,
+             *info['flags'], '-o', obj, asm], log)
+        info.pop('debug_source', None)
+        info['segments'], _, _ = inspect(obj, log)
+
+        for name, size, alignment in info['segments']:
+            if not name.startswith('C_') or name not in by_name:
+                continue
+
+            unit = by_name[name]
+
+            if size > unit.size or alignment != unit.alignment:
+                raise RuntimeError(f'unexpected layout change while shortening {name}')
+
+            unit.size = size
+
+    compact_code(units, placements, free, previous_sizes)
+
+
 def transform_input(source, text, ident, owner, stage, runtime_symbols, candidates):
     if source.suffix == '.c':
         # The HiROM vector stub already establishes the handler bank
@@ -1794,6 +1941,10 @@ def build_image(args, output, log):
                 break
             units = link_units
             selected = selected + [init_object]
+
+            if stage == 4 and args.opt_level != '0':
+                finalize_calls(selected, units, placements, free, log)
+
             attempt = evidence / f'{banks*64}k-stage{stage}'; attempt.mkdir(exist_ok=True)
             cfg = attempt/'link.cfg'
             save(cfg, config(units, placements, banks, nmi_parts, runtime_ram, near_objects, promoted,

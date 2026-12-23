@@ -11663,6 +11663,15 @@ static void merge_stack_releases(MirFunc *mf)
                 clc = at->first;
             }
 
+            // Keep the result in X across adjacent argument and frame cleanup
+            if (at == b && first_tcs && first_tcs->op == M65_TCS && clc &&
+                clc->op == M65_TXA && clc->width_req == MW_A16 && clc->next &&
+                clc->next->op == M65_TAX && clc->next->next && clc->next->next->op == M65_TSC) {
+                mir_block_remove(b, clc->next);
+                mir_block_remove(b, clc);
+                clc = first_tcs->next;
+            }
+
             if (clc && clc->op == M65_TSC) {
                 reread = clc;
                 clc = clc->next;
@@ -11680,6 +11689,7 @@ static void merge_stack_releases(MirFunc *mf)
             }
 
             first->src.imm += second->src.imm;
+            first_tcs->stack_delta += second_tcs->stack_delta;
             if (reread) {
                 mir_block_remove(at, reread);
             }
@@ -14530,6 +14540,160 @@ void mir_fold_near_tail_calls(MirFunc *mf, const Parser *p)
     }
 }
 
+// Three PHX pushes pay for loading X once, and the next LDX replaces X and N/Z
+static void push_repeated_words(MirFunc *mf, MirBlock *block, MirInst *first)
+{
+    MirInst *end = first;
+    MirInst *overwrite;
+    unsigned count = 0;
+
+    if (first->mode != AM_IMM || first->src.kind != MOP_IMM || first->src.sym) {
+        return;
+    }
+
+    while (end && end->op == M65_PEA && end->mode == AM_IMM &&
+           opnd_equal(&first->src, &end->src)) {
+        ++count;
+        end = end->next;
+    }
+
+    if (count < 3) {
+        return;
+    }
+
+    overwrite = end;
+
+    while (overwrite && overwrite->op == M65_PEA) {
+        overwrite = overwrite->next;
+    }
+
+    if (!overwrite || overwrite->op != M65_LDX || overwrite->mode != AM_IMM) {
+        return;
+    }
+
+    mir_block_insert_before(block, first, mir_inst_create(mf, M65_LDX, AM_IMM, MW_ANY, first->src));
+
+    for (MirInst *push = first; push != end; push = push->next) {
+        push->op = M65_PHX;
+        push->mode = AM_IMP;
+        push->src = mop_none();
+        mir_inst_compute_effects(push);
+    }
+}
+
+// Keep unrolled stores in order. Two cheaper TXAs pay for saving the word in X
+static void reuse_store_constant(MirFunc *mf, MirBlock *block, MirInst *first)
+{
+    MirInst *last = NULL;
+    unsigned repeats = 0;
+    MirLiveInfo li;
+    uint32_t live;
+
+    if (first->mode != AM_IMM || first->width_req != MW_A16 || first->src.sym) {
+        return;
+    }
+
+    for (MirInst *at = first->next; at; at = at->next) {
+        if ((at->op != M65_STA && at->op != M65_LDA && at->op != M65_SEP && at->op != M65_REP) ||
+            (at->uses & MR_X)) {
+            break;
+        }
+
+        if (at->op == M65_LDA && at->width_req == MW_A16 && at->mode == AM_IMM &&
+            opnd_equal(&first->src, &at->src)) {
+            last = at;
+            ++repeats;
+        }
+    }
+
+    if (repeats < 2) {
+        return;
+    }
+
+    compute_liveness(mf, &li);
+    live = live_after_inst(mf, &li, block, last);
+    free_liveness(&li);
+
+    if (live & MR_X) {
+        return;
+    }
+
+    for (MirInst *at = first->next; at != last->next; at = at->next) {
+        if (at->op == M65_LDA && at->width_req == MW_A16 && at->mode == AM_IMM &&
+            opnd_equal(&first->src, &at->src)) {
+            at->op = M65_TXA;
+            at->mode = AM_IMP;
+            at->src = mop_none();
+            mir_inst_compute_effects(at);
+        }
+    }
+
+    mir_block_insert_after(block, first, mir_inst_create(mf, M65_TAX, AM_IMP, MW_A16, mop_none()));
+}
+
+static void compact_final_words(MirFunc *mf, MirBlock *block)
+{
+    for (MirInst *inst = block->first; inst; inst = inst->next) {
+        MirInst *prev = inst->prev;
+        MirInst *next = inst->next;
+
+        if (inst->op == M65_PEA) {
+            push_repeated_words(mf, block, inst);
+        } else if (inst->op == M65_LDA) {
+            reuse_store_constant(mf, block, inst);
+        }
+
+        // The mask removes bit 7, the only extra low bit from shifting a word
+        if (inst->op == M65_LSR && inst->mode == AM_ACC && inst->width_req == MW_A8 &&
+            prev && prev->op == M65_SEP && prev->src.imm == 0x20 &&
+            next && next->op == M65_REP && next->src.imm == 0x20) {
+            MirInst *mask = next->next;
+
+            if (mask && mask->op == M65_AND && mask->mode == AM_IMM &&
+                mask->width_req == MW_A16 && !mask->src.sym && (unsigned)mask->src.imm < 128u) {
+                inst->width_req = MW_A16;
+                mir_inst_compute_effects(inst);
+                mir_block_remove(block, prev);
+                mir_block_remove(block, next);
+            }
+        }
+
+        // A byte store ignores the high byte, and the next word load replaces A and N/Z
+        if (inst->op == M65_SEP && inst->src.imm == 0x20 && prev && prev->op == M65_AND &&
+            prev->mode == AM_IMM && prev->width_req == MW_A16 && !prev->src.sym &&
+            prev->src.imm == 0xFF && next && next->op == M65_STA && next->width_req == MW_A8 &&
+            next->next && next->next->op == M65_REP && next->next->src.imm == 0x20 &&
+            next->next->next && next->next->next->op == M65_LDA &&
+            next->next->next->width_req == MW_A16) {
+            mir_block_remove(block, prev);
+        }
+
+        // A store preserves N/Z. If the reload refreshes them, a spare X can do that too
+        if (inst->op == M65_LDA && prev && prev->op == M65_STA &&
+            !inst->is_volatile && !prev->is_volatile && inst->mode == prev->mode &&
+            (inst->mode == AM_STACK || is_private_word(inst)) &&
+            inst->width_req == MW_A16 && prev->width_req == MW_A16 &&
+            opnd_equal(&inst->src, &prev->src)) {
+            MirLiveInfo li;
+            uint32_t live;
+
+            compute_liveness(mf, &li);
+            live = live_after_inst(mf, &li, block, inst);
+            free_liveness(&li);
+
+            if (!(live & MR_NZ) || (prev->prev && prev_sets_nz_from_a(prev->prev, MW_A16))) {
+                mir_block_remove(block, inst);
+                inst = prev;
+            } else if (!(live & MR_X)) {
+                inst->op = M65_TAX;
+                inst->mode = AM_IMP;
+                inst->src = mop_none();
+                mir_inst_compute_effects(inst);
+            }
+        }
+    }
+}
+
 void mir_peephole_post(MirFunc *mf, const Parser *p)
 {
     uint32_t bi;
@@ -15078,4 +15242,8 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
     load_parked_low_byte_directly(mf);
     carry_division_remainder_in_a(mf);
     park_masked_store_in_y(mf);
+
+    for (bi = 0; bi < mf->block_count; ++bi) {
+        compact_final_words(mf, mf->blocks[bi]);
+    }
 }

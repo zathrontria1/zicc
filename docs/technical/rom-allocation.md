@@ -38,7 +38,7 @@ fit warning. Stages are attempted in order where their bank requirements allow.
 | 1 | All code in `$C0` | Existing short calls; main remains a long entry |
 | 2 | All code in `$C1` | Short calls within that bank |
 | 3 | Application code in `$C1`; startup and runtime in `$C2` | Short application calls; long runtime calls/returns |
-| 4 | Individual C functions packed across eligible banks | Ordinary calls/returns uniformly use JSL/RTL |
+| 4 | Individual C functions packed across eligible banks | JSL/RTL by default, with eligible private calls shortened after placement |
 
 The default policy favors short calls over the smallest possible image. If
 stage 2 fails, grow to 256 KiB and try stage 3 before uniform long-call packing,
@@ -77,6 +77,16 @@ stage-3 runtime entries while application functions retain their short entry
 convention. All long-return runtime C functions also use long calls internally.
 Handwritten runtime variants adjust caller-owned argument offsets, leaving
 local saves and the memcpy execution thunk unchanged.
+
+After stage 4 packing, the driver shortens same-bank tail jumps between
+application C functions to JMP. These jumps reuse the caller's return address.
+For a private function with only direct JSL callers in the same unit and bank,
+the driver can also change all calls to JSR and all returns to RTS together.
+It keeps long entries for address-taken functions, adapters, visible frames,
+stack-relative accesses and tail-call chains. It reassembles changed objects
+and slides code within each contiguous run, preserving alignment and bank
+choice. The manifest reports the resulting sizes and free ranges. Initial
+bank selection still uses the long encodings.
 
 Main remains a JSL/RTL entry in every stage, including startup in a different
 bank. Interrupt entry stubs use JML to their actual handlers; handlers return

@@ -1526,6 +1526,14 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         cb->append_asm(ctx, marker, sizeof marker - 1);
     }
 
+    if (mf->is_long_return && p->opt_level > 0 && f->symbol->internal &&
+        !f->symbol->address_taken && !f->symbol->adapter_used && !mf->is_interrupt &&
+        !frame_address_visible && cb && cb->append_asm) {
+        static const char marker[] = "; private direct entry\n";
+
+        cb->append_asm(ctx, marker, sizeof marker - 1);
+    }
+
     mir_emit_function(mf, p, cb, ctx);
 
     mir_func_destroy(mf);

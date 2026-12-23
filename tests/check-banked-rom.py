@@ -1162,15 +1162,175 @@ end,emu.callbackType.exec,{sy['__main_exit']},{sy['__main_exit']})
     return support.emulate(rom,sy,0,extra_checks=checks)
 
 
+def check_call_placement():
+    source = """; allocation function 1 begin
+.segment "C_caller"
+.export caller
+caller:
+    jsl helper
+    jml relay
+; allocation function 1 end
+; allocation function 2 begin
+; private direct entry
+.segment "C_helper"
+.export helper
+helper:
+    rtl
+; allocation function 2 end
+; allocation function 3 begin
+.segment "C_relay"
+.export relay
+relay:
+    rtl
+; allocation function 3 end
+"""
+    placement = {'C_caller': (0, 0), 'C_helper': (1, 0), 'C_relay': (1, 1)}
+
+    def shorten(text, imports=()):
+        return builder.shorten_calls({'a': text}, placement, imports)['a']
+
+    assert shorten(source) == source
+    placement['C_helper'] = (0, 8)
+    assert 'jsr .loword(helper)' in shorten(source)
+    assert shorten(source, {'helper'}) == source
+
+    for unsafe in ('    lda 4,s', '    tsc', '    jml relay'):
+        changed = source.replace('helper:\n', f'helper:\n{unsafe}\n')
+        assert shorten(changed) == changed
+
+    for unsafe in ('    jml helper', '    jsl helper\n    jml helper'):
+        changed = source.replace('    jsl helper', unsafe)
+        assert shorten(changed) == changed.replace('    jml helper', '    jmp .loword(helper)')
+
+    escaped = source.replace('; private direct entry\n', '')
+    assert shorten(escaped) == escaped
+
+    units = [builder.Unit('C_caller', 6, 1, 'code', 'application'),
+             builder.Unit('C_helper', 1, 2, 'code', 'application'),
+             builder.Unit('C_relay', 1, 1, 'code', 'application')]
+    free = [[(9, 16)], [(0, 1), (2, 16)]]
+    builder.compact_code(units, placement, free, {'C_caller': 8, 'C_helper': 1, 'C_relay': 1})
+    assert placement == {'C_caller': (0, 0), 'C_helper': (0, 6), 'C_relay': (1, 1)}
+    assert free == [[(7, 16)], [(0, 1), (2, 16)]]
+
+
+def check_short_calls():
+    source = r"""
+static __noinline unsigned private_shift(unsigned x)
+{
+    return (x >> 9) & 31;
+}
+
+static __noinline unsigned callback(unsigned x)
+{
+    return x + 1;
+}
+
+unsigned (*volatile indirect)(unsigned) = callback;
+
+__noinline unsigned wide_shift(unsigned x)
+{
+    return (x >> 9) & 255;
+}
+
+__noinline unsigned sum_words(unsigned a, unsigned b, unsigned c, unsigned d, unsigned e, unsigned f)
+{
+    return a + b + c + d + e + f;
+}
+
+__noinline unsigned call_words(void)
+{
+    return sum_words(2, 4, 7, 0, 0, 0);
+}
+
+__noinline void clear_first(unsigned *local)
+{
+    local[0] = 0;
+}
+
+__noinline unsigned framed_words(unsigned x)
+{
+    unsigned local[4];
+
+    clear_first(local);
+    return sum_words(x, 4, 7, 0, 0, 0);
+}
+
+__noinline unsigned relay(unsigned x)
+{
+    return wide_shift(x);
+}
+
+volatile unsigned words[6];
+volatile unsigned char kick;
+
+__noinline void fill_words(void)
+{
+    words[0] = 1;
+    words[1] = 384;
+    kick = 1;
+    words[2] = 2;
+    words[3] = 384;
+    kick = 1;
+    words[4] = 3;
+    words[5] = 384;
+    kick = 1;
+}
+
+volatile unsigned value = 0xffff;
+
+int main(void)
+{
+    fill_words();
+
+    if (callback(value) != 0 || indirect(value) != 0) {
+        return 3;
+    }
+
+    if (framed_words(value) != 10) {
+        return 4;
+    }
+
+    if (words[1] != 384 || words[3] != 384 || words[5] != 384 || kick != 1) {
+        return 2;
+    }
+
+    return private_shift(value) != 31 || relay(value) != 127 || call_words() != 13;
+}
+"""
+    rom, symbols, manifest = compile_rom('short_calls', source, '--stage', '4')
+    directory = Path(manifest['evidence']) / 'stage4'
+    text = next(directory.glob('*_short_calls.s')).read_text()
+
+    assert '    jsr .loword(__short_calls__private_shift)' in text, text
+    assert '    jsl __short_calls__callback' in text
+    assert '    rtl' in text.split('__short_calls__callback:', 1)[1].split('__size_', 1)[0]
+    assert '    lsr a\n    and #$001F\n    rts' in text
+    assert '    jmp .loword(wide_shift)' in text
+    assert '    ldx #$0000\n' + '    phx\n' * 3 + '    pea $0007' in text
+    assert '    jsl sum_words' in text
+    cleanup = text.split('framed_words:', 1)[1].split('__size_framed_words', 1)[0]
+    assert cleanup.split('    jsl sum_words', 1)[1].count('    tcs') == 1, cleanup
+    assert '    txa\n    tax' not in cleanup
+    stores = text.split('fill_words:', 1)[1].split('__size_fill_words', 1)[0]
+    assert stores.count('    lda #$0180') == 1 and stores.count('    txa') == 2, stores
+    assert stores.count('    sta a:.loword(kick)') == 3, stores
+    return support.emulate(rom, symbols, 0, seed=True)
+
+
 def main():
     global OUT
-    parts=['packing','abi-1','abi-2','abi-3','abi-4','assets','ordinary','code','console-3','console-4','source-names','near-startup','exhirom','byte-copies']
+    parts=['short-calls','packing','abi-1','abi-2','abi-3','abi-4','assets','ordinary','code','console-3','console-4','source-names','near-startup','exhirom','byte-copies']
     parser=argparse.ArgumentParser();parser.add_argument('--list-parts',action='store_true');parser.add_argument('--part',choices=parts);args=parser.parse_args()
     if args.list_parts:print(json.dumps(parts));return
     if args.part:OUT=OUT/args.part
     OUT.mkdir(parents=True,exist_ok=True);support.OUT=OUT
     (OUT/'resource.bin').write_bytes(bytes(range(256)))
     report={}
+    if args.part is None or args.part == 'short-calls':
+        check_call_placement()
+        report['short-calls'] = check_short_calls()
+
     if args.part is None or args.part=='byte-copies':
         report['byte-copies']=check_rom_byte_copies()
     if args.part is None or args.part=='exhirom':
@@ -1261,17 +1421,19 @@ def main():
         for function in ('tail_wrapper','switch_pointer'):
             wrapper=assemblies.split(f'{function}:',1)[1].split(f'__size_{function}',1)[0]
             for target in ('tail_a','tail_b'):
-                jump=f'jml {target}' if stage==4 else f'jmp .loword({target})'
+                same_bank = sy[function] >> 16 == sy[target] >> 16
+                jump = f'jmp .loword({target})' if same_bank else f'jml {target}'
                 assert jump in wrapper,(stage,function,jump,wrapper)
         for function,target in (
             ('tail_local_array','tail_read_byte'),('tail_local_member','tail_read_byte'),
             ('tail_local_scalar','tail_read_word'),('tail_publish_local','tail_read_published'),
         ):
             body=assemblies.split(f'{function}:',1)[1].split(f'__size_{function}',1)[0]
-            call=f'jsl _{target}' if stage==4 else f'jsr .loword({target})'
+            call = f'jsl {target}' if stage == 4 else f'jsr .loword({target})'
             assert call in body,(stage,function,body)
         forward=assemblies.split('tail_forward_pointer:',1)[1].split('__size_tail_forward_pointer',1)[0]
-        jump='jml tail_read_byte' if stage==4 else 'jmp .loword(tail_read_byte)'
+        same_bank = sy['tail_forward_pointer'] >> 16 == sy['tail_read_byte'] >> 16
+        jump = 'jmp .loword(tail_read_byte)' if same_bank else 'jml tail_read_byte'
         assert jump in forward,(stage,forward)
         finish=assemblies.split('finish_bits:',1)[1].split('__size_finish_bits',1)[0]
         register_loop = re.search(
