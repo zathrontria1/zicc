@@ -5486,6 +5486,7 @@ typedef struct {
     uint8_t prefer_y;
     IrValId shared_index_ptr;
     uint8_t share_scaled_value;
+    uint8_t reuse_header_index;
     IrValId idx_val; // index vreg for ADDR_TILE_SYM_IDX
     uint32_t scale;
     uint16_t index_bias;
@@ -6557,6 +6558,7 @@ static void emit_tile_setup_x(IselCtx *ic, const AddrTile *tile)
 {
     int use_y = tile->kind == ADDR_TILE_DP_IND_Y && tile->idx_val != IR_VAL_NONE;
     int share_scaled = tile->shared_index_ptr || tile->share_scaled_value;
+    MirBlock *index_header = NULL;
 
     if (tile->kind == ADDR_TILE_NEAR_PTR) {
         if (tile->prefer_y) {
@@ -6587,7 +6589,13 @@ static void emit_tile_setup_x(IselCtx *ic, const AddrTile *tile)
         return;
     }
 
-    if (share_scaled && ic->scaled_index_block == ic->cur &&
+    // The loop header computes this parameter's scaled offset before either guard
+    if (tile->reuse_header_index && ic->ir->values[tile->idx_val].is_param) {
+        index_header = ic->block_map[ic->ir->values[tile->idx_val].def_block];
+    }
+
+    if (share_scaled && ic->scaled_index_block &&
+        (ic->scaled_index_block == ic->cur || ic->scaled_index_block == index_header) &&
         ic->scaled_index_value == tile->idx_val && ic->scaled_index_scale == tile->scale &&
         ic->scaled_index_bias == tile->index_bias) {
         mir_emit_copy(ic->mf, ic->cur, mop_phys(REG_X), mop_vreg(ic->scaled_index_vreg), MW_A16);
@@ -10182,6 +10190,7 @@ static int emit_bit_pair_operand(IselCtx *ic, const IrInst *inst)
     tile.kind = ADDR_TILE_SYM_IDX;
     tile.scale = 2;
     tile.share_scaled_value = 1;
+    tile.reuse_header_index = 1;
     emit_tile_setup_x(ic, &tile);
     emit_load_word_a(ic, inst->ops[0], 0);
     mir_emit(ic->mf, ic->cur, M65_ORA, AM_LONG_X, MW_A16, mop_sym(ic->word_bits, high * 16, 0, 1));

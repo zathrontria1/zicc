@@ -2001,6 +2001,30 @@ void ir_sink_single_use_loads(IrFunc *f)
 
             use = find_single_use(f, inst->result);
 
+            // Keep a masked byte next to its ROM subscript instead of saving it across another read
+            if (block->loop_depth && inst->type == IR_U8 && use && use == inst->next &&
+                use->op == IR_ZEXT && use->type == IR_U16 && f->values[use->result].use_count == 1u) {
+                IrInst *mask = use->next;
+
+                while (mask && !clobbers_memory(mask) && !ir_inst_uses_value(mask, use->result)) {
+                    mask = mask->next;
+                }
+
+                IrInst *address = mask ? mask->next : NULL;
+
+                if (mask && mask->op == IR_AND && mask != use->next &&
+                    address && address->op == IR_PTR_ADD && address->addr_space == AS_ROM &&
+                    address->op_count == 2u && address->ops[1] == mask->result) {
+                    next = use->next;
+                    ir_block_remove(block, inst);
+                    ir_block_remove(block, use);
+                    ir_block_insert_before(block, mask, inst);
+                    ir_block_insert_before(block, mask, use);
+                    inst = next;
+                    continue;
+                }
+            }
+
             // Branch arguments and terminators keep their reads where they are
             if (!use || use->block_id == bi || ir_op_is_terminator(use->op) ||
                 !f->blocks[use->block_id]->reachable ||

@@ -1212,8 +1212,39 @@ static int prefer_near_cursor(const IrFunc *f, const LoopInfo *loop, const IrIns
                in_object_reach(f, address, (uint32_t)limit->known.umax) > 65536u;
 }
 
+// Both bit masks will use the same byte offset as a word array indexed by iv
+static int shares_bit_index(const IrFunc *f, const LoopInfo *loop, IrValId iv)
+{
+    unsigned halves = 0;
+
+    for (uint32_t k = 0; k < loop->block_count; ++k) {
+        const IrBlock *block = f->blocks[loop->blocks[k]];
+
+        for (const IrInst *inst = block->first; inst; inst = inst->next) {
+            const IrInst *index;
+            int32_t value;
+
+            if (inst->op != IR_SHL || inst->type != IR_U16 ||
+                !is_const_i16(f, inst->ops[0], &value) || value != 1) {
+                continue;
+            }
+
+            index = f->values[inst->ops[1]].def_inst;
+
+            if (inst->ops[1] == iv) {
+                halves |= 1u;
+            } else if (index && (index->op == IR_OR || index->op == IR_ADD) &&
+                       index->ops[0] == iv && is_const_i16(f, index->ops[1], &value) && value == 8) {
+                halves |= 2u;
+            }
+        }
+    }
+
+    return halves == 3u;
+}
+
 // A bounded ROM index fits in X, so the loop need not carry a separate three-byte pointer
-static int prefer_rom_index(const IrFunc *f, const IrInst *guard, const IrInst *address,
+static int prefer_rom_index(const IrFunc *f, const LoopInfo *loop, const IrInst *guard, const IrInst *address,
                             IrValId iv, IrValId init, int32_t step)
 {
     const IrInst *base = f->values[address->ops[0]].def_inst;
@@ -1222,11 +1253,20 @@ static int prefer_rom_index(const IrFunc *f, const IrInst *guard, const IrInst *
     if (address->type != IR_PTR24 || address->addr_space != AS_ROM ||
         !base || base->op != IR_SYM_ADDR || !guard || guard->ops[0] != iv ||
         (guard->u.cmp.pred != IR_CMP_ULT && guard->u.cmp.pred != IR_CMP_SLT) ||
-        step != 1 || nonnegative_word_bound(f, init) < 0) {
+        step != 1) {
         return 0;
     }
 
     bound = nonnegative_word_bound(f, guard->ops[1]);
+
+    // The unsigned guard bounds the slot in the body even with an unknown start
+    if (nonnegative_word_bound(f, init) < 0 &&
+        !(guard->u.cmp.pred == IR_CMP_ULT && f->values[iv].type == IR_U16 && bound > 0 && bound <= 8 &&
+          address->block_id != guard->block_id && address->u.ptr_add.scale == 2u &&
+          f->parser && f->parser->lut_synthesis_mode >= OPT_LUT_SMALL && shares_bit_index(f, loop, iv))) {
+        return 0;
+    }
+
     return bound > 0 && (uint64_t)(bound - 1) * address->u.ptr_add.scale <= UINT16_MAX;
 }
 
@@ -2187,7 +2227,7 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
                     }
 
                     if ((!p || !p->no_indexed_operands) &&
-                        (prefer_rom_index(f, guard, inst, iv, init_v, step) ||
+                        (prefer_rom_index(f, lp, guard, inst, iv, init_v, step) ||
                          prefer_word_index_across_call(f, lp, inst))) {
                         inst = next;
                         continue;

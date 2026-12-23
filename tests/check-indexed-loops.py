@@ -14,6 +14,73 @@ KERNELS = """
 extern const unsigned columns[16];
 extern unsigned bins[32];
 
+typedef struct {
+    unsigned x, y;
+} shot_t;
+
+extern shot_t shots[33];
+extern shot_t *end;
+
+void mark_named(void)
+{
+    for (shot_t *f = shots; f != end; f++) {
+        unsigned row = (f->y >> 9) & 31;
+        unsigned col = (f->x >> 9) & 15;
+
+        bins[row] |= columns[col];
+    }
+}
+
+void mark_direct(void)
+{
+    for (shot_t *f = shots; f != end; f++) {
+        bins[(f->y >> 9) & 31] |= columns[(f->x >> 9) & 15];
+    }
+}
+
+extern const unsigned offsets[8];
+extern unsigned char reachable[64];
+
+void mark_alias(unsigned char *change)
+{
+    for (shot_t *f = shots; f != end; f++) {
+        unsigned row = (f->y >> 9) & 31;
+        unsigned col = (f->x >> 9) & 15;
+
+        *change = 0;
+        bins[row] |= columns[col];
+    }
+}
+
+void mark_volatile(void)
+{
+    for (volatile shot_t *f = shots; f != end; f++) {
+        unsigned row = (f->y >> 9) & 31;
+        unsigned col = (f->x >> 9) & 15;
+
+        bins[row] |= columns[col];
+    }
+}
+
+unsigned guarded_spots(unsigned center, unsigned first)
+{
+    unsigned mask = 0;
+
+    for (unsigned slot = first; slot < 8; slot++) {
+        unsigned d = offsets[slot];
+
+        if (reachable[center + d]) {
+            mask |= 1u << slot;
+        }
+
+        if (reachable[center - d]) {
+            mask |= 1u << (slot | 8);
+        }
+    }
+
+    return mask;
+}
+
 void mark(unsigned x, unsigned y)
 {
     bins[(y >> 9) & 31] |= columns[(x >> 9) & 15];
@@ -142,6 +209,21 @@ unsigned changing(unsigned row, const unsigned char * __far next)
 DRIVER = """
 const unsigned columns[16] = {1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768};
 unsigned bins[32];
+typedef struct {
+    unsigned x, y;
+} shot_t;
+
+shot_t shots[33];
+shot_t *end;
+const unsigned offsets[8] = {0,1,2,3,4,5,6,7};
+unsigned char reachable[64];
+
+void mark_named(void);
+void mark_direct(void);
+void mark_alias(unsigned char *change);
+void mark_volatile(void);
+unsigned guarded_spots(unsigned center, unsigned first);
+
 unsigned dst[129], expected[129], grid[16];
 unsigned ends[64];
 const unsigned char * __far base;
@@ -165,6 +247,73 @@ int main(void)
 {
     unsigned i = 0;
     volatile unsigned * __far words = (volatile unsigned * __far)0x7efff8UL;
+
+    for (i = 0; i < 32; ++i) {
+        shots[i].x = (i >> 1) * 512 + (i & 1) - 1;
+        shots[i].y = (i & 7) * 512 + ((i >> 3) & 1) - 1;
+    }
+
+    for (unsigned n = 0; n <= 32; ++n) {
+        end = shots + n;
+
+        for (i = 0; i < 32; ++i) {
+            bins[i] = i | 0x4080;
+        }
+
+        mark_direct();
+
+        for (i = 0; i < 32; ++i) {
+            expected[i] = bins[i];
+            bins[i] = i | 0x4080;
+        }
+
+        mark_named();
+
+        for (i = 0; i < 32; ++i) {
+            if (bins[i] != expected[i]) {
+                return 11;
+            }
+
+            bins[i] = 0;
+        }
+    }
+
+    end = shots + 1;
+    shots[0].x = 512;
+    shots[0].y = 0;
+    mark_alias((unsigned char *)&shots[0].x + 1);
+    mark_volatile();
+
+    if (bins[0] != 3 || shots[0].x != 0) {
+        return 14;
+    }
+
+    bins[0] = 0;
+
+    // The low seven flags select right spots and the next seven select left spots
+    reachable[32] = 1;
+
+    for (unsigned flags = 0; flags < 16384; ++flags) {
+        unsigned bits = flags;
+        unsigned want = ((flags & 127) << 1) | ((flags & 0x3f80) << 2);
+
+        for (i = 1; i < 8; ++i) {
+            reachable[32 + i] = bits & 1;
+            reachable[32 - i] = (bits >> 7) & 1;
+            bits >>= 1;
+        }
+
+        if (guarded_spots(32, 1) != want || guarded_spots(32, 7) != (want & 0x8080) ||
+            guarded_spots(32, 0) != (want | 0x0101)) {
+            return 12;
+        }
+    }
+
+    if (guarded_spots(32, 8) || guarded_spots(32, 65535u)) {
+        return 13;
+    }
+
+    i = 0;
 
     do {
         unsigned x = (i << 8) | (i >> 8);
@@ -331,6 +480,11 @@ def main():
         'indexed_loops', DRIVER, extra_objects=[obj, tiles.with_suffix('.o'), ROOT / 'build/arithmetic.o'], flags=flags)
     text = asm.read_text()
     mark = body(text, 'mark')
+    named = body(text, 'mark_named')
+    direct = body(text, 'mark_direct')
+
+    assert named.count('tax') == direct.count('tax') == 1 and 'txa' not in named, named
+    assert 'and #$00FF' not in named and 'and #$001E' in named, named
 
     assert 'and #$001E' in mark and 'and #$003E' in mark, mark
     assert re.search(r'lda f:columns,x\s+ldx .*?\s+ora a:.loword\(bins\),x\s+sta a:.loword\(bins\),x', mark), mark
@@ -346,17 +500,42 @@ def main():
 
     assert len(tables) == 1, tables
 
-    for name in ('spots', 'either'):
+    for name in ('spots', 'either', 'guarded_spots'):
         code = body(text, name)
 
         assert f'ora f:{tables[0]},x' in code and f'ora f:{tables[0]}+$0010,x' in code, code
 
     assert body(text, 'spots').count('asl a') == 1
+    guarded = body(text, 'guarded_spots')
+
+    assert guarded.count('asl a') == 1 and 'lda f:offsets,x' in guarded, guarded
+    assert 'phy' in guarded and 'ply' in guarded, guarded
     assert '__mul32' not in body(text, 'find')
     scan = body(text, 'scan')
 
     assert re.search(r'ldy a:.loword\(ends\),x\s+beq .*\s+lda a:.loword\(base\)', scan), scan
     checks = f"""
+local count,limit,remaining=0,nil,nil
+local function mark_start()
+    limit={labels['shots']}+4*(count//2)
+    count=count+1
+end
+emu.addMemoryCallback(mark_start,emu.callbackType.exec,{labels['mark_direct']},{labels['mark_direct']})
+emu.addMemoryCallback(mark_start,emu.callbackType.exec,{labels['mark_named']},{labels['mark_named']})
+emu.addMemoryCallback(function()
+    remaining=4
+end,emu.callbackType.exec,{labels['mark_volatile']},{labels['mark_volatile']})
+emu.addMemoryCallback(function(addr)
+    if limit then require_value(addr<limit,'read past last shot') end
+    if remaining and remaining>0 then
+        local offset=(6-remaining)%4
+        require_value(addr=={labels['shots']}+offset,'volatile field order')
+        remaining=remaining-1
+    end
+end,emu.callbackType.read,{labels['shots']},{labels['shots']+131})
+emu.addMemoryCallback(function()
+    require_value(count==66 and remaining==0,'shot loop coverage')
+end,emu.callbackType.exec,{labels['__main_exit']},{labels['__main_exit']})
 local calls,reads=0,0
 emu.addMemoryCallback(function()
     calls=calls+1
