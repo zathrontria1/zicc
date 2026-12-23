@@ -745,7 +745,7 @@ static void emit_program(FILE *out, Parser *p)
     while (tables) {
         ShiftTable *table = tables;
 
-        code(".segment \"RODATA\"\n%s:\n    .byte ", table->name);
+        code("; generated shift table\n.segment \"RODATA\"\n%s:\n    .byte ", table->name);
 
         for (size_t j = 0; j < table->len; ++j) {
             code("%s$%02X", j ? "," : "", (unsigned)table->bytes[j]);

@@ -281,6 +281,8 @@ static int literal_result_inline(Parser *p, const IrFunc *caller, const IrInst *
     return scalar_result;
 }
 
+static int smaller_than_call(const InlineBody *body, unsigned cost, unsigned argc);
+
 static int literal_control_inline(Parser *p, const IrFunc *caller, const IrInst *call,
                                   const InlineBody *callee, int try_unroll)
 {
@@ -293,7 +295,8 @@ static int literal_control_inline(Parser *p, const IrFunc *caller, const IrInst 
 
     unsigned bound = ir_bind_literal_call_arguments(preview, caller, call);
 
-    if (bound && (!callee->has_switch || bound == call->u.call.args.count)) {
+    // The selector alone can remove the switch even if a ROM address stays a far parameter
+    if (bound) {
         ir_legalize(preview, p);
         ir_mem2reg(preview);
 
@@ -310,12 +313,18 @@ static int literal_control_inline(Parser *p, const IrFunc *caller, const IrInst 
             uint64_t value;
 
             // Charge only the selected arm, even when it still has observable work
-            if (preview->block_count == 1 && ret && ret->op == IR_RET &&
-                (!ret->op_count || ir_const_integer(preview, ret->ops[0], &value))) {
+            if (preview->block_count == 1 && ret && ret->op == IR_RET) {
                 InlineBody selected = { .body = preview };
 
                 measure_body(&selected);
-                profitable = selected.cost <= 96;
+
+                if (bound == call->u.call.args.count &&
+                    (!ret->op_count || ir_const_integer(preview, ret->ops[0], &value))) {
+                    profitable = selected.cost <= 96;
+                } else if (!preview->has_volatile && !selected.has_calls) {
+                    // A fixed arm can reduce to one ROM read even when the data is external
+                    profitable = smaller_than_call(&selected, selected.cost, call->u.call.args.count);
+                }
             }
         } else if (entry_guard || try_unroll) {
             InlineBody selected = { .body = preview };

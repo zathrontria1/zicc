@@ -1217,6 +1217,52 @@ def specialize_default_rounding(inputs, application_compiles, runtime_providers,
     return [specialized.get(unit[2], unit) for unit in inputs]
 
 
+SHIFT_TABLE = re.compile(
+    r'^; generated shift table\n\.segment "RODATA"\n(__shift_\w+):\n'
+    r'    \.byte (\$[0-9A-F]{2}(?:,\$[0-9A-F]{2})*)\n', re.M)
+
+
+def share_shift_tables(inputs):
+    # All application objects are linked. Only marked tables use interchangeable long addresses
+    owners = {}
+    shared = {}
+
+    for source, owner, ident, _, text, _ in inputs:
+        if owner != 'application' or source.suffix != '.c':
+            continue
+
+        for match in SHIFT_TABLE.finditer(text):
+            payload = match[2]
+
+            if owners.setdefault(payload, ident) != ident:
+                shared.setdefault(payload, f'__zicc_shift_{len(shared)}')
+
+    if not shared:
+        return inputs
+
+    def replace(match):
+        label, payload = match.groups()
+        name = shared.get(payload)
+
+        if not name:
+            return match[0]
+
+        if owners[payload] == ident:
+            return match[0] + f'.export {name} := {label}\n'
+
+        return f'.import {name}\n{label} = {name}\n'
+
+    result = []
+
+    for source, owner, ident, long_return, text, resources in inputs:
+        if owner == 'application' and source.suffix == '.c':
+            text = SHIFT_TABLE.sub(replace, text)
+
+        result.append((source, owner, ident, long_return, text, resources))
+
+    return result
+
+
 def transform_input(source, text, ident, owner, stage, runtime_symbols, candidates):
     if source.suffix == '.c':
         # The HiROM vector stub already establishes the handler bank
@@ -1545,6 +1591,7 @@ def build_image(args, output, log):
                 if can_prove_rounding:
                     inputs = specialize_default_rounding(inputs, application_compiles, runtime_providers,
                                                          directory, cache_dir, stage, show, log)
+                inputs = share_shift_tables(inputs)
                 candidates, interrupt_groups = interrupt_objects(inputs)
 
                 def _assemble_unit(unit):

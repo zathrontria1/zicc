@@ -858,6 +858,50 @@ def compile_rom(name,source,*flags):
     return rom,sy,m
 
 
+def check_shared_shift_tables():
+    other = OUT / 'other_bits.c'
+    payload = ', '.join(str(1 << i) + 'u' for i in range(16))
+    source = """
+extern unsigned other_bit(unsigned n);
+extern const unsigned other_data[16];
+const unsigned data[16] = { VALUES };
+
+unsigned bit(unsigned n)
+{
+    return 1u << (n & 15);
+}
+
+int main(void)
+{
+    unsigned n;
+
+    for (n = 0; n < 16; ++n) {
+        if (bit(n) != data[n] || other_bit(n) != data[n]) {
+            return 1;
+        }
+    }
+
+    return data == other_data;
+}
+""".replace('VALUES', payload)
+
+    other.write_text("""
+const unsigned other_data[16] = { VALUES };
+
+unsigned other_bit(unsigned n)
+{
+    return 1u << (n & 15);
+}
+""".replace('VALUES', payload))
+    rom, symbols, manifest = compile_rom('bits', source, other, '--no-inline', '--stage', '4')
+    pattern = b''.join((1 << i).to_bytes(2, 'little') for i in range(16))
+
+    # One compiler table plus two addressable C objects
+    assert rom.read_bytes().count(pattern) == 3, manifest['units']
+    assert symbols['data'] != symbols['other_data']
+    return support.emulate(rom, symbols, 0)
+
+
 def check_intermediate_retention():
     with tempfile.TemporaryDirectory(dir=OUT) as temporary:
         folder = Path(temporary)
@@ -1136,6 +1180,7 @@ def main():
         support.run([sys.executable, ROOT/'tests/check-near-startup.py', OUT/'near-startup'], timeout=120)
         report['near-startup'] = 'passed'
     if args.part is None or args.part=='source-names':
+        report['shared-shift-tables'] = check_shared_shift_tables()
         (OUT/'worker.one.c').write_text('static int work(int x){return x+1;} int one(int x){return work(x);}')
         (OUT/'worker.two.c').write_text('static int work(int x){return x+2;} int two(int x){return work(x);}')
         source='int one(int),two(int); int main(void){return one(5)!=6 || two(5)!=7;}'

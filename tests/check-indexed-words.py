@@ -86,11 +86,41 @@ unsigned folded(void)
     return allow_inline(tiles, 3);
 }
 
+unsigned pick(const unsigned * __far table, unsigned id)
+{
+    switch (id) {
+    case 0: return table[21];
+    case 1: return table[42];
+    case 2: return table[17];
+    case 3: return table[3];
+    case 4: return table[54];
+    case 5: return table[35];
+    case 6: return table[16];
+    case 7: return table[47];
+    default: return 0;
+    }
+}
+
+unsigned fixed_frame(void)
+{
+    return pick(tiles, 3);
+}
+
 typedef struct {
     unsigned char x, y, pad[18];
 } slope_t;
 
 const slope_t * __far slopes;
+
+__noinline const slope_t * __far at_word(unsigned i)
+{
+    return slopes + i;
+}
+
+__noinline const slope_t * __far at_long(long i)
+{
+    return slopes + i;
+}
 
 __noinline const slope_t * __far find_slope(unsigned end, unsigned x)
 {
@@ -134,6 +164,10 @@ int main(void)
     }
 
     eight(92, 244);
+
+    if (fixed_frame() != 4 || pick(tiles, dst[92] - 245) != 55 || pick(tiles, dst[92])) {
+        return 8;
+    }
 
     if (dst[92] != 249 || dst[127] != 256 || fly() != 4 || folded() != 4) {
         return 6;
@@ -186,6 +220,14 @@ int main(void)
 
     if (find_slope(3482, 42) != (const slope_t * __far)0x7f8ff4UL) {
         return 5;
+    }
+
+    // Exercise the carry in 4x + x, signed offsets, and a nonzero upper input word
+    if ((unsigned long)at_word(15000) != 0x8313e0UL ||
+        (unsigned long)at_word(65535u) != 0x927fecUL ||
+        (unsigned long)at_long(-2L) != 0x7e7fd8UL ||
+        (unsigned long)at_long(65537L) != 0x928014UL) {
+        return 9;
     }
 
     return 0;
@@ -244,12 +286,13 @@ def main():
     check_copies(body(asm, 'eight'), 8)
     assert 'jsr .loword(frame)' in body(asm, 'fly'), body(asm, 'fly')
     assert 'lda f:tiles+$0006' in body(asm, 'folded'), body(asm, 'folded')
+    assert 'lda f:tiles+$0006' in body(asm, 'fixed_frame'), body(asm, 'fixed_frame')
     loop = body(asm, 'find_slope')
 
-    assert loop.count('__mul32') == 1 and 'sbc #$0014' in loop, loop
-    repeat = re.search(r'sbc #\$0014[\s\S]*?bcs (\w+)', loop)
+    assert '__mul32' not in loop and 'sbc #$0014' in loop, loop
+    assert loop.count('ldx #$0000') == 1 and 'adc a:.loword(slopes)' in loop, loop
+    assert '__mul32' not in body(asm, 'at_long')
 
-    assert repeat and loop.index('__mul32') < loop.index(repeat[1] + ' = *'), loop
     support.emulate(rom, labels, 0)
     print('Indexed word checks passed')
 

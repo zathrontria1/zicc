@@ -10369,6 +10369,18 @@ static void mark_folded_insts(IselCtx *ic)
                 }
             }
 
+            // Add a stable far base directly from its two words after scaling the index
+            if (inst->op == IR_PTR_ADD && inst->type == IR_PTR24 && inst->op_count == 2u &&
+                inst->u.ptr_add.scale > 1u && !ic->folded[inst->result] &&
+                (!ic->parser || !ic->parser->no_indexed_operands)) {
+                AddrTile tile;
+
+                if (is_foldable_alu_load_size(ic, inst->ops[0], inst, 4u, &tile) &&
+                    tile.kind == ADDR_TILE_SYM) {
+                    ic->folded[inst->ops[0]] = 1;
+                }
+            }
+
             // A fixed long operand can supply both halves directly to a comparison
             if (inst->op == IR_CMP && ir_type_is_int(ic->ir->values[inst->ops[0]].type) &&
                 ir_type_bytes(ic->ir->values[inst->ops[0]].type) == 4u &&
@@ -12566,10 +12578,17 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
 
         if (is_far) {
             uint32_t scale = inst->u.ptr_add.scale;
-            int triple = (scale == 3u || scale == 6u || scale == 12u || scale == 24u) &&
-                         (!ic->parser || !ic->parser->no_strength_reduction);
+            unsigned factor = 1u;
             uint32_t d_lo = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
             uint32_t d_hi = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
+
+            if (!ic->parser || !ic->parser->no_strength_reduction) {
+                if (scale == 3u || scale == 6u || scale == 12u || scale == 24u) {
+                    factor = 3u;
+                } else if (scale == 20u) {
+                    factor = 5u;
+                }
+            }
 
             if (inst->op_count == 1) {
                 int32_t off = inst->u.ptr_add.imm_offset;
@@ -12649,15 +12668,16 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
                     emit_store_a_vreg(ic, d_lo);
                     emit_load_word_a(ic, inst->ops[1], 1);
                     emit_store_a_vreg(ic, d_hi);
-                } else if (((scale & (scale - 1u)) == 0u && scale <= 16u) || triple) {
-                    uint32_t s = triple ? scale / 3u : scale;
+                } else if (((scale & (scale - 1u)) == 0u && scale <= 16u) || factor > 1u) {
+                    uint32_t s = scale / factor;
                     uint16_t hi_c = 0;
+                    int zero_high = get_const_word(ic, inst->ops[1], 1, &hi_c) && hi_c == 0u;
 
                     if (ic->cb && ic->cb->need_arithmetic) {
                         ic->cb->need_arithmetic(ic->cb_ctx);
                     }
 
-                    if (get_const_word(ic, inst->ops[1], 1, &hi_c) && hi_c == 0u) {
+                    if (zero_high) {
                         mir_emit(ic->mf, ic->cur, M65_STZ, AM_DP, MW_A16, mop_dp(0x06));
                     } else {
                         emit_load_word_a(ic, inst->ops[1], 1);
@@ -12666,17 +12686,32 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
 
                     emit_load_word_a(ic, inst->ops[1], 0);
 
-                    if (triple) {
-                        // Triple both words before shifting so negative and bank-crossing offsets keep their high bits
-                        mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
-                        mir_emit(ic->mf, ic->cur, M65_ROL, AM_DP, MW_A16, mop_dp(0x06));
+                    if (factor > 1u) {
+                        // Form 2x + x or 4x + x, carrying every shifted bit into the bank word
+                        for (unsigned n = factor - 1u; n > 1u; n >>= 1) {
+                            mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
+                            mir_emit(ic->mf, ic->cur, M65_ROL, AM_DP, MW_A16, mop_dp(0x06));
+                        }
+
                         mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
                         emit_alu_word(ic, M65_ADC, inst->ops[1], 0);
-                        emit_store_a_vreg(ic, d_lo);
-                        mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_dp(0x06));
-                        emit_alu_word(ic, M65_ADC, inst->ops[1], 1);
-                        mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
-                        mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_vreg(d_lo));
+
+                        if (zero_high) {
+                            MirBlock *done = mir_func_add_block(ic->mf, "scale_carry");
+
+                            // Only the carry can change the high word. Keep the low product in A
+                            done->loop_depth = ic->cur->loop_depth;
+                            mir_emit(ic->mf, ic->cur, M65_BCC, AM_REL, MW_ANY, mop_label(done->id));
+                            mir_emit(ic->mf, ic->cur, M65_INC, AM_DP, MW_A16, mop_dp(0x06));
+                            mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
+                            ic->cur = done;
+                        } else {
+                            emit_store_a_vreg(ic, d_lo);
+                            mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_dp(0x06));
+                            emit_alu_word(ic, M65_ADC, inst->ops[1], 1);
+                            mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
+                            mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_vreg(d_lo));
+                        }
                     }
 
                     while (s > 1u) {
