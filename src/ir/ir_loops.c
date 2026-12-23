@@ -18,6 +18,8 @@ typedef struct {
 static int is_noreturn_call_inst(const IrInst *inst);
 static int loop_has_volatile_memory(const IrFunc *f, const LoopInfo *loop);
 static IrValId const_before_branch(IrFunc *f, IrBlock *block, IrType type, uint16_t bits);
+static IrValId insert_count_op(IrFunc *f, IrBlock *block, IrInst *before, IrOp op, IrType type,
+                               IrValId lhs, IrValId rhs);
 
 static int is_const_i16(const IrFunc *f, IrValId v, int32_t *out)
 {
@@ -749,7 +751,10 @@ static int run_licm(IrFunc *f, LoopInfo *lp)
                 } else if (is_licm_safe(inst)) {
                     can_hoist = 1;
                 } else if (inst->op == IR_LOAD && !(inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) &&
-                           ir_type_bytes(inst->type) <= 2u) {
+                           (ir_type_bytes(inst->type) <= 2u ||
+                            (inst->type == IR_PTR24 && !has_any_write &&
+                             f->values[inst->ops[0]].def_inst &&
+                             f->values[inst->ops[0]].def_inst->op == IR_SYM_ADDR))) {
                     if (!has_any_write) {
                         can_hoist = 1;
                     } else if (!has_opaque_write) {
@@ -1847,6 +1852,7 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
         IrOp cursor_cast = IR_NOP;
         IrType cursor_index_type = IR_VOID;
         int has_rom_x_iv = 0;
+        int countdown = 0;
 
         if (ir_type_bytes(f->values[iv].type) > 2u || !ir_type_is_int(f->values[iv].type)) {
             continue;
@@ -2122,6 +2128,24 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
             changed = 1;
         }
 
+        // The next trip only runs for a nonzero count, so its pre-decrement cannot wrap
+        if (step == -1 && f->values[iv].type == IR_U16 && latch->last->op == IR_COND_BR &&
+            latch->last->u.cond_br.true_target == hdr->id &&
+            latch->last->u.cond_br.false_target != hdr->id) {
+            const IrInst *test = f->values[latch->last->ops[0]].def_inst;
+
+            countdown = test && test->op == IR_BOOL && test->ops[0] == next_v;
+        }
+
+        if (step == -1 && f->values[iv].type == IR_U16 && step_inst->block_id != hdr->id &&
+            hdr->last->op == IR_COND_BR &&
+            lp->in_loop[hdr->last->u.cond_br.true_target] &&
+            !lp->in_loop[hdr->last->u.cond_br.false_target]) {
+            const IrInst *test = f->values[hdr->last->ops[0]].def_inst;
+
+            countdown |= test && test->op == IR_BOOL && test->ops[0] == iv;
+        }
+
         // Strength-reduce near/far IR_PTR_ADD(inv_base, iv or cast(iv), imm_offset, scale)
         for (k = 0; k < lp->block_count; ++k) {
             IrBlock *b = f->blocks[lp->blocks[k]];
@@ -2131,11 +2155,14 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
                 IrInst *next = inst->next;
                 IrOp cast_op = IR_NOP;
                 IrType idx_type = IR_VOID;
+                int predecrement = countdown && inst->op == IR_PTR_ADD && inst->type == IR_PTR24 &&
+                    inst->op_count == 2u && inst->u.ptr_add.scale > 1u &&
+                    match_iv_index(f, inst->ops[1], next_v, &cast_op, &idx_type) && cast_op == IR_ZEXT;
 
                 if (inst->op == IR_PTR_ADD &&
                     (inst->type == IR_PTR16 || inst->type == IR_PTR24) &&
                     inst->op_count == 2u &&
-                    match_iv_index(f, inst->ops[1], iv, &cast_op, &idx_type) &&
+                    (predecrement || match_iv_index(f, inst->ops[1], iv, &cast_op, &idx_type)) &&
                     val_defined_outside_loop(f, inst->ops[0], lp->in_loop) &&
                     inst->u.ptr_add.scale >= 1u && inst->u.ptr_add.scale <= 256u) {
                     int32_t delta = step * (int32_t)inst->u.ptr_add.scale;
@@ -2166,7 +2193,7 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
                         continue;
                     }
 
-                    if (!cursor_step_matches_index(f, inst, guard, iv, cast_op, step)) {
+                    if (!predecrement && !cursor_step_matches_index(f, inst, guard, iv, cast_op, step)) {
                         inst = next;
                         continue;
                     }
@@ -2218,7 +2245,7 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
                         IrValId cursor;
                         IrInst *next_ptr;
 
-                        if ((!p || !p->no_indexed_operands) && inst->type == IR_PTR24 &&
+                        if (!predecrement && (!p || !p->no_indexed_operands) && inst->type == IR_PTR24 &&
                             (inst->addr_space == AS_ROM || inst->addr_space == AS_FAR) &&
                             only_accessed_through(f, inst->result)) {
                             IrValId rom_sym = IR_VAL_NONE;
@@ -2322,10 +2349,16 @@ static int run_strength_reduction_and_lftr(IrFunc *f, const Parser *p, LoopInfo 
                             }
                         }
 
+                        if (predecrement) {
+                            IrValId one = const_before_branch(f, pre, IR_U16, 1u);
+
+                            init_idx = insert_count_op(f, pre, pre->last, IR_SUB, IR_U16, init_v, one);
+                        }
+
                         if (cast_op != IR_NOP) {
                             IrInst *cinst = ir_inst_create(f, cast_op, idx_type, AS_NONE);
 
-                            cinst->ops[0] = init_v;
+                            cinst->ops[0] = init_idx;
                             cinst->op_count = 1u;
                             ir_block_insert_before(pre, pre->last, cinst);
                             f->values[cinst->result].def_block = pre->id;

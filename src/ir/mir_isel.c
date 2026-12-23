@@ -2675,7 +2675,11 @@ static int emit_bounded_shift(IselCtx *ic, const IrInst *inst)
         }
     }
 
-    table = add_rodata_table(ic, "shift", bytes, same_high ? count : 2u * count);
+    size_t len = same_high ? count : 2u * count;
+
+    table = ic->cb && ic->cb->shift_table
+        ? ic->cb->shift_table(ic->cb_ctx, bytes, len)
+        : add_rodata_table(ic, "shift", bytes, len);
 
     if (!same_high) {
         emit_load_word_a(ic, index, 0);

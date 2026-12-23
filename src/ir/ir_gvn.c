@@ -1324,6 +1324,35 @@ static void replace_current_uses(IrFunc *f, IrInst *def, IrValId new_val)
     }
 }
 
+// Scaling a masked word index by two cancels one right shift. A shift of eight then costs just XBA
+static int fold_word_index(IrFunc *f, IrBlock *b, IrInst *address)
+{
+    const IrInst *bits = f->values[address->ops[1]].def_inst;
+    const IrInst *shift;
+    uint64_t mask, distance;
+    IrValId amount, high, scaled_mask;
+
+    if (!bits || bits->op != IR_AND || bits->type != IR_U16 ||
+        f->values[bits->result].use_count != 1u || !is_const_val(f, bits->ops[1], &mask)) {
+        return 0;
+    }
+
+    shift = f->values[bits->ops[0]].def_inst;
+
+    if (!shift || shift->op != IR_LSHR || shift->type != IR_U16 ||
+        f->values[shift->result].use_count != 1u || !is_const_val(f, shift->ops[1], &distance) ||
+        distance != 9u) {
+        return 0;
+    }
+
+    amount = insert_const_before(f, b, address, IR_U16, distance - 1u)->result;
+    high = insert_binary_before(f, b, address, IR_LSHR, IR_U16, shift->ops[0], amount);
+    scaled_mask = insert_const_before(f, b, address, IR_U16, (mask << 1) & UINT16_MAX)->result;
+    address->ops[1] = insert_binary_before(f, b, address, IR_AND, IR_U16, high, scaled_mask);
+    address->u.ptr_add.scale = 1u;
+    return 1;
+}
+
 static int simplify_algebraic(IrFunc *f, const Parser *parser, int reduce_strength)
 {
     int changed = 0;
@@ -2366,6 +2395,12 @@ static int simplify_algebraic(IrFunc *f, const Parser *parser, int reduce_streng
                 // Fold near 16-bit index casts, add/sub constants, and shift/mul scales into ptr_add
                 if (inst->op_count == 2u && inst->type == IR_PTR16) {
                     int fold_step;
+
+                    if (reduce_strength && (!parser || !parser->no_indexed_operands) &&
+                        inst->u.ptr_add.scale == 2u && !(inst->u.ptr_add.flags & IR_MEM_INDEX_WRAP) &&
+                        fold_word_index(f, b, inst)) {
+                        changed = 1;
+                    }
 
                     for (fold_step = 0; fold_step < 4; ++fold_step) {
                         IrValId cur_idx = inst->ops[1];
@@ -8319,6 +8354,134 @@ static int adjacent_near_word_read(const IrInst *address)
            address->addr_space == AS_NEAR && address->op_count == 2u &&
            load && load->op == IR_LOAD && load->ops[0] == address->result &&
            load->u.mem.access_bytes == 2u && !(load->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO));
+}
+
+typedef struct {
+    IrInst *src;
+    IrInst *dst;
+    IrInst *sum;
+    uint64_t bias;
+} WordCopy;
+
+static int word_copy(const IrFunc *f, IrInst *store, WordCopy *copy)
+{
+    const IrInst *load = f->values[store->ops[1]].def_inst;
+    const IrInst *extend;
+    unsigned addresses = 0;
+
+    if (!load || load->op != IR_LOAD || load->block_id != store->block_id ||
+        load->u.mem.access_bytes != 2u || store->u.mem.access_bytes != 2u ||
+        !load->u.mem.declared_array_element || !store->u.mem.declared_array_element ||
+        ir_inst_may_stop_control(load)) {
+        return 0;
+    }
+
+    copy->src = f->values[load->ops[0]].def_inst;
+    copy->dst = f->values[store->ops[0]].def_inst;
+
+    for (unsigned side = 0; side < 2u; ++side) {
+        const IrInst *addr = side ? copy->dst : copy->src;
+
+        if (!addr || addr->op != IR_PTR_ADD || addr->op_count != 2u ||
+            addr->block_id != store->block_id || addr->u.ptr_add.scale != 2u ||
+            addr->addr_space != (side ? AS_NEAR : AS_ROM) || f->values[addr->result].use_count != 1u ||
+            !f->values[addr->ops[0]].def_inst || f->values[addr->ops[0]].def_inst->op != IR_SYM_ADDR) {
+            return 0;
+        }
+    }
+
+    // Both address calculations must follow the previous store so the first pair dominates
+    for (const IrInst *scan = store->prev; scan && scan->op != IR_STORE; scan = scan->prev) {
+        if (scan == copy->src || scan == copy->dst) {
+            ++addresses;
+        }
+    }
+
+    extend = f->values[copy->src->ops[1]].def_inst;
+
+    if (addresses != 2u || !extend || extend->op != IR_ZEXT || copy->src->u.ptr_add.imm_offset ||
+        f->values[copy->src->ops[0]].def_inst->u.sym.offset ||
+        f->values[copy->dst->ops[1]].type != IR_U16) {
+        return 0;
+    }
+
+    copy->sum = f->values[extend->ops[0]].def_inst;
+    return copy->sum && copy->sum->op == IR_ADD && copy->sum->type == IR_U16 &&
+           is_const_val(f, copy->sum->ops[1], &copy->bias);
+}
+
+// Use the first valid ROM subscript as the origin, including any unsigned wrap in i + bias
+void ir_share_copy_offsets(IrFunc *f, const Parser *p)
+{
+    int changed = 0;
+
+    ir_func_recompute_uses(f);
+
+    for (uint32_t i = 0; i < f->block_count; ++i) {
+        IrBlock *b = f->blocks[i];
+        WordCopy copies[16];
+        WordCopy *first = copies;
+        IrValId one, dst;
+        unsigned j;
+        unsigned count = 0;
+
+        for (IrInst *inst = b->first; inst; inst = inst->next) {
+            if (ir_inst_may_stop_control(inst)) {
+                break;
+            }
+
+            if (inst->op == IR_STORE) {
+                if (count == sizeof copies / sizeof copies[0] || !word_copy(f, inst, &copies[count])) {
+                    break;
+                }
+
+                ++count;
+            }
+        }
+
+        if (count < 2u) {
+            continue;
+        }
+
+        // The first word fits in 64 KiB, so adding up to 16383 words cannot wrap its subscript
+        if (!symbol_object_bytes(f, p, first->src->ops[0]) || first->dst->u.ptr_add.imm_offset ||
+            f->values[first->dst->ops[0]].def_inst->u.sym.offset) {
+            continue;
+        }
+
+        for (j = 1; j < count; ++j) {
+            WordCopy *copy = &copies[j];
+
+            if (copy->src->ops[0] != first->src->ops[0] || copy->dst->ops[0] != first->dst->ops[0] ||
+                copy->sum->ops[0] != first->sum->ops[0] || copy->dst->ops[1] != first->dst->ops[1] ||
+                copy->bias < first->bias || copy->bias - first->bias > 16383u) {
+                break;
+            }
+        }
+
+        if (j != count) {
+            continue;
+        }
+
+        one = insert_const_before(f, b, first->dst, IR_U16, 1u)->result;
+        dst = insert_binary_before(f, b, first->dst, IR_SHL, IR_U16, first->dst->ops[1], one);
+
+        for (j = 0; j < count; ++j) {
+            WordCopy *copy = &copies[j];
+
+            copy->src->ops[1] = first->sum->result;
+            copy->src->u.ptr_add.imm_offset = (int32_t)(2u * (copy->bias - first->bias));
+            copy->dst->ops[1] = dst;
+            copy->dst->u.ptr_add.scale = 1u;
+            copy->dst->u.ptr_add.flags |= IR_MEM_PREFER_Y | IR_MEM_IN_OBJECT;
+        }
+
+        changed = 1;
+    }
+
+    if (changed) {
+        ir_dce(f);
+    }
 }
 
 void ir_order_near_word_reads(IrFunc *f)

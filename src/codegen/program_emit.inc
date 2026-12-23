@@ -114,6 +114,38 @@ static void ir_cb_record_dp_summary(void *ctx, const char *name, uint32_t writes
     ++dp_summary_count;
 }
 
+typedef struct ShiftTable {
+    struct ShiftTable *next;
+    char name[96];
+    size_t len;
+    uint8_t bytes[];
+} ShiftTable;
+
+// Only generated shift tables use this list. All use long indexed reads from unaligned RODATA
+static const char *ir_cb_shift_table(void *ctx, const uint8_t *bytes, size_t len)
+{
+    ShiftTable **link = ctx;
+    ShiftTable *table;
+
+    while (*link) {
+        table = *link;
+
+        if (table->len == len && !memcmp(table->bytes, bytes, len)) {
+            return table->name;
+        }
+
+        link = &table->next;
+    }
+
+    table = allocate(sizeof *table + len);
+    table->next = NULL;
+    table->len = len;
+    memcpy(table->bytes, bytes, len);
+    snprintf(table->name, sizeof table->name, "__shift_%s_%u", cg.parser->unit, ++cg.label);
+    *link = table;
+    return table->name;
+}
+
 static const IrEmitCallbacks ir_cb = {
     ir_cb_append_asm,
     ir_cb_need_helper,
@@ -125,7 +157,8 @@ static const IrEmitCallbacks ir_cb = {
     ir_cb_lookup_dp_summary,
     ir_cb_record_dp_summary,
     bank_call_entry,
-    callback_signature_matches
+    callback_signature_matches,
+    ir_cb_shift_table
 };
 
 static int lto_provided_function(Parser *p, Symbol *s)
@@ -463,7 +496,7 @@ static void emit_integer_relocation(const Relocation *r, const char *target)
 static void emit_program(FILE *out, Parser *p)
 {
     Function *f;
-
+    ShiftTable *tables = NULL;
     String *string;
 
     unsigned i, runtime_size = 0;
@@ -697,7 +730,7 @@ static void emit_program(FILE *out, Parser *p)
 
         code("; allocation function %u begin\n", f->id);
 
-        ir_compile_function(p, f, frame_address_visible(f->body), &ir_cb, NULL);
+        ir_compile_function(p, f, frame_address_visible(f->body), &ir_cb, &tables);
 
         if (f->symbol->interrupt)
             interrupt_statement_lvalues(f->body);
@@ -707,6 +740,21 @@ static void emit_program(FILE *out, Parser *p)
 
     ir_release_private_arguments(p);
     bank_emit(&ir_cb);
+
+    // A surviving reader can still need a table after the first reader is dropped
+    while (tables) {
+        ShiftTable *table = tables;
+
+        code(".segment \"RODATA\"\n%s:\n    .byte ", table->name);
+
+        for (size_t j = 0; j < table->len; ++j) {
+            code("%s$%02X", j ? "," : "", (unsigned)table->bytes[j]);
+        }
+
+        code("\n");
+        tables = table->next;
+        free(table);
+    }
 
     for (i = 0; i < p->symbol_count; ++i) {
         if (p->symbols[i].adapter_used)

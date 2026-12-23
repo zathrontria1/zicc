@@ -45,6 +45,7 @@ SUITES = [
     ('widened-products', []),
     ('word-expressions', ['--expect-planner']),
     ('array-codegen', []),
+    ('indexed-words', []),
     ('string-codegen', []),
     ('register-loops', []),
     ('indexed-byte-loops', []),

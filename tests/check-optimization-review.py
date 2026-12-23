@@ -1,6 +1,7 @@
 """Exercise interacting optimization paths with separate-TU ROM checks."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,10 +195,13 @@ def main():
     flags = ['-O3', '--no-inline', '--ir-verify']
     support.run([ROOT / 'build/zicc.exe', kernel, '-o', assembly, *flags])
     text = assembly.read_text()
-    mixed = text.split('\nmixed:\n', 1)[1].split('; allocation function 1 end', 1)[0]
+    mixed = text.split('\nmixed:\n', 1)[1].split('__size_mixed', 1)[0]
     two = text.split('\ntwo_values:\n', 1)[1].split('__size_two_values', 1)[0]
     broad = text.split('\nbroad_counts:\n', 1)[1].split('__size_broad_counts', 1)[0]
-    assert 'jmp (' in mixed and '.byte $01,$02,$04,$08,$10,$20,$40,$80' in mixed, mixed
+    table = re.search(r'lda f:(__shift_\w+),x', mixed)
+
+    assert 'jmp (' in mixed and table, mixed
+    assert f'\n{table[1]}:\n    .byte $01,$02,$04,$08,$10,$20,$40,$80\n' in text, text
     assert 'cpx #$0006' in two and 'jmp (' not in two, two
     assert 'jmp (' in broad, broad
     support.run([support.CC65 / 'ca65.exe', '--cpu', '65816', '-g', '-o', obj, assembly])

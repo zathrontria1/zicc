@@ -1293,6 +1293,10 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         if (!p->no_body_optimizations && !p->no_strength_reduction && !p->no_indexed_operands) {
             ir_order_near_word_reads(ir);
 
+            if (!ir->is_interrupt) {
+                ir_share_copy_offsets(ir, p);
+            }
+
             if (has_loops && !p->no_known_values) {
                 ir_version_bounded_word_rings(ir);
             }

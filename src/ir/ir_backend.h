@@ -20,6 +20,7 @@ typedef struct {
     void (*record_dp_summary)(void *ctx, const char *name, uint32_t writes);
     const char *(*bank_call_entry)(Expr *call);
     int (*callback_signature_matches)(const Expr *call, const Symbol *target);
+    const char *(*shift_table)(void *ctx, const uint8_t *bytes, size_t len);
 } IrEmitCallbacks;
 
 // Top-level compilation driver for one C function
@@ -100,6 +101,7 @@ int ir_same_read_expression(const IrFunc *f, IrValId a, IrValId b,
                             int depth, IrValId iv_a, IrValId iv_b);
 int ir_gvn_optimize(IrFunc *f, const Parser *p);
 void ir_order_near_word_reads(IrFunc *f);
+void ir_share_copy_offsets(IrFunc *f, const Parser *p);
 void ir_delay_join_cursor_steps(IrFunc *f);
 void ir_sink_single_use_loads(IrFunc *f);
 void ir_split_global_reloads(IrFunc *f);
