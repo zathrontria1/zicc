@@ -2004,8 +2004,28 @@ void ir_sink_single_use_loads(IrFunc *f)
             // Branch arguments and terminators keep their reads where they are
             if (!use || use->block_id == bi || ir_op_is_terminator(use->op) ||
                 !f->blocks[use->block_id]->reachable ||
-                !ir_block_dominates(f, bi, use->block_id) ||
-                !path_is_clean(f, inst, use, forward, backward, stack)) {
+                !ir_block_dominates(f, bi, use->block_id)) {
+                inst = next;
+                continue;
+            }
+
+            // Stop a loop-invariant base at the guarded entry, before the first iteration
+            if (inst->type == IR_PTR24 && use->op == IR_PTR_ADD &&
+                use->ops[0] == inst->result && block->last->op == IR_COND_BR &&
+                f->blocks[use->block_id]->loop_depth > block->loop_depth) {
+                for (uint32_t i = 0; i < block->succ_count; ++i) {
+                    IrBlock *entry = f->blocks[block->succs[i]];
+
+                    if (entry->reachable && entry->pred_count == 1u && entry->last && entry->last->op == IR_BR &&
+                        entry->loop_depth == block->loop_depth &&
+                        ir_block_dominates(f, entry->id, use->block_id)) {
+                        use = entry->first;
+                        break;
+                    }
+                }
+            }
+
+            if (!path_is_clean(f, inst, use, forward, backward, stack)) {
                 inst = next;
                 continue;
             }

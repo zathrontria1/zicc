@@ -28,6 +28,7 @@ typedef struct {
     MirBlock *scaled_index_block;
     MirBlock *interrupt_exit_bb; // single shared RTI block for interrupt handlers
     const char *byte_bit_counts;
+    const char *word_bits;
 
     MirBlock **block_map; // IrBlockId -> MirBlock*
     MirBlock *cur;
@@ -2549,6 +2550,13 @@ static void emit_table_lookup(IselCtx *ic, const IrInst *inst)
     }
 }
 
+static const char *add_shift_table(IselCtx *ic, const uint8_t *bytes, size_t len)
+{
+    return ic->cb && ic->cb->shift_table
+        ? ic->cb->shift_table(ic->cb_ctx, bytes, len)
+        : add_rodata_table(ic, "shift", bytes, len);
+}
+
 static int emit_bounded_shift(IselCtx *ic, const IrInst *inst)
 {
     const IrInst *literal = get_const_def(ic, inst->ops[0]);
@@ -2677,9 +2685,7 @@ static int emit_bounded_shift(IselCtx *ic, const IrInst *inst)
 
     size_t len = same_high ? count : 2u * count;
 
-    table = ic->cb && ic->cb->shift_table
-        ? ic->cb->shift_table(ic->cb_ctx, bytes, len)
-        : add_rodata_table(ic, "shift", bytes, len);
+    table = add_shift_table(ic, bytes, len);
 
     if (!same_high) {
         emit_load_word_a(ic, index, 0);
@@ -10069,6 +10075,120 @@ static void mark_negated_pointer_steps(IselCtx *ic)
     }
 }
 
+// A slot below eight selects the same bit in either byte of a word
+static IrValId bit_slot(const IselCtx *ic, const IrInst *inst, int *high)
+{
+    const IrValue *values = ic->ir->values;
+    const IrInst *shift = values[inst->ops[1]].def_inst;
+    const IrInst *index;
+    IrValId slot;
+    uint16_t k;
+
+    if (!shift || shift->op != IR_SHL || shift->type != IR_U16 ||
+        shift->block_id != inst->block_id || values[shift->result].use_count != 1u ||
+        !get_const_word(ic, shift->ops[0], 0, &k) || k != 1u) {
+        return IR_VAL_NONE;
+    }
+
+    slot = shift->ops[1];
+    index = values[slot].def_inst;
+    *high = index && (index->op == IR_OR || index->op == IR_ADD) &&
+            index->type == IR_U16 && get_const_word(ic, index->ops[1], 0, &k) && k == 8u;
+
+    if (*high) {
+        slot = index->ops[0];
+    }
+
+    return values[slot].type == IR_U16 && unsigned_max_at(ic, slot, shift->block_id) < 8u
+        ? slot : IR_VAL_NONE;
+}
+
+static void mark_bit_pairs(IselCtx *ic)
+{
+    uint8_t *halves = NULL;
+
+    // Only pay for the full word table when both halves are needed
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32_t bi = 0; bi < ic->ir->block_count; ++bi) {
+            const IrBlock *block = ic->ir->blocks[bi];
+
+            for (const IrInst *inst = block->first; inst; inst = inst->next) {
+                IrValId slot;
+                int high;
+
+                if (inst->op != IR_OR || inst->type != IR_U16 || ic->folded[inst->result] ||
+                    ic->folded[inst->ops[0]] || ic->folded[inst->ops[1]]) {
+                    continue;
+                }
+
+                slot = bit_slot(ic, inst, &high);
+
+                if (slot == IR_VAL_NONE || ic->folded[slot]) {
+                    continue;
+                }
+
+                if (!halves) {
+                    halves = calloc(ic->ir->value_count, sizeof *halves);
+
+                    if (!halves) {
+                        return;
+                    }
+                }
+
+                if (!pass) {
+                    halves[slot] |= 1u << high;
+                } else if (halves[slot] == 3u) {
+                    const IrInst *shift = ic->ir->values[inst->ops[1]].def_inst;
+                    IrValId index = shift->ops[1];
+
+                    ic->folded[shift->result] = 1;
+
+                    if (high && ic->ir->values[index].use_count == 1u) {
+                        ic->folded[index] = 1;
+                    }
+                }
+            }
+        }
+
+        if (!halves) {
+            return;
+        }
+    }
+
+    free(halves);
+}
+
+static int emit_bit_pair_operand(IselCtx *ic, const IrInst *inst)
+{
+    AddrTile tile = {0};
+    int high;
+
+    tile.idx_val = bit_slot(ic, inst, &high);
+
+    if (tile.idx_val == IR_VAL_NONE) {
+        return 0;
+    }
+
+    if (!ic->word_bits) {
+        uint8_t bytes[32] = {0};
+
+        for (unsigned i = 0; i < 16; ++i) {
+            bytes[2 * i + i / 8] = (uint8_t)(1u << (i % 8));
+        }
+
+        ic->word_bits = add_shift_table(ic, bytes, sizeof bytes);
+    }
+
+    tile.kind = ADDR_TILE_SYM_IDX;
+    tile.scale = 2;
+    tile.share_scaled_value = 1;
+    emit_tile_setup_x(ic, &tile);
+    emit_load_word_a(ic, inst->ops[0], 0);
+    mir_emit(ic->mf, ic->cur, M65_ORA, AM_LONG_X, MW_A16, mop_sym(ic->word_bits, high * 16, 0, 1));
+    emit_store_a_word(ic, inst->result, 0);
+    return 1;
+}
+
 static void mark_folded_insts(IselCtx *ic)
 {
     uint32_t bi;
@@ -10570,7 +10690,17 @@ static void mark_folded_insts(IselCtx *ic)
                 int small_inc = (inst->op == IR_ADD && get_const_word(ic, inst->ops[1], 0, &c1) &&
                                  (c1 == 1u || c1 == 2u || c1 == 0xFFFFu || c1 == 0xFFFEu));
 
-                if (is_foldable_alu_load(ic, inst->ops[1], inst, &tile)) {
+                const IrInst *store = inst->next;
+                const IrInst *old = ic->ir->values[inst->ops[0]].def_inst;
+
+                // Keep the destination index set up for the store after a read-modify-write
+                if (comm && !small_inc && store && store->op == IR_STORE && store->ops[1] == inst->result &&
+                    old && old->op == IR_LOAD && store->ops[0] == old->ops[0] &&
+                    is_foldable_alu_load(ic, inst->ops[0], inst, &tile) && tile.kind == ADDR_TILE_SYM_IDX &&
+                    tile.scale == 1u && !tile.is_far && is_foldable_alu_load(ic, inst->ops[1], inst, &tile) &&
+                    tile.kind == ADDR_TILE_SYM_IDX && tile.is_far) {
+                    ic->folded[inst->ops[0]] = 1;
+                } else if (is_foldable_alu_load(ic, inst->ops[1], inst, &tile)) {
                     ic->folded[unwrap_bitcast(ic, inst->ops[1])] = 1;
                 } else if (comm && !small_inc && is_foldable_alu_load(ic, inst->ops[0], inst, &tile)) {
                     ic->folded[unwrap_bitcast(ic, inst->ops[0])] = 1;
@@ -13102,6 +13232,11 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
         uint32_t w;
         MirOp mop = inst->op == IR_AND ? M65_AND : (inst->op == IR_OR ? M65_ORA : M65_EOR);
 
+        if (inst->op == IR_OR && inst->type == IR_U16 && ic->folded[inst->ops[1]] &&
+            emit_bit_pair_operand(ic, inst)) {
+            break;
+        }
+
         if (inst->op == IR_XOR && ic->folded[inst->ops[0]]) {
             AddrTile tile;
 
@@ -14713,6 +14848,11 @@ MirFunc *mir_isel(IrFunc *f, const Parser *p, const IrEmitCallbacks *cb, void *c
     }
 
     mark_folded_insts(&ic);
+
+    if (!p || (!p->no_body_optimizations && !p->no_indexed_operands && !p->no_strength_reduction &&
+               p->lut_synthesis_mode >= OPT_LUT_SMALL)) {
+        mark_bit_pairs(&ic);
+    }
 
     if (!p || !p->no_body_optimizations) {
         mark_pushed_call_arguments(&ic);

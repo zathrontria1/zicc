@@ -1332,6 +1332,15 @@ static int fold_word_index(IrFunc *f, IrBlock *b, IrInst *address)
     uint64_t mask, distance;
     IrValId amount, high, scaled_mask;
 
+    // Far subscripts widen before scaling. The masked high byte still fits in a word
+    if (address->type == IR_PTR24) {
+        if (!bits || bits->op != IR_ZEXT || f->values[bits->result].use_count != 1u) {
+            return 0;
+        }
+
+        bits = f->values[bits->ops[0]].def_inst;
+    }
+
     if (!bits || bits->op != IR_AND || bits->type != IR_U16 ||
         f->values[bits->result].use_count != 1u || !is_const_val(f, bits->ops[1], &mask)) {
         return 0;
@@ -2392,15 +2401,16 @@ static int simplify_algebraic(IrFunc *f, const Parser *parser, int reduce_streng
                     }
                 }
 
+                if (reduce_strength && (!parser || !parser->no_indexed_operands) &&
+                    inst->op_count == 2u && (inst->type == IR_PTR16 || inst->addr_space == AS_ROM) &&
+                    inst->u.ptr_add.scale == 2u && !(inst->u.ptr_add.flags & IR_MEM_INDEX_WRAP) &&
+                    fold_word_index(f, b, inst)) {
+                    changed = 1;
+                }
+
                 // Fold near 16-bit index casts, add/sub constants, and shift/mul scales into ptr_add
                 if (inst->op_count == 2u && inst->type == IR_PTR16) {
                     int fold_step;
-
-                    if (reduce_strength && (!parser || !parser->no_indexed_operands) &&
-                        inst->u.ptr_add.scale == 2u && !(inst->u.ptr_add.flags & IR_MEM_INDEX_WRAP) &&
-                        fold_word_index(f, b, inst)) {
-                        changed = 1;
-                    }
 
                     for (fold_step = 0; fold_step < 4; ++fold_step) {
                         IrValId cur_idx = inst->ops[1];
@@ -8371,7 +8381,7 @@ static int word_copy(const IrFunc *f, IrInst *store, WordCopy *copy)
 
     if (!load || load->op != IR_LOAD || load->block_id != store->block_id ||
         load->u.mem.access_bytes != 2u || store->u.mem.access_bytes != 2u ||
-        !load->u.mem.declared_array_element || !store->u.mem.declared_array_element ||
+        !store->u.mem.declared_array_element ||
         ir_inst_may_stop_control(load)) {
         return 0;
     }
@@ -8383,7 +8393,7 @@ static int word_copy(const IrFunc *f, IrInst *store, WordCopy *copy)
         const IrInst *addr = side ? copy->dst : copy->src;
 
         if (!addr || addr->op != IR_PTR_ADD || addr->op_count != 2u ||
-            addr->block_id != store->block_id || addr->u.ptr_add.scale != 2u ||
+            addr->block_id != store->block_id ||
             addr->addr_space != (side ? AS_NEAR : AS_ROM) || f->values[addr->result].use_count != 1u ||
             !f->values[addr->ops[0]].def_inst || f->values[addr->ops[0]].def_inst->op != IR_SYM_ADDR) {
             return 0;
@@ -8399,9 +8409,19 @@ static int word_copy(const IrFunc *f, IrInst *store, WordCopy *copy)
 
     extend = f->values[copy->src->ops[1]].def_inst;
 
-    if (addresses != 2u || !extend || extend->op != IR_ZEXT || copy->src->u.ptr_add.imm_offset ||
-        f->values[copy->src->ops[0]].def_inst->u.sym.offset ||
+    if (addresses != 2u || !extend || extend->op != IR_ZEXT || copy->dst->u.ptr_add.scale != 2u ||
         f->values[copy->dst->ops[1]].type != IR_U16) {
+        return 0;
+    }
+
+    // Byte-addressed ROM reads already have their displacements and share a byte index
+    if (copy->src->u.ptr_add.scale == 1u) {
+        copy->sum = NULL;
+        return f->values[extend->ops[0]].type == IR_U16;
+    }
+
+    if (copy->src->u.ptr_add.scale != 2u || !load->u.mem.declared_array_element ||
+        copy->src->u.ptr_add.imm_offset || f->values[copy->src->ops[0]].def_inst->u.sym.offset) {
         return 0;
     }
 
@@ -8444,7 +8464,7 @@ void ir_share_copy_offsets(IrFunc *f, const Parser *p)
         }
 
         // The first word fits in 64 KiB, so adding up to 16383 words cannot wrap its subscript
-        if (!symbol_object_bytes(f, p, first->src->ops[0]) || first->dst->u.ptr_add.imm_offset ||
+        if ((first->sum && !symbol_object_bytes(f, p, first->src->ops[0])) || first->dst->u.ptr_add.imm_offset ||
             f->values[first->dst->ops[0]].def_inst->u.sym.offset) {
             continue;
         }
@@ -8452,9 +8472,17 @@ void ir_share_copy_offsets(IrFunc *f, const Parser *p)
         for (j = 1; j < count; ++j) {
             WordCopy *copy = &copies[j];
 
-            if (copy->src->ops[0] != first->src->ops[0] || copy->dst->ops[0] != first->dst->ops[0] ||
-                copy->sum->ops[0] != first->sum->ops[0] || copy->dst->ops[1] != first->dst->ops[1] ||
-                copy->bias < first->bias || copy->bias - first->bias > 16383u) {
+            if (copy->dst->ops[0] != first->dst->ops[0] || copy->dst->ops[1] != first->dst->ops[1]) {
+                break;
+            }
+
+            if (!first->sum) {
+                if (copy->sum || copy->src->ops[1] != first->src->ops[1]) {
+                    break;
+                }
+            } else if (!copy->sum || copy->src->ops[0] != first->src->ops[0] ||
+                       copy->sum->ops[0] != first->sum->ops[0] ||
+                       copy->bias < first->bias || copy->bias - first->bias > 16383u) {
                 break;
             }
         }
@@ -8463,14 +8491,20 @@ void ir_share_copy_offsets(IrFunc *f, const Parser *p)
             continue;
         }
 
-        one = insert_const_before(f, b, first->dst, IR_U16, 1u)->result;
-        dst = insert_binary_before(f, b, first->dst, IR_SHL, IR_U16, first->dst->ops[1], one);
+        // Set up Y before the grid read so the source offset can go straight into X
+        IrInst *before = !first->sum && f->values[first->dst->ops[1]].is_param ? b->first : first->dst;
+
+        one = insert_const_before(f, b, before, IR_U16, 1u)->result;
+        dst = insert_binary_before(f, b, before, IR_SHL, IR_U16, first->dst->ops[1], one);
 
         for (j = 0; j < count; ++j) {
             WordCopy *copy = &copies[j];
 
-            copy->src->ops[1] = first->sum->result;
-            copy->src->u.ptr_add.imm_offset = (int32_t)(2u * (copy->bias - first->bias));
+            if (first->sum) {
+                copy->src->ops[1] = first->sum->result;
+                copy->src->u.ptr_add.imm_offset = (int32_t)(2u * (copy->bias - first->bias));
+            }
+
             copy->dst->ops[1] = dst;
             copy->dst->u.ptr_add.scale = 1u;
             copy->dst->u.ptr_add.flags |= IR_MEM_PREFER_Y | IR_MEM_IN_OBJECT;
