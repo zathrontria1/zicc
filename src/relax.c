@@ -274,7 +274,8 @@ static int parse(Layout *layout, const char *assembly, const char *unit)
 
         line->widths = a16 + 2 * i16;
 
-        if (!code || !*s || *s == '.') {
+        // A debug marker must never supply a new branch target to fold_loop_tests
+        if (!code || !*s || *s == '.' || !strncmp(s, "__zicc_ignore_read_", sizeof "__zicc_ignore_read_" - 1)) {
             if (code && !strncmp(s, ".res ", 5)) {
                 if (!number(trim(s + 5), &line->bytes)) {
                     free(scratch);

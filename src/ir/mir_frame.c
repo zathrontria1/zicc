@@ -1203,6 +1203,14 @@ static int32_t reload_frame_base(MirFunc *mf, MirBlock *block, MirInst *before)
     return 2 + save_flags;
 }
 
+static void resolve_stack_offset(MirInst *inst, int32_t offset)
+{
+    uint8_t ignored = inst->src.ignored_read_byte;
+
+    inst->src = mop_imm(offset);
+    inst->src.ignored_read_byte = ignored;
+}
+
 // A stack operand may sit above the 8-bit N,S range while Y holds an array index
 static void lower_deep_stack_operand(MirFunc *mf, MirBlock *block, MirInst *inst,
                                      int32_t offset)
@@ -1218,7 +1226,7 @@ static void lower_deep_stack_operand(MirFunc *mf, MirBlock *block, MirInst *inst
 
     insert_implied(mf, block, inst, M65_PHX);
     insert_implied(mf, block, inst, M65_TSX);
-    inst->src = mop_imm(offset + 2);
+    resolve_stack_offset(inst, offset + 2);
     inst->mode = AM_ABS_X;
     mir_inst_compute_effects(inst);
 
@@ -1715,7 +1723,7 @@ void mir_frame_lower(MirFunc *mf)
                     }
                 }
 
-                inst->src = mop_imm(resolved);
+                resolve_stack_offset(inst, resolved);
                 mir_inst_compute_effects(inst);
             }
 

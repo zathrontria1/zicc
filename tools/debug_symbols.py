@@ -5,6 +5,31 @@ from pathlib import Path
 import re
 
 
+def ignored_read_bytes(debug):
+    """Map linked instruction PCs to the ignored data byte index (0 low, 1 high)."""
+    result = {}
+
+    for line in Path(debug).read_text().splitlines():
+        if not line.startswith('sym\t') or '__zicc_ignore_read_' not in line:
+            continue
+
+        fields = dict(re.findall(r'(\w+)=("[^"]*"|[^,\s]+)', line))
+        marker = re.fullmatch(r'"__zicc_ignore_read_(hi|lo)_\w+_\d+_\d+"', fields.get('name', ''))
+
+        if not marker or fields.get('type') != 'lab' or 'seg' not in fields or 'val' not in fields:
+            continue
+
+        pc = int(fields['val'], 16)
+        index = 1 if marker[1] == 'hi' else 0
+
+        if pc in result and result[pc] != index:
+            raise ValueError(f'Conflicting ignored read bytes at ${pc:06X}')
+
+        result[pc] = index
+
+    return result
+
+
 def collect(labels):
     labels = Path(labels)
     debug = labels.with_suffix('.dbg').read_text()

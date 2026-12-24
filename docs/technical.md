@@ -73,6 +73,26 @@ retained there. Siblings include `.map`, ca65/ld65 `.dbg`, flat `.sym`, and Mese
 `make minimal` and `make prompt` select individual images. `make smoke`
 builds the 32 KiB LoROM assembly regression fixture.
 
+### Deliberate extra byte reads
+
+Sometimes zicc keeps the CPU in 16-bit mode to read one byte. The linked
+`.dbg` file identifies the instruction with a local `sym` label. Its `val`
+is the instruction's CPU address. The suffix identifies the unit, function
+and read within that build. These labels take no ROM space.
+
+| Label prefix | Ignored byte of the 16-bit data read |
+| --- | --- |
+| `__zicc_ignore_read_hi_` | Second byte, index 1 |
+| `__zicc_ignore_read_lo_` | First byte, index 0 |
+
+`tools/debug_symbols.py` provides `ignored_read_bytes(dbg_path)`, a dictionary
+keyed by instruction address. Use the matching ROM and debug file. Suppress
+an uninitialized-read warning only when the executing instruction, 16-bit
+data access and byte index all match. Keep warnings for the requested byte,
+pointer fetches and all other accesses, even to the same RAM address. When
+the trace lacks that detail, keep the warning. The labels do not change
+emulator behavior on their own.
+
 ## Historical Dhrystone measurements
 
 The 2026-11-08 review measured call and frame costs and compared a hand-written

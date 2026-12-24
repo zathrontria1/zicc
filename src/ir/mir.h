@@ -89,6 +89,8 @@ typedef enum {
     MOP_LABEL
 } MirOpndKind;
 
+enum { MIR_IGNORE_LOW = 1, MIR_IGNORE_HIGH = 2 };
+
 typedef struct {
     MirOpndKind kind;
     MirPhysReg phys;
@@ -99,6 +101,7 @@ typedef struct {
     uint8_t dp_addr; // direct page byte address ($00..$FF)
     uint8_t is_zp;
     uint8_t is_far;
+    uint8_t ignored_read_byte; // Travels with the memory operand when a load folds into another instruction
     MirSymMod sym_mod;
     const char *sym;
     uint32_t label_block;

@@ -422,10 +422,38 @@ static void emit_inst(EmitCtx *ec, const MirInst *inst, int cur_m8)
     }
 }
 
+// Later passes can narrow a load or replace it with a register transfer
+static int reads_word(const MirInst *inst, int m8)
+{
+    if (inst->is_volatile || inst->mode == AM_IMM || inst->mode == AM_IMP || inst->mode == AM_ACC) {
+        return 0;
+    }
+
+    switch (inst->op) {
+    case M65_LDX:
+    case M65_LDY:
+    case M65_CPX:
+    case M65_CPY:
+        return 1;
+    case M65_LDA:
+    case M65_ADC:
+    case M65_SBC:
+    case M65_AND:
+    case M65_ORA:
+    case M65_EOR:
+    case M65_CMP:
+    case M65_BIT:
+        return !m8 && inst->width_req == MW_A16;
+    default:
+        return 0;
+    }
+}
+
 void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks *cb, void *ctx)
 {
     EmitCtx ec;
     uint32_t bi;
+    unsigned read_index = 0;
     const char *seg = (mf->is_interrupt && mf->interrupt_kind == INT_NMI) ? "NMI_USER" : "CODE";
 
     ec.mf = mf;
@@ -511,6 +539,13 @@ void mir_emit_function(const MirFunc *mf, const Parser *p, const IrEmitCallbacks
                 } else if (inst->op == M65_REP && inst->mode == AM_IMM && (inst->src.imm & 0x20)) {
                     cur_m8 = 0;
                     asm_m8 = 0;
+                }
+
+                if (inst->src.ignored_read_byte && reads_word(inst, cur_m8)) {
+                    const char *lane = inst->src.ignored_read_byte == MIR_IGNORE_HIGH ? "hi" : "lo";
+
+                    emit_fmt(&ec, "__zicc_ignore_read_%s_%s_%u_%u:\n",
+                             lane, ec.unit, ec.block_labels[0], ++read_index);
                 }
 
                 emit_inst(&ec, inst, cur_m8);

@@ -16,8 +16,70 @@ def run(*args):
                    capture_output=True, text=True)
 
 
+def check_ignored_reads():
+    source = OUT/'reads.c'
+    output = OUT/'reads.raw'
+
+    source.write_text('''unsigned char field;
+signed char signed_field;
+volatile unsigned char port;
+unsigned word;
+unsigned char table[256];
+struct pair { unsigned char a, b; };
+
+unsigned widen(void) { return field; }
+int sign_extend(void) { return signed_field; }
+unsigned through(unsigned char *p) { return *p; }
+unsigned device(void) { return port; }
+unsigned whole(void) { return word; }
+unsigned masked(void) { return word & 255; }
+
+unsigned member(struct pair *p)
+{
+    if (p->b) {
+        return word;
+    }
+
+    return 0;
+}
+
+unsigned scratch(unsigned x, unsigned y)
+{
+    return table[x >> 8] + table[y >> 8];
+}
+
+unsigned slot(unsigned i)
+{
+    unsigned char bytes[8];
+
+    bytes[0] = 0;
+    bytes[i & 7] = field;
+    return bytes[0];
+}
+
+int main(void) { return widen(); }
+''')
+    run(sys.executable, ROOT/'tools/build-rom.py', source, '-o', output, '--no-inline')
+    symbols = debug_symbols.collect(output.with_suffix('.labels'))
+    reads = debug_symbols.ignored_read_bytes(output.with_suffix('.dbg'))
+    image = output.read_bytes()
+
+    # These functions start with the widened load, including the preceding-byte case
+    for name, index in [('widen', 1), ('sign_extend', 1), ('through', 1), ('member', 0)]:
+        pc = symbols[name]
+
+        assert reads.pop(pc) == index, name
+        assert image[pc - 0xc00000] in (0xad, 0xbd), name
+
+    # Only the two indexed loads, shifted scratch load and stack load remain
+    assert sorted(image[pc - 0xc00000] for pc in reads) == [0xa3, 0xa5, 0xbd, 0xbd], reads
+    assert all(index == 1 for index in reads.values())
+    assert not any(name.startswith('__zicc_ignore_read_') for name in symbols)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    check_ignored_reads()
     source = OUT/'names.c'
     source.write_text('''volatile int value;
 volatile int _value;

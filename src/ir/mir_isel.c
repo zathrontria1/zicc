@@ -216,6 +216,7 @@ static int is_64bit(IrType t)
     return type_word_count(t) == 4u;
 }
 
+static int blocks_load_motion(const IrInst *inst);
 static int no_mem_clobber_between(const IrInst *from, const IrInst *to);
 static int emit_indexed_long_shift(IselCtx *ic, const IrInst *shift);
 static int try_emit_folded_load_op(IselCtx *ic, MirOp mop, IrValId vid, uint32_t word);
@@ -2735,6 +2736,7 @@ static void emit_byte_popcount(IselCtx *ic, const IrInst *inst)
 
     emit_load_word_x(ic, inst->ops[0]);
     mir_emit(ic->mf, ic->cur, M65_LDA, AM_LONG_X, MW_A16, mop_sym(ic->byte_bit_counts, 0, 0, 1));
+    ic->cur->last->src.ignored_read_byte = MIR_IGNORE_HIGH;
     mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x0f));
     emit_store_a_word(ic, inst->result, 0);
 }
@@ -6728,6 +6730,14 @@ static MirInst *emit_tile_mem_op(IselCtx *ic, MirOp op, MirWidthReq wreq,
     return m;
 }
 
+// Offset -1 starts one byte before the requested byte, putting it in the high half
+static void emit_byte_as_word(IselCtx *ic, const AddrTile *tile, int32_t offset)
+{
+    MirInst *load = emit_tile_mem_op(ic, M65_LDA, MW_A16, tile, offset, 0);
+
+    load->src.ignored_read_byte = offset < 0 ? MIR_IGNORE_LOW : MIR_IGNORE_HIGH;
+}
+
 static int emit_inline_small_memcpy(IselCtx *ic, IrValId dst, IrValId src, uint32_t size)
 {
     AddrTile dtile, stile;
@@ -7007,6 +7017,11 @@ static int try_emit_folded_load_op(IselCtx *ic, MirOp mop, IrValId vid, uint32_t
 
         mir_emit(ic->mf, ic->cur, mop, AM_STACK, MW_A16,
                  mop_stack(slot, load->u.slot.offset + (int32_t)(2u * word)));
+
+        if (ir_type_bytes(v->type) == 1u && !blocks_load_motion(load)) {
+            ic->cur->last->src.ignored_read_byte = MIR_IGNORE_HIGH;
+        }
+
         return 1;
     }
 
@@ -7021,6 +7036,11 @@ static int try_emit_folded_load_op(IselCtx *ic, MirOp mop, IrValId vid, uint32_t
         !(tile.kind == ADDR_TILE_DP_IND_Y && tile.idx_val != IR_VAL_NONE) &&
         (!word || tile.kind == ADDR_TILE_SLOT || tile.kind == ADDR_TILE_SYM || tile.kind == ADDR_TILE_CONST_FAR)) {
         emit_tile_mem_op(ic, mop, MW_A16, &tile, (int32_t)(2u * word), 0);
+
+        if (v->def_inst->u.mem.access_bytes == 1u && !blocks_load_motion(v->def_inst)) {
+            ic->cur->last->src.ignored_read_byte = MIR_IGNORE_HIGH;
+        }
+
         return 1;
     }
 
@@ -7372,7 +7392,7 @@ static void emit_load_inst(IselCtx *ic, const IrInst *inst)
             !(ic->byte_only && ic->byte_only[inst->result]) &&
             byte_tile_reads_as_word(ic, ptr, &tile, inst->block_id)) {
             emit_tile_setup_x(ic, &tile);
-            emit_tile_mem_op(ic, M65_LDA, MW_A16, &tile, 0, 0);
+            emit_byte_as_word(ic, &tile, 0);
 
             if (inst->type == IR_I8) {
                 emit_sign_extend_8_to_16(ic);
@@ -7507,7 +7527,7 @@ static int emit_folded_byte_load_word(IselCtx *ic, IrValId vid)
         return 0;
     }
 
-    emit_tile_mem_op(ic, M65_LDA, MW_A16, &tile, 0, 0);
+    emit_byte_as_word(ic, &tile, 0);
     return 1;
 }
 
@@ -11848,7 +11868,7 @@ static int emit_packed_rom_sample(IselCtx *ic, const IrInst *load, int high_lane
     }
 
     emit_tile_setup_x(ic, &tile);
-    emit_tile_mem_op(ic, M65_LDA, MW_A16, &tile, word_offset, 0);
+    emit_byte_as_word(ic, &tile, word_offset);
     mask_packed_sample(ic, high_lane, word_offset < 0);
     return 1;
 }
@@ -12629,6 +12649,10 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
             m = mir_emit(ic->mf, ic->cur, M65_LDA, AM_STACK, (is_vol || byte) ? MW_A8 : MW_A16,
                          mop_stack(mslot, inst->u.slot.offset));
             m->is_volatile = (uint8_t)is_vol;
+
+            if (m->width_req == MW_A16 && !blocks_load_motion(inst)) {
+                m->src.ignored_read_byte = MIR_IGNORE_HIGH;
+            }
 
             if (byte) {
                 emit_store_a_byte(ic, inst->result);
@@ -14183,7 +14207,7 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
 
                 if (ic->folded[bsrc] && member_byte_test_tile(ic, cval->def_inst, &tile)) {
                     emit_tile_setup_x(ic, &tile);
-                    emit_tile_mem_op(ic, M65_LDA, MW_A16, &tile, -1, 0);
+                    emit_byte_as_word(ic, &tile, -1);
                     mir_emit(ic->mf, ic->cur, M65_CMP, AM_IMM, MW_A16, mop_imm(0x0100));
                     branch = M65_BCS;
                 } else {

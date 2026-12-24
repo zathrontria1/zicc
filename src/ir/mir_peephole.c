@@ -1356,6 +1356,19 @@ static uint64_t dp_operand_bytes(const MirOpnd *operand, unsigned bytes)
     return mask;
 }
 
+// Only the low byte needs a preceding store when the step and its flags are masked
+static int masked_scratch_step(const MirInst *load)
+{
+    const MirInst *step = load->next;
+    const MirInst *mask = step ? step->next : NULL;
+
+    return load->op == M65_LDA && is_private_word(load) && mask &&
+           (step->op == M65_INC || step->op == M65_DEC) &&
+           step->mode == AM_ACC && step->width_req == MW_A16 &&
+           mask->op == M65_AND && mask->mode == AM_IMM && mask->width_req == MW_A16 &&
+           !mask->src.sym && mask->src.imm == 0xFF;
+}
+
 static void dp_liveness_bytes(const MirInst *inst, uint32_t reg_defs, uint32_t reg_uses,
                               uint64_t *defs, uint64_t *uses)
 {
@@ -1388,13 +1401,7 @@ static void dp_liveness_bytes(const MirInst *inst, uint32_t reg_defs, uint32_t r
         *defs &= touched;
         *uses &= touched;
 
-        if (inst->op == M65_LDA && is_private_word(inst) && inst->next &&
-            (inst->next->op == M65_INC || inst->next->op == M65_DEC) &&
-            inst->next->mode == AM_ACC && inst->next->width_req == MW_A16 &&
-            inst->next->next && inst->next->next->op == M65_AND &&
-            inst->next->next->mode == AM_IMM && inst->next->next->width_req == MW_A16 &&
-            !inst->next->next->src.sym && inst->next->next->src.imm == 0xFF) {
-            // The mask discards the high byte and the intermediate flags
+        if (masked_scratch_step(inst)) {
             *uses &= dp_operand_bytes(&inst->src, 1u);
         }
 
@@ -12503,6 +12510,7 @@ static void test_bytes_in_word_mode(MirFunc *mf)
             }
 
             load->width_req = MW_A16;
+            load->src.ignored_read_byte = MIR_IGNORE_HIGH;
             mir_inst_compute_effects(load);
             mir_block_remove(block, narrow);
             widen->op = M65_AND;
@@ -14641,6 +14649,10 @@ static void compact_final_words(MirFunc *mf, MirBlock *block)
             push_repeated_words(mf, block, inst);
         } else if (inst->op == M65_LDA) {
             reuse_store_constant(mf, block, inst);
+
+            if (masked_scratch_step(inst)) {
+                inst->src.ignored_read_byte = MIR_IGNORE_HIGH;
+            }
         }
 
         // The mask removes bit 7, the only extra low bit from shifting a word
@@ -14845,6 +14857,7 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
                     MirInst *load = inst->prev;
 
                     ++load->src.dp_addr;
+                    load->src.ignored_read_byte = MIR_IGNORE_HIGH;
                     mir_inst_compute_effects(load);
                     mir_block_remove(b, inst);
                     inst = next;

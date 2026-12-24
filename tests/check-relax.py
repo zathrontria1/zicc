@@ -13,10 +13,32 @@ def fixture(name,body):
  run([support.support.CC65/'ld65.exe','-C',OUT/'layout.cfg','-o',rom,obj])
  return rom.read_bytes(),asm.read_text()
 
+def check_read_marker():
+    # A debug label at loop entry must not enable a different back edge
+    loop = '''; allocation function 1 begin
+test_loop:
+    cmp #$0004
+    beq done
+    lda a:$1234
+    and #$00FF
+    jmp .loword(test_loop)
+done:
+    rts
+; allocation function 1 end
+'''
+    marker = '__zicc_ignore_read_hi_unit_1_1:'
+    plain, _ = fixture('plain_loop', loop)
+    marked, assembly = fixture('marked_loop', loop.replace('    lda', marker + '\n    lda'))
+
+    assert marker in assembly
+    assert marked == plain
+
+
 def main():
  OUT.mkdir(parents=True, exist_ok=True)
  run([ROOT/'tools/msvc.cmd','/nologo','/std:c17','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/O2','/Fo'+str(OUT)+'/', '/Fe'+str(OUT/'driver.exe'),ROOT/'tests/relax-driver.c',ROOT/'src/relax.c'])
  (OUT/'layout.cfg').write_text('MEMORY { ROM: start=$808000, size=$8000, type=ro, file=%O; }\nSEGMENTS { CODE: load=ROM, type=ro; }\n',encoding='ascii')
+ check_read_marker()
  # The encoded displacements must be exact, not merely accepted by ca65
  data,_=fixture('forward127','bne target\n.res 127,$EA\ntarget:\nrtl\n');assert data[:2]==bytes([0xd0,0x7f])
  data,_=fixture('forward128','bne target\n.res 128,$EA\ntarget:\nrtl\n');assert data[:5]==bytes.fromhex('f0 03 4c 85 80')
