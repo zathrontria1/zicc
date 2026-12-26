@@ -66,13 +66,20 @@ ZICC_IR_C := $(wildcard src/ir/*.c)
 ZICC_SOURCES := $(wildcard src/*.c src/*.inc src/codegen/*.inc src/headers/*.h src/ir/*.c src/ir/*.h)
 
 ifeq ($(OS),Windows_NT)
-build/romtool$(EXE): tools/romtool.c tools/build-romtool.cmd | build
+.PHONY: release check-release
+release: | build
+	call tools\msvc-env.cmd && $(PYTHON) -B tools/package-windows.py
+
+check-release: release build/zicc.exe build/romtool.exe
+	$(PYTHON) -B tools/run-checks.py --suite release
+
+build/romtool$(EXE): tools/romtool.c tools/build-romtool.cmd src/headers/version.h | build
 	tools\build-romtool.cmd
 
 build/zicc$(EXE): $(ZICC_SOURCES) tools/build-compiler.cmd tools/msvc.cmd | build
 	tools\build-compiler.cmd
 else
-build/romtool: tools/romtool.c | build
+build/romtool: tools/romtool.c src/headers/version.h | build
 	$(CC) $(CFLAGS) -o "$@" tools/romtool.c
 
 build/zicc: $(ZICC_SOURCES) | build
@@ -215,7 +222,7 @@ FORCE:
 build/decimal-body.o: runtime/ieee32/decimal-state.s | build
 	"$(CA65)" --cpu 65816 -g -o "$@" "$(NATIVE_ROOT)/$<"
 
-DECIMAL_ASM := match render rounded hexval dec-copy exponent dec-format dec-format-raw ieee-decimal ieee-decimal-compare hexparse ieee-parse dec-format-spec
+DECIMAL_ASM := $(file <runtime/ieee32/decimal-members.txt)
 DECIMAL_ASM_OBJS := $(addprefix build/decimal-,$(addsuffix .o,$(DECIMAL_ASM)))
 
 build/decimal-%.o: runtime/ieee32/%.s | build

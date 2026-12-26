@@ -582,7 +582,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jobs', type=int, default=max(4, (os.cpu_count() or 1) - 2),
                         help='maximum number of jobs that can run at once')
-    parser.add_argument('--suite', action='append', choices=[name for name, _ in SUITES],
+    parser.add_argument('--suite', action='append', choices=[name for name, _ in SUITES] + ['release'],
                         help='run this group of tests (repeat to select more groups). Build its inputs with Make first')
     parser.add_argument('--output', type=Path, help='new directory for logs and summary')
     parser.add_argument('--no-cache', action='store_true',
@@ -598,6 +598,10 @@ def main():
                         help='record per-tool subprocess counts and durations into launch-profile.json')
     parser.add_argument('--ir', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.changed and 'release' in (args.suite or []):
+        parser.error('test the extracted release without --changed so every new ZIP is checked')
+
     if args.jobs < 1:
         parser.error('--jobs must be at least 1')
 
@@ -644,6 +648,11 @@ def main():
     commands = [(name, extra if name == 'rom' else
                  [sys.executable, 'tests/check-' + name + '.py', *extra])
                 for name, extra in SUITES if not args.suite or name in args.suite]
+
+    # A normal check has no release archive and should never download dependencies
+    if 'release' in (args.suite or []):
+        commands.append(('release', [sys.executable, 'tests/check-release.py']))
+
     state = load_state()
     fingerprints = {}
     fp_error = []

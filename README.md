@@ -10,6 +10,12 @@ Check which C features zicc supports before you port an existing program.
 
 ## Getting started
 
+For the Windows x64 ZIP, extract the entire folder and follow the
+[portable SDK guide](docs/windows-sdk.md). It includes the compiler, the
+ROM builder, a private Python runtime and the required cc65 tools.
+
+### Building from source on Windows
+
 Install these tools on Windows.
 
 - [MSVC](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with C17 support, discoverable through [`vswhere`](https://github.com/microsoft/vswhere).
@@ -72,6 +78,25 @@ name before the `.c` extension, even if the files are in different folders. Add 
 the text console. The second command adds the ROM title and checksum. Supply your
 own title file containing 0-21 characters, or use `TITLE_FILE=path/to/title.txt`
 with the sample Make targets.
+
+### Packaging the Windows SDK
+
+Run `make release` to build a fresh ZIP and its SHA-256 checksum in `dist/`.
+Run `make check-release` to build and test the archive, or
+`python tools/run-checks.py --suite release` to retest an existing archive
+with the development executables already built. The ordinary build and test
+targets do not download SDK dependencies.
+
+Packaging uses Git, the Windows SDK resource compiler and the Windows build
+tools above. Point `CC65_BIN` to the bin folder of the pinned Windows cc65
+build (Git 80ff9d3) with its sibling asminc folder. Packaging verifies the
+hashes in [package-windows.py](tools/package-windows.py). The first run
+downloads the pinned CPython embeddable archive and cc65 licence into
+`build/release-cache/`. Subsequent runs can use that verified cache offline.
+The release builds its own default 32-bit-double library in a temporary tree.
+Set the SDK version and Windows file version in [version.h](src/headers/version.h).
+The package uses current working files for tracked source paths. Review the
+working tree and BUILD.txt before publishing.
 
 A normal build starts with a 64 KiB FastROM HiROM image. If the program needs
 more space, the builder doubles the ROM size, up to 4 MiB. It saves the linked

@@ -4,6 +4,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 #include <ctype.h>
+#include "headers/version.h"
 #include <errno.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -2485,6 +2486,11 @@ static int run_worker_stream(FILE *in, char *exe_path, int emit_protocol)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        puts("zicc " ZICC_VERSION);
+        return EXIT_SUCCESS;
+    }
+
     if (argc == 2 && !strcmp(argv[1], "--worker"))
         return run_worker_stream(stdin, argv[0], 1);
 

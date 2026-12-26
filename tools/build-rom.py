@@ -34,8 +34,18 @@ import zicc_worker
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
-CC65 = Path(os.environ.get('CC65_BIN') or ('C:/bin/cc65/bin' if os.name == 'nt' else
-                                           Path(shutil.which('ca65') or '/usr/bin/ca65').parent))
+SDK_CC65 = ROOT / 'internal/cc65/bin'
+PACKAGED = SDK_CC65.is_dir()
+
+if os.environ.get('CC65_BIN'):
+    CC65 = Path(os.environ['CC65_BIN']).resolve()
+elif PACKAGED:
+    CC65 = SDK_CC65
+elif os.name == 'nt':
+    CC65 = Path('C:/bin/cc65/bin')
+else:
+    CC65 = Path(shutil.which('ca65') or '/usr/bin/ca65').parent
+
 RAM = {'BSS', 'ZEROPAGE', 'DP_SCRATCH', 'LORAM_BSS'} | set(RUNTIME_RAM)
 INITIALIZED = {'DATA', 'LORAM_DATA'}
 FIXED = {'VECTOR_STUBS', 'HEADER', 'VECTORS'}
@@ -175,7 +185,7 @@ def compiler_executable():
     if override:
         return Path(override).resolve()
     local = ROOT / f'build/zicc{EXE}'
-    return local if local.is_file() else ROOT / f'bin/zicc{EXE}'
+    return local if not PACKAGED and local.is_file() else ROOT / f'bin/zicc{EXE}'
 
 
 def compile_unit(source, asm, flags, cache_dir, stage, show, log, *, track_dependencies=False):
@@ -683,13 +693,28 @@ def _asm_dependency_hashes(text, source_parent, seen=None, top_source_parent=Non
     return tuple(sorted(set(result)))
 
 
+def runtime_cache_directory():
+    if os.environ.get('ZICC_RUNTIME_OBJECT_CACHE') == '0':
+        return None
+
+    override = os.environ.get('ZICC_RUNTIME_OBJECT_CACHE_DIR')
+
+    if override:
+        return Path(override)
+
+    if not PACKAGED and (ROOT / 'build').is_dir():
+        return ROOT / 'build/runtime-object-cache'
+
+    return None
+
+
 def assemble_object(source, asm, obj, text, flags, cacheable, log):
     assembler = CC65 / f'ca65{EXE}'
     options = ['--cpu', '65816', '-g', '-I', ROOT, '-I', source.parent, *flags]
     entry = None
-    cache_directory = os.environ.get('ZICC_RUNTIME_OBJECT_CACHE_DIR')
-    if (cacheable and (cache_directory or (ROOT / 'build').is_dir())
-            and os.environ.get('ZICC_RUNTIME_OBJECT_CACHE', '1') != '0'):
+    directory = runtime_cache_directory()
+
+    if cacheable and directory is not None:
         dep_hashes = _asm_dependency_hashes(text, source.parent)
         if dep_hashes is not None:
             key_options = (['--cpu', '65816', '-g', '-I', str(ROOT), *map(str, flags)]
@@ -697,7 +722,6 @@ def assemble_object(source, asm, obj, text, flags, cacheable, log):
             key = [2, text, str(assembler.resolve()), cached_file_sha256(assembler),
                    cached_file_sha256(CC65 / f'od65{EXE}'), key_options, dep_hashes]
             digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
-            directory = Path(cache_directory or ROOT / 'build/runtime-object-cache')
             entry = directory / digest[:2] / (digest + '.json')
             mem_key = (str(directory), digest)
             cached = _RUNTIME_OBJ_MEM_CACHE.get(mem_key)
@@ -1104,12 +1128,12 @@ def assemble_ram_initializer(directory, runs, runtime_segments, log, variant="",
     save(asm, text)
     obj = asm.with_suffix('.o')
     assembler = CC65 / f'ca65{EXE}'
-    cache_directory = os.environ.get('ZICC_RUNTIME_OBJECT_CACHE_DIR')
-    if (cache_directory or (ROOT / 'build').is_dir()) and os.environ.get('ZICC_RUNTIME_OBJECT_CACHE', '1') != '0':
+    cache_root = runtime_cache_directory()
+
+    if cache_root is not None:
         key = [3, text, str(assembler.resolve()), cached_file_sha256(assembler),
                cached_file_sha256(ROOT / 'runtime/startup-dma.inc')]
         digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()
-        cache_root = Path(cache_directory or ROOT / 'build/runtime-object-cache')
         mem_key = ('ram-init', str(cache_root), digest)
         cached = _RUNTIME_OBJ_MEM_CACHE.get(mem_key)
         entry = cache_root / digest[:2] / (digest + '.raminit.json')
@@ -1570,7 +1594,11 @@ def build_image(args, output, log):
     sram = args.sram
     near_start = 0x7E0100 + args.stack_size
     evidence = log.evidence
-    output.unlink(missing_ok=True)
+    title = getattr(args, 'cartridge_title', None)
+
+    if title is None:
+        output.unlink(missing_ok=True)
+
     output.with_suffix('.allocation.json').unlink(missing_ok=True)
     history = []
     manifest_key = (bool(args.binary64), bool(args.console))
@@ -1599,7 +1627,7 @@ def build_image(args, output, log):
         ieee64 += ('decimal', 'decimal-compare', 'decimal-estimate', 'decimal-refine',
                    'decimal-parse', 'hexparse', 'rounded', 'format')
         runtime_paths += [ROOT / 'runtime/ieee64' / (name + '.s') for name in ieee64]
-        decimal_members = re.search(r'^DECIMAL_ASM := (.+)$', (ROOT/'Makefile').read_text(), re.M)[1].split()
+        decimal_members = (ROOT / 'runtime/ieee32/decimal-members.txt').read_text().split()
         runtime_paths += [ROOT/'runtime/ieee32'/(name+'.s') for name in decimal_members]
         if args.console: runtime_paths += [ROOT / 'runtime/console.s']
         runtime_paths += [ROOT / 'runtime/io.s']
@@ -1991,6 +2019,10 @@ def build_image(args, output, log):
             capacity = banks * ROM_BANK
             if temp.stat().st_size != capacity:
                 raise RuntimeError('linked ROM length does not match manifest')
+
+            if title is not None:
+                temp = finalize_cartridge(temp, title, log)
+
             temp.replace(output)
             manifest = dict(evidence=str(evidence), mapping=layout.mapping, stage=stage, capacity=capacity,
                             sram=dict(sram.manifest(), objects=sram_objects),
@@ -2023,10 +2055,28 @@ def build_image(args, output, log):
                        + json.dumps(history) + hint)
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+def finalize_cartridge(raw, title, log):
+    # Replace the requested output only after romtool has finished successfully
+    title_file = log.evidence / 'title.txt'
+    title_file.write_text(title, encoding='ascii')
+    image = log.evidence / 'finished.sfc'
+    run([ROOT / f'bin/romtool{EXE}', raw, image, title_file], log)
+    raw.unlink()
+    return image
+
+
+def main(argv=None, *, sdk=False):
+    p = argparse.ArgumentParser(prog='zicc-build' if sdk else None,
+                                description='Build a Super NES ROM.' if sdk else __doc__)
+
+    if sdk:
+        p.add_argument('--version', action='version', version='zicc-build ' + (ROOT / 'VERSION').read_text().strip())
+        p.add_argument('--title', help='up to 21 printable ASCII characters (default ZICC)')
+        p.add_argument('--raw', action='store_true', help='skip title and checksum processing')
+
     p.add_argument('sources', type=Path, nargs='+', help='one or more C source files')
-    p.add_argument('-o', '--output', type=Path, required=True, help='path for the raw ROM image')
+    p.add_argument('-o', '--output', type=Path, required=True,
+                   help='path for the finished .sfc file' if sdk else 'path for the raw ROM image')
     p.add_argument('--stage', type=int, choices=[1,2,3,4], help='try only this layout stage when diagnosing a build (the ROM can still grow)')
     p.add_argument('--console', action='store_true', help='include the text console')
     p.add_argument('--binary64', action='store_true', help='use 64 bits for double and long double')
@@ -2081,8 +2131,25 @@ def main(argv=None):
             args.max_rom = 4 * 1024 * 1024
         if not ROM_BANK <= args.max_rom <= 4*1024*1024 or args.max_rom & (args.max_rom-1):
             p.error('--max-rom must be a power of two from 65536 to 4194304')
-    try: build(args)
-    except (RuntimeError, ValueError, OSError) as e: p.exit(1, str(e)+'\n')
+    if sdk and args.raw and args.title is not None:
+        p.error('--title cannot be used with --raw')
+
+    if sdk and not args.raw:
+        if args.output.suffix.lower() != '.sfc':
+            p.error('use a .sfc output filename or specify --raw')
+
+        title = args.title if args.title is not None else 'ZICC'
+
+        if len(title) > 21 or any(not ' ' <= ch <= '~' for ch in title):
+            p.error('title must be at most 21 printable ASCII characters')
+
+        args.cartridge_title = title
+
+    try:
+        build(args)
+    except (RuntimeError, ValueError, OSError) as e:
+        p.exit(1, str(e) + '\n')
 
 
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    main(sdk=Path(sys.executable).name.lower() == 'zicc-build.exe')

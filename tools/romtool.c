@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../src/headers/version.h"
 
 #define MIB (1024u * 1024u)
 #define MAX_ROM_SIZE (8u * MIB)
@@ -130,6 +131,12 @@ int main(int argc, char **argv)
     unsigned checksum = 0, i, declared_size;
     FILE *file;
     int failed;
+
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        puts("romtool " ZICC_VERSION);
+        return EXIT_SUCCESS;
+    }
+
     if (argc != 4) {
         fprintf(stderr, "usage: romtool input.raw output.sfc title.txt\n");
         return EXIT_FAILURE;
