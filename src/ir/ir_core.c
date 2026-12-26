@@ -42,8 +42,8 @@ void *ir_pool_alloc(IrPool *pool, size_t size, size_t align)
         aligned = (slab->used + mask) & ~mask;
 
         if (aligned + size <= slab->capacity) {
+            // Slabs start zeroed and used only moves forward
             result = slab->data + aligned;
-            memset(result, 0, size);
             slab->used = aligned + size;
             pool->total_allocated += size;
             return result;

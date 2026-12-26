@@ -509,6 +509,8 @@ def main():
     guarded = body(text, 'guarded_spots')
 
     assert guarded.count('asl a') == 1 and 'lda f:offsets,x' in guarded, guarded
+    assert re.search(r'iny\s+iny\s+cpy #\$0010\s+bcc', guarded), guarded
+    assert 'inc z:' not in guarded, guarded
     assert 'phy' in guarded and 'ply' in guarded, guarded
     assert '__mul32' not in body(text, 'find')
     scan = body(text, 'scan')

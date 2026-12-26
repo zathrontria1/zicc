@@ -634,6 +634,35 @@ static void test_redundant_cmp_and_dce(void)
     mir_func_destroy(mf);
 }
 
+static void check_logic_across_index_load(MirOp index, int indexed)
+{
+    MirFunc *mf = mir_func_create("logic_index", 1);
+    MirBlock *block = mir_func_add_block(mf, "entry");
+    MirMode mode = indexed ? AM_ABS_X : AM_DP;
+    MirOpnd slot = indexed ? mop_sym("_table", 0, 0, 0) : mop_dp(8);
+    MirInst *combine;
+
+    mir_emit(mf, block, M65_LDA, AM_ABS, MW_A16, mop_sym("_high", 0, 0, 0));
+    mir_emit(mf, block, M65_STA, mode, MW_A16, slot);
+    mir_emit(mf, block, index, AM_DP, MW_ANY, mop_dp(6));
+    mir_emit(mf, block, M65_LDA, AM_DP, MW_A16, mop_dp(10));
+    combine = mir_emit(mf, block, M65_ORA, mode, MW_A16, slot);
+    mir_emit(mf, block, M65_STA, index == M65_LDX ? AM_ABS_X : AM_ABS_Y, MW_A16, mop_sym("_out", 0, 0, 0));
+    mir_emit(mf, block, M65_RTS, AM_IMP, MW_A16, mop_none());
+    mir_peephole_optimize(mf, NULL);
+    assert(mir_func_verify(mf, stderr));
+
+    // Changing X between the store and the read can select a different table element
+    if (indexed) {
+        assert(combine->mode == AM_ABS_X);
+    } else {
+        assert(combine->mode == AM_DP && combine->src.dp_addr == 10);
+        assert(count_op(mf, M65_LDA) == 1);
+    }
+
+    mir_func_destroy(mf);
+}
+
 static void check_packed_word(int keep_flags, int keep_slot, int volatile_read, int saved_high)
 {
     IrFunc *f = ir_func_create("packed_word", IR_U16, AS_NONE);
@@ -2251,6 +2280,9 @@ int main(void)
     check_staged_byte(1, 0);
     check_staged_byte(0, 8);
     check_staged_byte(0, 9);
+    check_logic_across_index_load(M65_LDX, 0);
+    check_logic_across_index_load(M65_LDY, 0);
+    check_logic_across_index_load(M65_LDX, 1);
     check_packed_word(0, 0, 0, 0);
     check_packed_word(1, 0, 0, 0);
     check_packed_word(0, 1, 0, 0);

@@ -5568,6 +5568,11 @@ static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
                              (unsigned)inst->src.dp_addr < scan->src.dp_addr + 2u)) {
                             break;
                         }
+                    } else if (scan->op == M65_LDX || scan->op == M65_LDY) {
+                        // An index reload leaves A intact, but can change an indexed address
+                        if (!is_private_word(inst) || scan->is_volatile) {
+                            break;
+                        }
                     } else if (scan->op != M65_CLC && scan->op != MP_COMMENT &&
                                !(is_cond_branch(scan->op) && is_private_word(inst))) {
                         break;
@@ -13604,6 +13609,157 @@ static void rotate_fixed_index_test(MirFunc *mf, const uint8_t *pinned)
     }
 }
 
+// The unsigned entry test must bound the very same word we double in Y
+static MirInst *guarded_word_start(const MirFunc *mf, const MirBlock *pre, const MirInst *limit, uint64_t slot)
+{
+    const MirBlock *guard = mf->blocks[pre->id - 1u];
+    const MirInst *skip = guard->last;
+    MirInst *test = skip ? skip->prev : NULL;
+    const MirInst *load = pre->last;
+
+    if (!test || skip->op != M65_BCS || skip->src.kind != MOP_LABEL ||
+        skip->src.label_block <= pre->id || skip->src.label_block >= mf->block_count ||
+        test->op != M65_CMP || test->mode != AM_IMM ||
+        test->width_req != MW_A16 || !opnd_equal(&test->src, &limit->src) ||
+        pre->pred_count != 1u || block_edges_to(mf, guard, pre->id) != 1u) {
+        return NULL;
+    }
+
+    for (const MirInst *inst = load->prev; inst; inst = inst->prev) {
+        if (inst->op != M65_PHY && !(is_private_word(inst) && inst->op == M65_STZ &&
+            !(dp_operand_bytes(&inst->src, 2u) & slot))) {
+            return NULL;
+        }
+    }
+
+    for (MirInst *inst = test->prev; inst; inst = inst->prev) {
+        if (inst->op == M65_STA && is_private_word(inst) && opnd_equal(&inst->src, &load->src)) {
+            return inst;
+        }
+
+        if (inst->op != M65_STX || inst->mode != AM_DP || inst->src.kind != MOP_DP_SLOT ||
+            (dp_operand_bytes(&inst->src, 2u) & slot)) {
+            break;
+        }
+    }
+
+    return NULL;
+}
+
+// Every path must carry Y unchanged to the step, with no other use of the old counter
+static int word_index_survives(MirFunc *mf, MirBlock *head, MirBlock *latch,
+                               const uint8_t *pinned, uint64_t slot)
+{
+    for (uint32_t bi = head->id; bi <= latch->id; ++bi) {
+        MirBlock *block = mf->blocks[bi];
+
+        if (pinned[bi]) {
+            return 0;
+        }
+
+        for (uint32_t i = 0; i < block->pred_count; ++i) {
+            uint32_t pred = block->preds[i];
+
+            if (bi == head->id ? (pred != bi - 1u && pred != latch->id) :
+                (pred < head->id || pred >= bi)) {
+                return 0;
+            }
+        }
+
+        if (block == latch) {
+            break;
+        }
+
+        for (MirInst *inst = block->first; inst; inst = inst->next) {
+            uint32_t defs, uses;
+            uint64_t written, read;
+
+            if (inst == head->first->next) {
+                continue;
+            }
+
+            inst_liveness_du(mf, inst, &defs, &uses);
+            dp_liveness_bytes(inst, defs, uses, &written, &read);
+
+            if ((defs & MR_Y) || ((written | read) & slot) || inst->op == MP_RAW ||
+                inst->op == MP_CALL || inst->op == M65_JSR || inst->op == M65_JSL ||
+                mir_op_is_terminator(inst->op) || (mir_op_is_branch(inst->op) &&
+                (inst->src.kind != MOP_LABEL || inst->src.label_block <= bi ||
+                 inst->src.label_block > latch->id))) {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+
+// Count bytes in Y instead of reloading and doubling a word index on every trip
+static void step_word_index_in_y(MirFunc *mf, const uint8_t *pinned)
+{
+    for (uint32_t bi = 3; bi < mf->block_count; ++bi) {
+        MirBlock *latch = mf->blocks[bi];
+        MirInst *step = latch->first;
+        MirInst *load = step ? step->next : NULL;
+        MirInst *limit = load ? load->next : NULL;
+        MirInst *back = limit ? limit->next : NULL;
+        MirLiveInfo live;
+        int usable;
+
+        if (!back || back->op != M65_BCC || back->src.kind != MOP_LABEL ||
+            back->src.label_block < 2u || back->src.label_block >= bi ||
+            !is_private_word(step) || step->op != M65_INC || !is_private_word(load) ||
+            load->op != M65_LDA || !opnd_equal(&step->src, &load->src) ||
+            limit->op != M65_CMP || limit->width_req != MW_A16 || limit->mode != AM_IMM ||
+            limit->src.kind != MOP_IMM || limit->src.sym || limit->src.imm <= 0 || limit->src.imm > 32767) {
+            continue;
+        }
+
+        MirBlock *head = mf->blocks[back->src.label_block];
+        MirBlock *pre = mf->blocks[head->id - 1u];
+        MirBlock *guard = mf->blocks[pre->id - 1u];
+        MirInst *seed;
+        MirInst *shift = head->first;
+        MirInst *save = shift ? shift->next : NULL;
+        uint64_t slot = dp_operand_bytes(&step->src, 2u);
+
+        if (!save || shift->op != M65_ASL || shift->mode != AM_ACC || shift->width_req != MW_A16 ||
+            save->op != M65_TAY || !save->next || save->next->op != M65_TYX ||
+            !save->next->next || save->next->next->op != M65_LDA || save->next->next->width_req != MW_A16 ||
+            pinned[pre->id] || !is_private_word(pre->last) || pre->last->op != M65_LDA ||
+            !opnd_equal(&pre->last->src, &step->src)) {
+            continue;
+        }
+
+        compute_liveness(mf, &live);
+        seed = guarded_word_start(mf, pre, limit, slot);
+        usable = seed && !(live.dp_in[guard->last->src.label_block] & slot) &&
+                 word_index_survives(mf, head, latch, pinned, slot) &&
+                 !(live_after_inst(mf, &live, latch, back) & (MR_A_ALL | MR_Y | MR_NZ)) &&
+                 !(dp_live_after(mf, latch, back, &live) & slot);
+        free_liveness(&live);
+
+        if (!usable) {
+            continue;
+        }
+
+        mir_block_remove(guard, seed);
+        mir_block_remove(pre, pre->last);
+        mir_block_remove(head, shift);
+        mir_block_remove(head, save);
+        mir_block_append(pre, shift);
+        mir_block_append(pre, save);
+        mir_block_insert_before(latch, step, mir_inst_create(mf, M65_INY, AM_IMP, MW_ANY, mop_none()));
+        mir_block_insert_before(latch, step, mir_inst_create(mf, M65_INY, AM_IMP, MW_ANY, mop_none()));
+        mir_block_remove(latch, step);
+        mir_block_remove(latch, load);
+        limit->op = M65_CPY;
+        limit->width_req = MW_ANY;
+        limit->src.imm *= 2;
+        mir_inst_compute_effects(limit);
+    }
+}
+
 // Keep the outer cursor in Y and spill it only when the inner copy changes Y
 static void retain_outer_copy_cursor(MirFunc *mf, const uint8_t *pinned)
 {
@@ -15211,6 +15367,7 @@ void mir_peephole_post(MirFunc *mf, const Parser *p)
         apply_selected_immediates(mf, pinned);
 
         if (!p || !p->no_register_loops) {
+            step_word_index_in_y(mf, pinned);
             retain_outer_copy_cursor(mf, pinned);
             hoist_scan_base(mf, pinned);
         }

@@ -1897,6 +1897,16 @@ static void embed(Preprocessor *pp, Tokens *line)
 }
 
 // Reads one physical line into a buffer that grows as needed
+// Each source stream is private to one preprocessing call
+static int source_byte(FILE *input)
+{
+#ifdef _MSC_VER
+    return _fgetc_nolock(input);
+#else
+    return fgetc(input);
+#endif
+}
+
 static int read_physical_line(FILE *input, char **line, size_t *capacity, size_t *out_length,
                               int *had_newline)
 {
@@ -1905,9 +1915,10 @@ static int read_physical_line(FILE *input, char **line, size_t *capacity, size_t
     int c;
 
     *had_newline = 0;
-    while ((c = fgetc(input)) != EOF) {
+
+    while ((c = source_byte(input)) != EOF) {
         if (c == '\r') {
-            int next = fgetc(input);
+            int next = source_byte(input);
 
             if (next != '\n' && next != EOF)
                 ungetc(next, input);
@@ -2225,7 +2236,16 @@ static void file(Preprocessor *pp, const char *path, unsigned depth)
                 }
             }
 
-            copy_tokens(&pending, &ts, 0, ts.count);
+            // Pending takes ownership of the token strings until macro expansion finishes
+            if (!pending.count) {
+                pending = ts;
+                continue;
+            }
+
+            reserve(&pending, pending.count + ts.count);
+            memcpy(pending.items + pending.count, ts.items, ts.count * sizeof *ts.items);
+            pending.count += ts.count;
+            ts.count = 0;
         }
 
         clear_tokens(&ts);
