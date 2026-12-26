@@ -2034,20 +2034,17 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
 {
     Parser *p = allocate(sizeof *p);
     FILE *out;
-
     unsigned i;
     int failed;
-
+    int result = EXIT_FAILURE;
     unsigned lto_count = 1;
-    lto_sources[0] = argc > 1 ? argv[1] : NULL;
-
     unsigned lto_units_count = 0;
     char packaged_include[2048];
     const char *include_directory = NULL, *dependency_path = NULL;
     const char *quote_directories[16]; // -iquote folders, in search order
     unsigned quote_directory_count = 0;
     FILE *dependencies = NULL;
-    int opt_level = 3; // default matches full single-file optimizations
+    int opt_level = 3;
     int opt_overrides[sizeof opt_toggle_specs / sizeof opt_toggle_specs[0]];
     int loop_unroll_override = -1;
     int lut_override = -1;
@@ -2072,8 +2069,10 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
               "[--long-return] [--long-calls symbols] [--ir] "
               "[--ir-dump[=zir|mir|all]] [--ir-verify] [--ir-stats]\n",
               stderr);
-        return EXIT_FAILURE;
+        goto cleanup;
     }
+
+    lto_sources[0] = argv[1];
 
     if (getenv("ZICC_IR_VERIFY") && !strcmp(getenv("ZICC_IR_VERIFY"), "1"))
         p->ir_verify = 1;
@@ -2084,7 +2083,7 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
         else if (!strcmp(argv[i], "-iquote") && i + 1 < (unsigned)argc) {
             if (quote_directory_count == sizeof quote_directories / sizeof quote_directories[0]) {
                 fputs("zicc: too many -iquote directories\n", stderr);
-                return EXIT_FAILURE;
+                goto cleanup;
             }
 
             quote_directories[quote_directory_count++] = argv[++i];
@@ -2106,7 +2105,7 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
                 (sram_capacity & (sram_capacity - 1)) ||
                 sram_first_bank + (sram_capacity - 1) / sram_window_size > 255) {
                 fputs("invalid --sram-layout, expected BANK,WINDOW_BYTES,CAPACITY_BYTES\n", stderr);
-                return EXIT_FAILURE;
+                goto cleanup;
             }
         } else if (!strcmp(argv[i], "--long-return"))
             p->long_return = 1;
@@ -2133,7 +2132,7 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
             lut_override = OPT_LUT_ALL;
         else if (match_opt_toggle(argv[i], opt_overrides))
             continue;
-        // Switches of retired legacy passes are still accepted so old scripts keep working
+        // Older build scripts still pass these switches
         else if (!strcmp(argv[i], "--no-dp-counters") || !strcmp(argv[i], "--no-register-cursors") ||
                  !strcmp(argv[i], "--no-region-homes") || !strcmp(argv[i], "--no-private-regions"))
             continue;
@@ -2144,9 +2143,8 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
         else if (!strcmp(argv[i], "--lto-source") && i + 1 < (unsigned)argc) {
             lto_sources[lto_count++] = argv[++i];
             p->source_lto = 1;
-        } else if (!strcmp(argv[i], "--ir")) {
-            // Retain the spelling for build scripts written during the migration
-        }
+        } else if (!strcmp(argv[i], "--ir"))
+            continue;
         else if (!strcmp(argv[i], "--ir-verify"))
             p->ir_verify = 1;
         else if (!strcmp(argv[i], "--ir-stats"))
@@ -2159,15 +2157,11 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
             p->ir_dump = IR_DUMP_MIR;
         else {
             fprintf(stderr, "unknown or incomplete option: %s\n", argv[i]);
-            return EXIT_FAILURE;
+            goto cleanup;
         }
     }
 
     apply_opt_settings(p, opt_level, opt_overrides, loop_unroll_override, lut_override);
-
-    if (opt_level >= 4 && lto_count > 1) {
-        p->source_lto = 1;
-    }
 
     p->binary64 = binary64_enabled;
     p->large_rom_objects = large_rom_objects;
@@ -2187,8 +2181,7 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
 
         if (!dependencies) {
             perror(dependency_path);
-            free(p);
-            return EXIT_FAILURE;
+            goto cleanup;
         }
 
         batch_open_deps = dependencies;
@@ -2206,51 +2199,16 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
             lto_units[lto_units_count++] = unit;
         }
 
-        if (diagnostic_errors) {
-            if (dependencies) {
-                fclose(dependencies);
-                batch_open_deps = NULL;
-            }
-
+        if (!diagnostic_errors) {
+            p = lto_merge(options, lto_units, lto_units_count);
             free(options);
-
-            for (i = 0; i < lto_units_count; ++i) {
-                lto_free(lto_units[i]);
-            }
-
-            return EXIT_FAILURE;
-        }
-
-        p = lto_merge(options, lto_units, lto_units_count);
-        free(options);
-
-        if (diagnostic_errors) {
-            if (dependencies) {
-                fclose(dependencies);
-                batch_open_deps = NULL;
-            }
-
-            lto_free(p);
-
-            for (i = 0; i < lto_units_count; ++i) {
-                lto_free(lto_units[i]);
-            }
-
-            return EXIT_FAILURE;
         }
     } else {
         lto_parse(p, argv[1], include_directory, dependencies);
-
-        if (diagnostic_errors) {
-            if (dependencies) {
-                fclose(dependencies);
-                batch_open_deps = NULL;
-            }
-
-            lto_free(p);
-            return EXIT_FAILURE;
-        }
     }
+
+    if (diagnostic_errors)
+        goto cleanup;
 
     if (dependencies) {
         failed = ferror(dependencies);
@@ -2258,17 +2216,12 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
         if (fclose(dependencies))
             failed = 1;
 
+        dependencies = NULL;
         batch_open_deps = NULL;
 
         if (failed) {
             fprintf(stderr, "%s: dependency write failed\n", dependency_path);
-            lto_free(p);
-
-            for (i = 0; i < lto_units_count; ++i) {
-                lto_free(lto_units[i]);
-            }
-
-            return EXIT_FAILURE;
+            goto cleanup;
         }
     }
 
@@ -2276,28 +2229,24 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
 
     if (!out) {
         perror(argv[3]);
-        lto_free(p);
-
-        for (i = 0; i < lto_units_count; ++i) {
-            lto_free(lto_units[i]);
-        }
-
-        return EXIT_FAILURE;
+        goto cleanup;
     }
 
     batch_open_out = out;
 
     fprintf(out, "; Generated by zicc\n; Source: %s\n", argv[1]);
 
-    if (p->source_lto)
+    if (p->source_lto) {
         for (i = 0; i < lto_units_count; ++i) {
             unsigned j;
+
             fprintf(out, "; Source LTO unit: %s\n", lto_sources[i]);
 
             for (j = 0; j < lto_units[i]->path_count; ++j) {
                 fprintf(out, "; Source LTO dependency: %s\n", lto_units[i]->paths[j]);
             }
         }
+    }
 
     {
         EmbeddedRange *range;
@@ -2328,18 +2277,26 @@ static int compile_units(int argc, char **argv, const char **lto_sources, Parser
         failed = 1;
 
     batch_open_out = NULL;
+
+    if (failed)
+        fprintf(stderr, "%s: output write failed\n", argv[3]);
+    else
+        result = EXIT_SUCCESS;
+
+cleanup:
+    if (dependencies) {
+        fclose(dependencies);
+        batch_open_deps = NULL;
+    }
+
+    // The merged program borrows data from the input units
     lto_free(p);
 
     for (i = 0; i < lto_units_count; ++i) {
         lto_free(lto_units[i]);
     }
 
-    if (failed) {
-        fprintf(stderr, "%s: output write failed\n", argv[3]);
-        return EXIT_FAILURE;
-    }
-
-    return EXIT_SUCCESS;
+    return result;
 }
 
 static int compile_one(int argc, char **argv)
@@ -2426,6 +2383,15 @@ static int run_batch_job(int argc, char **argv)
     return rc;
 }
 
+static void report_worker_result(int rc)
+{
+    fflush(stderr);
+    fputs("<<ZICC_JOB_DONE>>\n", stderr);
+    fflush(stderr);
+    fprintf(stdout, "%s %d\n", rc == EXIT_SUCCESS ? "OK" : "ERR", rc);
+    fflush(stdout);
+}
+
 static int run_worker_stream(FILE *in, char *exe_path, int emit_protocol)
 {
     char *line;
@@ -2449,13 +2415,8 @@ static int run_worker_stream(FILE *in, char *exe_path, int emit_protocol)
             if (chdir_rc != 0) {
                 fputs("zicc: failed to change working directory\n", stderr);
 
-                if (emit_protocol) {
-                    fflush(stderr);
-                    fputs("<<ZICC_JOB_DONE>>\n", stderr);
-                    fflush(stderr);
-                    fputs("ERR 1\n", stdout);
-                    fflush(stdout);
-                }
+                if (emit_protocol)
+                    report_worker_result(1);
 
                 // Exit so any queued JOB in the pipe is not executed in the wrong directory
                 return EXIT_FAILURE;
@@ -2506,11 +2467,7 @@ static int run_worker_stream(FILE *in, char *exe_path, int emit_protocol)
             free(job_argv);
 
             if (emit_protocol) {
-                fflush(stderr);
-                fputs("<<ZICC_JOB_DONE>>\n", stderr);
-                fflush(stderr);
-                fprintf(stdout, "%s %d\n", rc == EXIT_SUCCESS ? "OK" : "ERR", rc);
-                fflush(stdout);
+                report_worker_result(rc);
             } else if (rc != EXIT_SUCCESS) {
                 return EXIT_FAILURE;
             }

@@ -105,7 +105,8 @@ build/nmi.o: build/interrupt-nmi.o build/interrupt-clock.o build/interrupt-rate.
 	$(PYTHON) -c "from pathlib import Path; Path('$@').unlink(missing_ok=True)"
 	"$(AR65)" a "$@" build/interrupt-clock.o build/interrupt-rate.o build/interrupt-bank.o build/interrupt-nmi.o
 
-build/minimal.raw: build/startup.o build/minimal.o build/nmi.o build/vectors.o build/rom_header.o linker/lorom32.cfg tools/build-rom.py FORCE
+build/minimal.raw: build/startup.o build/minimal.o build/nmi.o build/vectors.o \
+	build/rom_header.o linker/lorom32.cfg tools/build-rom.py FORCE
 	$(PYTHON) tools/build-rom.py --stack-size "$(STACK_SIZE)" $(BINARY64_FLAGS) samples/minimal.c -o "$@"
 
 build/minimal.sfc: build/minimal.raw build/romtool$(EXE) $(TITLE_FILE) FORCE
@@ -131,7 +132,8 @@ assets/console/ascii8x8.1bpp: assets/console/ascii8x8.2bpp tools/build-console-f
 build/console.o: runtime/console.s assets/console/ascii8x8.1bpp assets/console/palette.bgr555 build/float-abi | build
 	"$(CA65)" --cpu 65816 $(BINARY64_ASM) -I "$(NATIVE_ROOT)" -g -o "$@" "$(NATIVE_ROOT)/$<"
 
-build/prompt.raw: build/prompt_startup.o build/prompt.o build/console.o build/nmi.o build/vectors.o build/rom_header.o linker/lorom32.cfg tools/build-rom.py FORCE
+build/prompt.raw: build/prompt_startup.o build/prompt.o build/console.o build/nmi.o build/vectors.o \
+	build/rom_header.o linker/lorom32.cfg tools/build-rom.py FORCE
 	$(PYTHON) tools/build-rom.py --stack-size "$(STACK_SIZE)" $(BINARY64_FLAGS) samples/prompt.c --console -o "$@"
 
 build/prompt.sfc: build/prompt.raw build/romtool$(EXE) $(TITLE_FILE) FORCE
@@ -145,10 +147,12 @@ prompt: build/prompt.sfc build/prompt.sym
 $(STANDALONE_ROMS:.sfc=.raw): build/%.raw: samples/%.c build/zicc$(EXE) tools/build-rom.py FORCE
 	$(PYTHON) tools/build-rom.py --stack-size "$(STACK_SIZE)" $(BINARY64_FLAGS) "$<" -o "$@"
 
-build/integer_operations_runtime.raw: samples/integer_operations_runtime.c samples/integer_kernels.c build/zicc$(EXE) tools/build-rom.py FORCE
+build/integer_operations_runtime.raw: samples/integer_operations_runtime.c samples/integer_kernels.c \
+	build/zicc$(EXE) tools/build-rom.py FORCE
 	$(PYTHON) tools/build-rom.py --stack-size "$(STACK_SIZE)" $(BINARY64_FLAGS) $(filter %.c,$^) -o "$@"
 
-build/structures_and_tables_runtime.raw: samples/structures_and_tables_runtime.c samples/inventory_kernels.c samples/inventory_runtime.h build/zicc$(EXE) tools/build-rom.py FORCE
+build/structures_and_tables_runtime.raw: samples/structures_and_tables_runtime.c samples/inventory_kernels.c samples/inventory_runtime.h \
+	build/zicc$(EXE) tools/build-rom.py FORCE
 	$(PYTHON) tools/build-rom.py --stack-size "$(STACK_SIZE)" $(BINARY64_FLAGS) $(filter %.c,$^) -o "$@"
 
 build/empty-template.raw: samples/empty-template/main.c samples/empty-template/snes_regs.h build/zicc$(EXE) tools/build-rom.py FORCE
@@ -169,8 +173,11 @@ build/rom_header.o: runtime/rom_header.s | build
 build/vectors.o: runtime/vectors.s | build
 	"$(CA65)" --cpu 65816 -g -o "$@" "$(NATIVE_ROOT)/$<"
 
-build/link_smoke.raw: build/link_smoke.o build/rom_header.o build/vectors.o linker/lorom32.cfg tools/link-runtime-ram.py tools/runtime_ram.py FORCE
-	$(PYTHON) tools/link-runtime-ram.py -C linker/lorom32.cfg -D "__STACK_SIZE__=$(STACK_SIZE)" -m build/link_smoke.map --dbgfile build/link_smoke.dbg -Ln build/link_smoke.labels -o "$@" build/link_smoke.o build/rom_header.o build/vectors.o
+build/link_smoke.raw: build/link_smoke.o \
+	build/rom_header.o build/vectors.o linker/lorom32.cfg tools/link-runtime-ram.py tools/runtime_ram.py FORCE
+	$(PYTHON) tools/link-runtime-ram.py -C linker/lorom32.cfg -D "__STACK_SIZE__=$(STACK_SIZE)" \
+		-m build/link_smoke.map --dbgfile build/link_smoke.dbg -Ln build/link_smoke.labels \
+		-o "$@" build/link_smoke.o build/rom_header.o build/vectors.o
 
 # Write the title again each time so a new TITLE_FILE takes effect
 build/link_smoke.sfc: build/link_smoke.raw build/romtool$(EXE) $(TITLE_FILE) FORCE
@@ -280,7 +287,14 @@ build/strcmp.o: runtime/strcmp.s | build
 build/memcpy.o build/memset.o build/memmove.o: build/%.o: runtime/%.s | build
 	"$(CA65)" --cpu 65816 -g -o "$@" "$(NATIVE_ROOT)/$<"
 
-LIBC_NEW_NAMES := malloc free strcpy strcmp memcpy memcpy-near memset memmove terminate sprintf fabsf ldexpf $(if $(filter 1,$(BINARY64)),fabs ldexp) qsort bsearch assert strtoint strto64 abs labs calloc realloc errno sram
+LIBC_NEW_NAMES := malloc free strcpy strcmp memcpy memcpy-near memset memmove terminate \
+	sprintf fabsf ldexpf $(if $(filter 1,$(BINARY64)),fabs ldexp) \
+	qsort bsearch assert strtoint strto64 abs labs calloc realloc errno sram
+IEEE64_NAMES := environment-state environment cmp neg extend truncate \
+	fromint32 toint32 fromint64 fromint64-to-float toint64 addsub mul div \
+	$(if $(filter 1,$(BINARY64)),sqrt log exp atan trig) \
+	decimal decimal-compare decimal-estimate decimal-refine decimal-parse hexparse rounded format
+
 LIBC_NEW_OBJS := $(addprefix build/libc-new/,$(addsuffix .o,$(LIBC_NEW_NAMES)))
 LIBC_NEW_OBJS += $(addprefix build/libc-new/,$(addsuffix .o,far-memory far-heap))
 LIBC_NEW_OBJS += $(patsubst runtime/strings/%.s,build/libc-new/strings-%.o,$(sort $(wildcard runtime/strings/*.s)))
@@ -289,7 +303,7 @@ LIBC_NEW_OBJS += $(patsubst runtime/bitops/%.s,build/libc-new/bitops-%.o,$(sort 
 LIBC_NEW_OBJS += $(patsubst runtime/conversions/%.s,build/libc-new/conversions-%.o,$(sort $(wildcard runtime/conversions/*.s)))
 LIBC_NEW_OBJS += $(patsubst runtime/math/%.s,build/libc-new/math-%.o,$(sort $(wildcard runtime/math/*.s)))
 LIBC_NEW_OBJS += $(addprefix build/libc-new/int64-,$(addsuffix .o,shift mul div cmp format mul32))
-LIBC_NEW_OBJS += $(addprefix build/libc-new/ieee64-,$(addsuffix .o,environment-state environment cmp neg extend truncate fromint32 toint32 fromint64 fromint64-to-float toint64 addsub mul div $(if $(filter 1,$(BINARY64)),sqrt log exp atan trig) decimal decimal-compare decimal-estimate decimal-refine decimal-parse hexparse rounded format))
+LIBC_NEW_OBJS += $(addprefix build/libc-new/ieee64-,$(addsuffix .o,$(IEEE64_NAMES)))
 LIBC_NEW_OBJS += build/decimal-render.o build/decimal-exponent.o build/decimal-match.o
 LIBC_NEW_OBJS += $(addprefix build/decimal-,$(addsuffix .o,$(filter-out render exponent match,$(DECIMAL_ASM))))
 LIBC_NEW_OBJS += build/decimal-body.o build/tables.o

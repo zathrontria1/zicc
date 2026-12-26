@@ -329,14 +329,15 @@ def run_suite(name, command, env, output, started, *, suite=None):
                 log=str(log.relative_to(ROOT)) if log.is_relative_to(ROOT) else str(log))
 
 
-STAGED_PARTS = {'time', 'interrupts', 'assembly-render', 'scalar-values', 'far-loop-interrupts', 'assembly-match', 'assembly-rounded', 'literal-copies'}
-
-
-PART_SUITES = ('compiler', 'strength')  # suites made of named parts that --part can pick from
+STAGED_PARTS = {
+    'compiler': {'time', 'interrupts', 'assembly-render', 'scalar-values', 'far-loop-interrupts',
+                 'assembly-match', 'assembly-rounded', 'literal-copies'},
+    'strength': {'dp-counters', 'loop-unroll'},
+}
 
 
 def plan_tasks(commands, env, wanted_parts=None):
-    tasks=[]
+    tasks = []
     found_parts = set()
 
     def manifest(command, flag):
@@ -347,9 +348,9 @@ def plan_tasks(commands, env, wanted_parts=None):
     # Fetch all suite manifests concurrently instead of serial subprocess startup
     manifest_queries = []
     for name, command in commands:
-        if wanted_parts and name not in PART_SUITES:
+        if wanted_parts and name not in STAGED_PARTS:
             continue
-        if name in PART_SUITES:
+        if name in STAGED_PARTS:
             manifest_queries.append((name, command, '--list-parts'))
             if name == 'compiler' and (not wanted_parts or 'banked-rom' in wanted_parts):
                 manifest_queries.append(('banked-rom', [sys.executable, 'tests/check-banked-rom.py'], '--list-parts'))
@@ -370,34 +371,49 @@ def plan_tasks(commands, env, wanted_parts=None):
 
     for name,command in commands:
         # With --part, suites without parts have nothing to pick, so skip them
-        if wanted_parts and name not in PART_SUITES:
+        if wanted_parts and name not in STAGED_PARTS:
             continue
 
-        if name in PART_SUITES:
-            parts=manifests[name]
-            if not parts or len(set(parts))!=len(parts):raise RuntimeError('invalid part manifest')
+        if name in STAGED_PARTS:
+            parts = manifests[name]
+
+            if not parts or len(set(parts)) != len(parts):
+                raise RuntimeError('invalid part manifest')
 
             if wanted_parts:
-                found_parts.update(part for part in parts if part in wanted_parts)
                 parts = [part for part in parts if part in wanted_parts]
+                found_parts.update(parts)
 
             for part in parts:
-                prefix=f'{name}-{part}'
-                if name=='strength' and part in ('dp-counters','loop-unroll'):
-                    base=[sys.executable,'tools/staged-check.py',part]
-                    tasks.append(dict(name=prefix+'-setup',suite=name,part=part,command=base+['--setup'],expand=base,prefix=prefix))
-                elif name=='compiler' and part=='banked-rom':
-                    base=[sys.executable,'tests/check-banked-rom.py']
+                prefix = f'{name}-{part}'
+                details = dict(suite=name, part=part)
+
+                if name == 'compiler' and part == 'banked-rom':
+                    base = [sys.executable, 'tests/check-banked-rom.py']
+
                     for child in manifests['banked-rom']:
-                        tasks.append(dict(name=prefix+'-'+child,suite=name,part=part,command=base+['--part',child]))
-                elif name=='compiler' and (part in STAGED_PARTS or part=='decimal-assembly'):
-                    base=([sys.executable,'tests/check-decimal-assembly.py'] if part=='decimal-assembly'
-                          else [sys.executable,'tools/staged-check.py',part])
-                    tasks.append(dict(name=prefix+'-setup',suite=name,part=part,
-                                      command=base+['--setup'],expand=base,prefix=prefix))
+                        tasks.append(dict(name=f'{prefix}-{child}', **details,
+                                          command=base + ['--part', child]))
+
+                    continue
+
+                if name == 'compiler' and part == 'decimal-assembly':
+                    base = [sys.executable, 'tests/check-decimal-assembly.py']
+                elif part in STAGED_PARTS[name]:
+                    base = [sys.executable, 'tools/staged-check.py', part]
                 else:
-                    tasks.append(dict(name=prefix,suite=name,part=part,command=command+['--part',part],
-                        env={'ZICC_COMPILER_CHECK_OUT':str(LOGS/'compiler-check'/part)} if name=='compiler' else {}))
+                    part_env = {}
+
+                    if name == 'compiler':
+                        part_env['ZICC_COMPILER_CHECK_OUT'] = str(LOGS / 'compiler-check' / part)
+
+                    tasks.append(dict(name=prefix, **details, command=command + ['--part', part],
+                                      env=part_env))
+                    continue
+
+                tasks.append(dict(name=prefix + '-setup', **details, command=base + ['--setup'],
+                                  expand=base, prefix=prefix))
+
         elif name=='frames':
             parts=manifests[name]
             children=[dict(name=name+'-'+part,suite=name,part=part,command=command+['--worker',part]) for part in parts]

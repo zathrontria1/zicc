@@ -250,14 +250,47 @@ static IrBlockId ensure_preheader(IrFunc *f, const LoopInfo *lp)
     return IR_BLOCK_NONE;
 }
 
+// Walk backwards from each latch. The header is already marked, so we stop
+// there instead of following its predecessors out of the loop
+static void add_loop_latch(const IrFunc *f, LoopInfo *loop, IrBlockId latch, IrBlockId *stack)
+{
+    uint32_t pending = 0;
+
+    ++loop->latch_count;
+    loop->latch = latch;
+
+    if (loop->in_loop[latch])
+        return;
+
+    loop->in_loop[latch] = 1;
+    loop->blocks[loop->block_count++] = latch;
+    stack[pending++] = latch;
+
+    while (pending) {
+        const IrBlock *block = f->blocks[stack[--pending]];
+
+        for (uint32_t i = 0; i < block->pred_count; ++i) {
+            IrBlockId pred = block->preds[i];
+
+            if (!f->blocks[pred]->reachable || loop->in_loop[pred])
+                continue;
+
+            loop->in_loop[pred] = 1;
+            loop->blocks[loop->block_count++] = pred;
+            stack[pending++] = pred;
+        }
+    }
+}
+
 static void collect_natural_loops(IrFunc *f, LoopInfo **out_loops, uint32_t *out_count)
 {
+    IrBlockId *stack = NULL;
     uint32_t nb;
     uint32_t bi;
     uint32_t i;
     LoopInfo *loops = NULL;
-    uint32_t lcount = 0;
-    uint32_t lcap = 0;
+    uint32_t loop_count = 0;
+    uint32_t capacity = 0;
 
     ir_func_compute_doms(f);
     nb = f->block_count;
@@ -276,27 +309,25 @@ static void collect_natural_loops(IrFunc *f, LoopInfo **out_loops, uint32_t *out
         }
 
         for (s = 0; s < tail->succ_count; ++s) {
-            IrBlockId hdr_id = tail->succs[s];
+            IrBlockId header = tail->succs[s];
             uint32_t li;
             LoopInfo *lp = NULL;
-            IrBlockId *stack;
-            uint32_t sp = 0;
 
-            if (!ir_block_dominates(f, hdr_id, bi)) {
+            if (!ir_block_dominates(f, header, bi)) {
                 continue;
             }
 
             // Merge backedges sharing the same header into one natural loop
-            for (li = 0; li < lcount; ++li) {
-                if (loops[li].header == hdr_id) {
+            for (li = 0; li < loop_count; ++li) {
+                if (loops[li].header == header) {
                     lp = &loops[li];
                     break;
                 }
             }
 
             if (!lp) {
-                if (lcount == lcap) {
-                    uint32_t new_cap = lcap ? lcap * 2u : 8u;
+                if (loop_count == capacity) {
+                    uint32_t new_cap = capacity ? capacity * 2u : 8u;
                     LoopInfo *grown = realloc(loops, new_cap * sizeof *grown);
 
                     if (!grown) {
@@ -305,13 +336,12 @@ static void collect_natural_loops(IrFunc *f, LoopInfo **out_loops, uint32_t *out
                     }
 
                     loops = grown;
-                    lcap = new_cap;
+                    capacity = new_cap;
                 }
 
-                lp = &loops[lcount++];
+                lp = &loops[loop_count++];
                 memset(lp, 0, sizeof *lp);
-                lp->header = hdr_id;
-                lp->latch = bi;
+                lp->header = header;
                 lp->preheader = IR_BLOCK_NONE;
                 lp->in_loop = calloc(nb, 1);
                 lp->blocks = malloc(nb * sizeof *lp->blocks);
@@ -321,48 +351,26 @@ static void collect_natural_loops(IrFunc *f, LoopInfo **out_loops, uint32_t *out
                     exit(EXIT_FAILURE);
                 }
 
-                lp->in_loop[hdr_id] = 1;
-                lp->blocks[lp->block_count++] = hdr_id;
+                lp->in_loop[header] = 1;
+                lp->blocks[lp->block_count++] = header;
             }
-
-            ++lp->latch_count;
-            lp->latch = bi;
-
-            stack = malloc(nb * sizeof *stack);
 
             if (!stack) {
-                fputs("zicc: out of memory in ir_loops\n", stderr);
-                exit(EXIT_FAILURE);
-            }
+                stack = malloc(nb * sizeof *stack);
 
-            if (!lp->in_loop[bi]) {
-                lp->in_loop[bi] = 1;
-                lp->blocks[lp->block_count++] = bi;
-                stack[sp++] = bi;
-            }
-
-            while (sp > 0) {
-                IrBlockId cur = stack[--sp];
-                IrBlock *cb = f->blocks[cur];
-                uint32_t p;
-
-                for (p = 0; p < cb->pred_count; ++p) {
-                    IrBlockId pid = cb->preds[p];
-
-                    if (f->blocks[pid]->reachable && !lp->in_loop[pid]) {
-                        lp->in_loop[pid] = 1;
-                        lp->blocks[lp->block_count++] = pid;
-                        stack[sp++] = pid;
-                    }
+                if (!stack) {
+                    fputs("zicc: out of memory in ir_loops\n", stderr);
+                    exit(EXIT_FAILURE);
                 }
             }
 
-            free(stack);
+            add_loop_latch(f, lp, bi, stack);
         }
     }
 
-    // Increment loop_depth for every block inside each discovered loop
-    for (i = 0; i < lcount; ++i) {
+    free(stack);
+
+    for (i = 0; i < loop_count; ++i) {
         uint32_t k;
 
         for (k = 0; k < loops[i].block_count; ++k) {
@@ -371,7 +379,7 @@ static void collect_natural_loops(IrFunc *f, LoopInfo **out_loops, uint32_t *out
     }
 
     *out_loops = loops;
-    *out_count = lcount;
+    *out_count = loop_count;
 }
 
 static void free_loop_infos(LoopInfo *loops, uint32_t count)

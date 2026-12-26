@@ -387,8 +387,8 @@ static int only_call_argument(const IrInst *call, IrValId value)
     return 1;
 }
 
-// Give each branch that passes an object address to a call its own copy of the add, as legacy
-// does. The address then is not built and kept in scratch on paths that never use it
+// Compute the address in each branch that calls the function. Other paths
+// can then use the scratch space that would have held the address
 static int copy_branch_addresses(IrFunc *f, uint8_t *seen, IrBlockId *stack)
 {
     enum { MAX_COPIES = 4 };

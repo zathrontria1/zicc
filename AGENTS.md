@@ -28,12 +28,16 @@ Write new and edited code in a readable, uncrowded style instead of copying lega
 - Add short, plain ELI5 comments where the code is not obvious (either `//` above a block or a brief `//` to the right of a variable or short assignment). Avoid parroting what the code already says, and never end a single-line comment with a period `.`.
 - Splitting a large file (such as `codegen.inc` or `line_passes.inc`) into focused files that own their own state instead of sharing global `cg` is an allowed and encouraged improvement when working in that area.
 - Keep changes purposeful and preserve existing target ABI behavior unless the change explicitly addresses it.
+- Name the unit when it matters. A count of IR instructions, a byte size and a cycle count answer different questions.
+- Explain what would break if a guard went away. For example, a branch can leave a block before its final accumulator width change. Skip pass numbers and change history that can go stale.
+- Keep pass order visible when extracting helpers. In tests, keep the input, expected result and reason for a fallback close together.
 
 For compiler-provided libraries, helpers, and functions (e.g. internal multiplication/division helpers, libc functions) implement in 65816 assembly instead of self-compiled C.
 
 ## Testing
 
 - Use the smallest check that covers the change. After fixing a miscompile, keep unaffected results and rerun checks for the failure and affected dependencies.
+- For compiler cleanup, compare assembly from the same inputs and flags before and after. For build cleanup, check both BINARY64 settings when relevant and look for scripts that read Makefile variables directly.
 - Individual compiler passes may have their own small, focused unit or pass-level tests (in C or Python) to test one pass's input/output or invariant directly, alongside the end-to-end ROM verification suites.
 - Select a suite with `python tools/run-checks.py --suite members`. List compiler parts with `python tests/check-compiler.py --list-parts` and run one in parallel with `python tools/run-checks.py --part NAME`. Preserve coverage and register new checks as suites or compiler parts.
 - Run `make check` only when requested or just before committing compiler changes. Keep emulator caching enabled unless investigating the cache or its inputs.

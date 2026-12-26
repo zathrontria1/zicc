@@ -1053,6 +1053,31 @@ static void loop_self_tail_calls(IrFunc *f)
     }
 }
 
+static void verify_zir(const Parser *p, const Function *f, IrFunc *ir, const char *stage)
+{
+    if (!p->ir_verify || ir_func_verify(ir, stderr))
+        return;
+
+    fprintf(stderr, "zicc --ir: ZIR verification failed after %s %s\n", stage,
+            f->symbol->asm_name);
+    ir_func_print(ir, stderr);
+    ir_func_destroy(ir);
+    exit(EXIT_FAILURE);
+}
+
+static void verify_mir(const Parser *p, const Function *f, IrFunc *ir, MirFunc *mf, const char *stage)
+{
+    if (!p->ir_verify || mir_func_verify(mf, stderr))
+        return;
+
+    fprintf(stderr, "zicc --ir: MIR verification failed after %s %s\n", stage,
+            f->symbol->asm_name);
+    mir_func_print(mf, stderr);
+    mir_func_destroy(mf);
+    ir_func_destroy(ir);
+    exit(EXIT_FAILURE);
+}
+
 void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
                          const IrEmitCallbacks *cb, void *ctx)
 {
@@ -1074,23 +1099,11 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
     ir_apply_private_arguments(ir, 1);
     zir_before = count_zir_insts(ir);
 
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after lowering %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_zir(p, f, ir, "lowering");
 
     ir_legalize(ir, p);
 
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after legalize %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_zir(p, f, ir, "legalize");
 
     ir_mem2reg(ir);
     // Lower any switch whose target gained block params during mem2reg
@@ -1101,15 +1114,8 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         ir_legalize_switches(ir);
     }
 
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after mem2reg %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_zir(p, f, ir, "mem2reg");
 
-    // Phase 3 ZIR optimization pipeline: known -> cfg -> gvn/load-cse -> loops -> cleanup
     if (p->opt_level > 0) {
         fold_const_arg_calls(ir, p, 1);
     }
@@ -1118,13 +1124,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         ir_known_optimize(ir, p);
     }
 
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after known %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_zir(p, f, ir, "known");
 
     {
         uint32_t blocks_before_cfg = ir->block_count;
@@ -1138,13 +1138,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
 
         ir_cfg_simplify(ir);
 
-        if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-            fprintf(stderr, "zicc --ir: ZIR verification failed after cfg_simplify %s\n",
-                    f->symbol->asm_name);
-            ir_func_print(ir, stderr);
-            ir_func_destroy(ir);
-            exit(EXIT_FAILURE);
-        }
+        verify_zir(p, f, ir, "cfg_simplify");
 
         before_gvn = count_zir_insts(ir);
 
@@ -1152,13 +1146,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
             gvn_changed = ir_gvn_optimize(ir, p);
         }
 
-        if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-            fprintf(stderr, "zicc --ir: ZIR verification failed after gvn %s\n",
-                    f->symbol->asm_name);
-            ir_func_print(ir, stderr);
-            ir_func_destroy(ir);
-            exit(EXIT_FAILURE);
-        }
+        verify_zir(p, f, ir, "gvn");
 
         if (!p->no_body_optimizations) {
             loop_self_tail_calls(ir);
@@ -1169,13 +1157,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
             ir_loops_optimize(ir, p);
         }
 
-        if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-            fprintf(stderr, "zicc --ir: ZIR verification failed after loops %s\n",
-                    f->symbol->asm_name);
-            ir_func_print(ir, stderr);
-            ir_func_destroy(ir);
-            exit(EXIT_FAILURE);
-        }
+        verify_zir(p, f, ir, "loops");
 
         // Removing a branch can expose stores and loads in the same straight-line block
         if (run_zir_opt) {
@@ -1464,13 +1446,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         ir_apply_private_abi(ir, p);
     }
 
-    if (p->ir_verify && !ir_func_verify(ir, stderr)) {
-        fprintf(stderr, "zicc --ir: ZIR verification failed after final cleanup %s\n",
-                f->symbol->asm_name);
-        ir_func_print(ir, stderr);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_zir(p, f, ir, "final cleanup");
 
     zir_after = count_zir_insts(ir);
 
@@ -1480,14 +1456,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
 
     mf = mir_isel(ir, p, cb, ctx);
 
-    if (p->ir_verify && !mir_func_verify(mf, stderr)) {
-        fprintf(stderr, "zicc --ir: MIR verification failed after isel %s\n",
-                f->symbol->asm_name);
-        mir_func_print(mf, stderr);
-        mir_func_destroy(mf);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_mir(p, f, ir, mf, "isel");
 
     mir_regalloc(mf, p, cb, ctx);
     mir_peephole_optimize(mf, p);
@@ -1501,14 +1470,7 @@ void ir_compile_function(Parser *p, Function *f, int frame_address_visible,
         mir_fold_near_tail_calls(mf, p);
     }
 
-    if (p->ir_verify && !mir_func_verify(mf, stderr)) {
-        fprintf(stderr, "zicc --ir: MIR verification failed after frame lowering %s\n",
-                f->symbol->asm_name);
-        mir_func_print(mf, stderr);
-        mir_func_destroy(mf);
-        ir_func_destroy(ir);
-        exit(EXIT_FAILURE);
-    }
+    verify_mir(p, f, ir, mf, "frame lowering");
 
     if (p->ir_dump & IR_DUMP_MIR) {
         mir_func_print(mf, stderr);

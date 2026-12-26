@@ -390,7 +390,7 @@ void mir_width_place(MirFunc *mf)
         }
     }
 
-    // Phase 1: insert intra-block sep/rep transitions starting from entry_m8[bi]
+    // Insert SEP and REP where instructions need a different accumulator width
     for (bi = 0; bi < orig_n; ++bi) {
         MirBlock *b = mf->blocks[bi];
         MirInst *inst = b->first;
@@ -437,7 +437,7 @@ void mir_width_place(MirFunc *mf)
         b->exit_m8 = (uint8_t)cur_m8;
     }
 
-    // Phase 2: reconcile EVERY branch and fallthrough edge using exact cur_m8 at that instruction
+    // A branch can leave before the last width change in its block
     for (bi = 0; bi < orig_n; ++bi) {
         MirBlock *b = mf->blocks[bi];
         MirInst *inst = b->first;
