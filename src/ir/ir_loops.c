@@ -15302,6 +15302,177 @@ int ir_collapse_counted_recurrences(IrFunc *f, const Parser *p)
     return 0;
 }
 
+static int only_counter_math(const IrBlock *block)
+{
+    for (const IrInst *inst = block->first; inst != block->last; inst = inst->next) {
+        if (inst->op != IR_ADD && inst->op != IR_SUB && inst->op != IR_CMP &&
+            inst->op != IR_CONST && inst->op != IR_ZEXT && inst->op != IR_SEXT &&
+            inst->op != IR_TRUNC && inst->op != IR_NOP && inst->op != IR_INLINE_MARK) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static const IrInst *counter_definition(const IrFunc *f, IrValId value)
+{
+    return f->values[value].is_param ? NULL : f->values[value].def_inst;
+}
+
+// A stride larger than one may skip the limit. Leave the loop alone if the
+// counter would wrap before reaching the first value outside the range
+static int counter_exit_value(IrCmpPred pred, int test_after_step, uint32_t bits,
+                              uint64_t start, uint64_t limit, int64_t delta, uint64_t *result)
+{
+    *result = limit;
+
+    if (pred == IR_CMP_ULT && delta > 0 && start < limit) {
+        uint64_t stride = (uint64_t)delta;
+        uint64_t trips = (limit - start + stride - 1u) / stride;
+
+        *result = start + trips * stride;
+        return *result < (1ULL << bits);
+    }
+
+    if (test_after_step && pred == IR_CMP_NE && start != limit)
+        return delta == 1 || delta == -1;
+
+    if (bits != 16u)
+        return 0;
+
+    if (pred == IR_CMP_SLT && delta == 1)
+        return (int16_t)start < (int16_t)limit;
+
+    if (delta != -1)
+        return 0;
+
+    if (test_after_step && pred == IR_CMP_SGT)
+        return (int16_t)start > (int16_t)limit;
+
+    if (pred == IR_CMP_SGE && (int16_t)start >= (int16_t)limit && (int16_t)limit > INT16_MIN) {
+        *result = (uint16_t)((int16_t)limit - 1);
+        return 1;
+    }
+
+    return 0;
+}
+
+static int fold_empty_counted_loop(IrFunc *f, IrBlock *body)
+{
+    IrInst *branch = body->last;
+    IrBlock *pre;
+    IrBlock *step_block;
+    IrValId counter, next, tested;
+    const IrInst *initial, *step, *compare, *amount, *bound;
+    IrType type;
+    int test_after_step;
+    int64_t delta;
+    uint64_t mask, final_value;
+    IrValId final;
+    IrValList exit_args;
+    IrBlockId exit_id;
+
+    if (body->pred_count != 2u || body->param_count != 1u ||
+        !branch || branch->op != IR_COND_BR || branch->u.cond_br.false_target == body->id) {
+        return 0;
+    }
+
+    // A backedge to this block tests the updated counter. Otherwise the
+    // true branch goes to a separate step block and the test comes first
+    step_block = f->blocks[branch->u.cond_br.true_target];
+    test_after_step = step_block == body;
+
+    if (test_after_step) {
+        if (branch->u.cond_br.true_args.count != 1u)
+            return 0;
+
+        next = branch->u.cond_br.true_args.items[0];
+    } else {
+        const IrInst *back = step_block->last;
+
+        if (step_block->pred_count != 1u || step_block->preds[0] != body->id ||
+            !back || back->op != IR_BR || back->u.br.target != body->id ||
+            back->u.br.args.count != 1u || !only_counter_math(step_block)) {
+            return 0;
+        }
+
+        next = back->u.br.args.items[0];
+    }
+
+    pre = f->blocks[body->preds[body->preds[0] == step_block->id ? 1u : 0u]];
+
+    if (!pre->last || pre->last->op != IR_BR || pre->last->u.br.target != body->id ||
+        pre->last->u.br.args.count != 1u || !only_counter_math(body)) {
+        return 0;
+    }
+
+    counter = body->params[0];
+    type = f->values[counter].type;
+    initial = counter_definition(f, pre->last->u.br.args.items[0]);
+    step = counter_definition(f, next);
+    compare = counter_definition(f, branch->ops[0]);
+
+    if (!ir_type_is_int(type) || ir_type_bytes(type) > 2u ||
+        !initial || initial->op != IR_CONST || !compare || compare->op != IR_CMP ||
+        !step || (step->op != IR_ADD && step->op != IR_SUB) || step->ops[0] != counter) {
+        return 0;
+    }
+
+    amount = counter_definition(f, step->ops[1]);
+    bound = counter_definition(f, compare->ops[1]);
+
+    if (!amount || amount->op != IR_CONST || !bound || bound->op != IR_CONST)
+        return 0;
+
+    tested = test_after_step ? next : counter;
+
+    if (compare->ops[0] != tested) {
+        const IrInst *cast = counter_definition(f, compare->ops[0]);
+
+        if (!test_after_step || !cast || (cast->op != IR_ZEXT && cast->op != IR_SEXT) ||
+            cast->op_count != 1u || cast->ops[0] != next ||
+            ir_type_bits(f->values[compare->ops[0]].type) != ir_type_bits(type)) {
+            return 0;
+        }
+    }
+
+    mask = (1ULL << ir_type_bits(type)) - 1ULL;
+    delta = (int16_t)(amount->u.imm.u64 & mask);
+
+    if (step->op == IR_SUB)
+        delta = -delta;
+
+    if (!counter_exit_value(compare->u.cmp.pred, test_after_step, ir_type_bits(type),
+                            initial->u.imm.u64 & mask, bound->u.imm.u64 & mask, delta, &final_value)) {
+        return 0;
+    }
+
+    final = const_before_branch(f, pre, type, (uint16_t)final_value);
+    exit_args = branch->u.cond_br.false_args;
+    exit_id = branch->u.cond_br.false_target;
+
+    // A loop that tests after stepping can return either side of the last step
+    for (uint32_t k = 0; k < exit_args.count; ++k) {
+        if (exit_args.items[k] == tested) {
+            exit_args.items[k] = final;
+        } else if (exit_args.items[k] == counter) {
+            uint16_t previous = (uint16_t)(((int64_t)final_value - delta) & mask);
+
+            exit_args.items[k] = const_before_branch(f, pre, type, previous);
+        }
+    }
+
+    branch->op = IR_BR;
+    branch->op_count = 0;
+    branch->u.br.target = exit_id;
+    branch->u.br.args = exit_args;
+    ir_func_replace_all_uses(f, tested, final);
+    f->cfg_valid = 0;
+    f->dom_valid = 0;
+    return 1;
+}
+
 int ir_unroll_short_loops(IrFunc *f)
 {
     enum { MAX_PARAMS = 4, MAX_INSTS = 16 };
@@ -15337,117 +15508,8 @@ int ir_unroll_short_loops(IrFunc *f)
         IrBlockId exit_id;
         unsigned trips, reads = 0;
 
-        // Eliminate pure 2-block header-tested empty counted loops (e.g. for (i = 0; i < 10; i++) continue;)
-        if (body->pred_count == 2u && body->param_count == 1u &&
-            branch && branch->op == IR_COND_BR &&
-            branch->u.cond_br.true_target != i && branch->u.cond_br.false_target != i) {
-            IrBlock *step_blk = f->blocks[branch->u.cond_br.true_target];
-
-            if (step_blk->pred_count == 1u && step_blk->preds[0] == i &&
-                step_blk->last && step_blk->last->op == IR_BR &&
-                step_blk->last->u.br.target == i && step_blk->last->u.br.args.count == 1u) {
-                IrBlockId pre_id = body->preds[body->preds[0] == step_blk->id ? 1u : 0u];
-                IrBlock *pre2 = f->blocks[pre_id];
-
-                if (pre2->last && pre2->last->op == IR_BR &&
-                    pre2->last->u.br.target == i && pre2->last->u.br.args.count == 1u) {
-                    IrValId iv = body->params[0];
-                    IrType iv_t = f->values[iv].type;
-                    IrValId init_v = pre2->last->u.br.args.items[0];
-                    IrValId next_v = step_blk->last->u.br.args.items[0];
-                    const IrInst *init_c = f->values[init_v].is_param ? NULL : f->values[init_v].def_inst;
-                    const IrInst *step_i = f->values[next_v].is_param ? NULL : f->values[next_v].def_inst;
-                    const IrInst *cmp_i = f->values[branch->ops[0]].is_param
-                                              ? NULL
-                                              : f->values[branch->ops[0]].def_inst;
-                    int all_pure = 1;
-
-                    for (inst = body->first; inst != branch; inst = inst->next) {
-                        if (inst->op != IR_ADD && inst->op != IR_SUB && inst->op != IR_CMP &&
-                            inst->op != IR_CONST && inst->op != IR_ZEXT && inst->op != IR_SEXT &&
-                            inst->op != IR_TRUNC && inst->op != IR_NOP && inst->op != IR_INLINE_MARK) {
-                            all_pure = 0;
-                            break;
-                        }
-                    }
-
-                    for (inst = step_blk->first; all_pure && inst != step_blk->last; inst = inst->next) {
-                        if (inst->op != IR_ADD && inst->op != IR_SUB && inst->op != IR_CMP &&
-                            inst->op != IR_CONST && inst->op != IR_ZEXT && inst->op != IR_SEXT &&
-                            inst->op != IR_TRUNC && inst->op != IR_NOP && inst->op != IR_INLINE_MARK) {
-                            all_pure = 0;
-                            break;
-                        }
-                    }
-
-                    if (all_pure && ir_type_is_int(iv_t) && ir_type_bytes(iv_t) <= 2u &&
-                        init_c && init_c->op == IR_CONST &&
-                        step_i && (step_i->op == IR_ADD || step_i->op == IR_SUB) && step_i->ops[0] == iv &&
-                        !f->values[step_i->ops[1]].is_param && f->values[step_i->ops[1]].def_inst &&
-                        f->values[step_i->ops[1]].def_inst->op == IR_CONST &&
-                        cmp_i && cmp_i->op == IR_CMP && cmp_i->ops[0] == iv &&
-                        !f->values[cmp_i->ops[1]].is_param && f->values[cmp_i->ops[1]].def_inst &&
-                        f->values[cmp_i->ops[1]].def_inst->op == IR_CONST) {
-                        uint64_t mask = (1ULL << ir_type_bits(iv_t)) - 1ULL;
-                        uint64_t init_u = init_c->u.imm.u64 & mask;
-                        uint64_t lim_u = f->values[cmp_i->ops[1]].def_inst->u.imm.u64 & mask;
-                        int64_t delta = (int64_t)(int16_t)(f->values[step_i->ops[1]].def_inst->u.imm.u64 & mask);
-                        int ok = 0;
-                        uint64_t final_u = lim_u;
-
-                        if (step_i->op == IR_SUB) {
-                            delta = -delta;
-                        }
-
-                        if (delta == 1 && cmp_i->u.cmp.pred == IR_CMP_ULT && init_u < lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        } else if (delta == 1 && cmp_i->u.cmp.pred == IR_CMP_SLT &&
-                                   ir_type_bits(iv_t) == 16u && (int16_t)init_u < (int16_t)lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        } else if (delta == -1 && cmp_i->u.cmp.pred == IR_CMP_SGE &&
-                                   ir_type_bits(iv_t) == 16u && (int16_t)init_u >= (int16_t)lim_u &&
-                                   (int16_t)lim_u > -32768) {
-                            ok = 1;
-                            final_u = (uint64_t)(uint16_t)((int16_t)lim_u - 1);
-                        } else if (delta > 0 && cmp_i->u.cmp.pred == IR_CMP_ULT && init_u < lim_u) {
-                            uint64_t trips_u = (lim_u - init_u + (uint64_t)delta - 1ULL) / (uint64_t)delta;
-
-                            if (init_u + trips_u * (uint64_t)delta <= mask) {
-                                ok = 1;
-                                final_u = (init_u + trips_u * (uint64_t)delta) & mask;
-                            }
-                        }
-
-                        if (ok) {
-                            IrValList ex_args = branch->u.cond_br.false_args;
-                            IrBlockId ex_id = branch->u.cond_br.false_target;
-                            IrInst *final_c = ir_inst_create(f, IR_CONST, iv_t, AS_NONE);
-
-                            final_c->u.imm.u64 = final_u;
-                            ir_block_insert_before(pre2, pre2->last, final_c);
-                            f->values[final_c->result].def_block = pre2->id;
-
-                            for (uint32_t k = 0; k < ex_args.count; ++k) {
-                                if (ex_args.items[k] == iv) {
-                                    ex_args.items[k] = final_c->result;
-                                }
-                            }
-
-                            branch->op = IR_BR;
-                            branch->op_count = 0;
-                            branch->u.br.target = ex_id;
-                            branch->u.br.args = ex_args;
-                            ir_func_replace_all_uses(f, iv, final_c->result);
-                            f->cfg_valid = 0;
-                            f->dom_valid = 0;
-                            return 1;
-                        }
-                    }
-                }
-            }
-        }
+        if (fold_empty_counted_loop(f, body))
+            return 1;
 
         if (body->pred_count != 2u || !body->param_count || body->param_count > MAX_PARAMS ||
             !branch || branch->op != IR_COND_BR ||
@@ -15459,130 +15521,6 @@ int ir_unroll_short_loops(IrFunc *f)
 
         if (!pre->last || pre->last->op != IR_BR || pre->last->u.br.target != i) {
             continue;
-        }
-
-        // Eliminate pure 1-block rotated empty counted loops (e.g. for (i = a; i < b; i++) ;)
-        if (body->param_count == 1u && pre->last->u.br.args.count == 1u &&
-            branch->u.cond_br.true_args.count == 1u) {
-            IrValId iv = body->params[0];
-            IrType iv_t = f->values[iv].type;
-            IrValId init_v = pre->last->u.br.args.items[0];
-            IrValId next_v = branch->u.cond_br.true_args.items[0];
-            const IrInst *init_c = f->values[init_v].is_param ? NULL : f->values[init_v].def_inst;
-            const IrInst *step_i = f->values[next_v].is_param ? NULL : f->values[next_v].def_inst;
-            const IrInst *cmp_i = f->values[branch->ops[0]].is_param
-                                      ? NULL
-                                      : f->values[branch->ops[0]].def_inst;
-            int all_pure = 1;
-
-            for (inst = body->first; inst != branch; inst = inst->next) {
-                if (inst->op != IR_ADD && inst->op != IR_SUB && inst->op != IR_CMP &&
-                    inst->op != IR_CONST && inst->op != IR_ZEXT && inst->op != IR_SEXT &&
-                    inst->op != IR_TRUNC && inst->op != IR_NOP && inst->op != IR_INLINE_MARK) {
-                    all_pure = 0;
-                    break;
-                }
-            }
-
-            if (all_pure && ir_type_is_int(iv_t) && ir_type_bytes(iv_t) <= 2u &&
-                init_c && init_c->op == IR_CONST &&
-                step_i && (step_i->op == IR_ADD || step_i->op == IR_SUB) && step_i->ops[0] == iv &&
-                !f->values[step_i->ops[1]].is_param && f->values[step_i->ops[1]].def_inst &&
-                f->values[step_i->ops[1]].def_inst->op == IR_CONST &&
-                cmp_i && cmp_i->op == IR_CMP &&
-                !f->values[cmp_i->ops[1]].is_param && f->values[cmp_i->ops[1]].def_inst &&
-                f->values[cmp_i->ops[1]].def_inst->op == IR_CONST) {
-                IrValId cmp_lhs = cmp_i->ops[0];
-                const IrInst *lhs_d = f->values[cmp_lhs].is_param ? NULL : f->values[cmp_lhs].def_inst;
-
-                if (cmp_lhs != next_v && lhs_d &&
-                    (lhs_d->op == IR_ZEXT || lhs_d->op == IR_SEXT) &&
-                    lhs_d->op_count == 1u && lhs_d->ops[0] == next_v &&
-                    ir_type_bits(f->values[cmp_lhs].type) == ir_type_bits(iv_t)) {
-                    cmp_lhs = next_v;
-                }
-
-                if (cmp_lhs == next_v) {
-                    uint64_t mask = (1ULL << ir_type_bits(iv_t)) - 1ULL;
-                    uint64_t init_u = init_c->u.imm.u64 & mask;
-                    uint64_t lim_u = cmp_i->ops[1] < f->value_count
-                                         ? (f->values[cmp_i->ops[1]].def_inst->u.imm.u64 & mask)
-                                         : 0ULL;
-                    int64_t delta = (int64_t)(int16_t)(f->values[step_i->ops[1]].def_inst->u.imm.u64 & mask);
-                    int ok = 0;
-                    uint64_t final_u = lim_u;
-
-                    if (step_i->op == IR_SUB) {
-                        delta = -delta;
-                    }
-
-                    if (delta == 1) {
-                        if (cmp_i->u.cmp.pred == IR_CMP_ULT && init_u < lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        } else if (cmp_i->u.cmp.pred == IR_CMP_NE && init_u != lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        } else if (cmp_i->u.cmp.pred == IR_CMP_SLT && ir_type_bits(iv_t) == 16u &&
-                                   (int16_t)init_u < (int16_t)lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        }
-                    } else if (delta == -1) {
-                        if (cmp_i->u.cmp.pred == IR_CMP_SGE && ir_type_bits(iv_t) == 16u &&
-                            (int16_t)init_u >= (int16_t)lim_u && (int16_t)lim_u > -32768) {
-                            ok = 1;
-                            final_u = (uint64_t)(uint16_t)((int16_t)lim_u - 1);
-                        } else if (cmp_i->u.cmp.pred == IR_CMP_SGT && ir_type_bits(iv_t) == 16u &&
-                                   (int16_t)init_u > (int16_t)lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        } else if (cmp_i->u.cmp.pred == IR_CMP_NE && init_u != lim_u) {
-                            ok = 1;
-                            final_u = lim_u;
-                        }
-                    } else if (delta > 0 && cmp_i->u.cmp.pred == IR_CMP_ULT && init_u < lim_u) {
-                        uint64_t trips_u = (lim_u - init_u + (uint64_t)delta - 1ULL) / (uint64_t)delta;
-
-                        if (init_u + trips_u * (uint64_t)delta <= mask) {
-                            ok = 1;
-                            final_u = (init_u + trips_u * (uint64_t)delta) & mask;
-                        }
-                    }
-
-                    if (ok) {
-                        IrValList ex_args = branch->u.cond_br.false_args;
-                        IrBlockId ex_id = branch->u.cond_br.false_target;
-                        IrInst *final_c = ir_inst_create(f, IR_CONST, iv_t, AS_NONE);
-
-                        final_c->u.imm.u64 = final_u;
-                        ir_block_insert_before(pre, pre->last, final_c);
-                        f->values[final_c->result].def_block = pre->id;
-
-                        for (uint32_t k = 0; k < ex_args.count; ++k) {
-                            if (ex_args.items[k] == next_v) {
-                                ex_args.items[k] = final_c->result;
-                            } else if (ex_args.items[k] == iv) {
-                                IrInst *prev_c = ir_inst_create(f, IR_CONST, iv_t, AS_NONE);
-
-                                prev_c->u.imm.u64 = (uint64_t)((int64_t)final_u - delta) & mask;
-                                ir_block_insert_before(pre, pre->last, prev_c);
-                                f->values[prev_c->result].def_block = pre->id;
-                                ex_args.items[k] = prev_c->result;
-                            }
-                        }
-
-                        branch->op = IR_BR;
-                        branch->op_count = 0;
-                        branch->u.br.target = ex_id;
-                        branch->u.br.args = ex_args;
-                        ir_func_replace_all_uses(f, next_v, final_c->result);
-                        f->cfg_valid = 0;
-                        f->dom_valid = 0;
-                        return 1;
-                    }
-                }
-            }
         }
 
         if (body->inst_count > MAX_INSTS) {

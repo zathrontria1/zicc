@@ -4710,6 +4710,28 @@ static int order_stores_for_accumulator(MirBlock *block)
     return changed;
 }
 
+static int redundant_index_transfer(const RegTrack *acc, const RegTrack *index, const MirInst *next)
+{
+    if (!acc->valid || !index->valid || acc->wreq != MW_A16 ||
+        acc->mode != index->mode || !opnd_equal(&acc->opnd, &index->opnd)) {
+        return 0;
+    }
+
+    // TAX and TAY also set N and Z. A store can sit between the transfer
+    // and the instruction that overwrites those flags
+    if (index->nz_valid)
+        return 1;
+
+    if (!next || (next->uses & MR_NZ))
+        return 0;
+
+    if (next->defs & MR_NZ)
+        return 1;
+
+    return next->op == M65_STA && next->next &&
+           !(next->next->uses & MR_NZ) && (next->next->defs & MR_NZ);
+}
+
 static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
 {
     MirLiveInfo li;
@@ -7193,35 +7215,15 @@ static int peephole_pass(MirFunc *mf, const Parser *parser, int *pending_pushes)
                 continue;
             }
 
-            // Drop redundant tax/tay when X/Y already holds the exact same tracked value as A
-            if (inst->op == M65_TAX && inst->width_req == MW_A16 &&
-                tr_a.valid && tr_x.valid && tr_a.wreq == MW_A16 &&
-                tr_a.mode == tr_x.mode && opnd_equal(&tr_a.opnd, &tr_x.opnd) &&
-                ((tr_x.nz_valid) ||
-                 (next && (next->uses & MR_NZ) == 0u &&
-                  ((next->defs & MR_NZ) != 0u ||
-                   (next->op == M65_STA && next->next &&
-                    (next->next->uses & MR_NZ) == 0u &&
-                    (next->next->defs & MR_NZ) != 0u))))) {
-                mir_block_remove(b, inst);
-                changed = 1;
-                inst = next;
-                continue;
-            }
+            if (inst->width_req == MW_A16 && (inst->op == M65_TAX || inst->op == M65_TAY)) {
+                const RegTrack *index = inst->op == M65_TAX ? &tr_x : &tr_y;
 
-            if (inst->op == M65_TAY && inst->width_req == MW_A16 &&
-                tr_a.valid && tr_y.valid && tr_a.wreq == MW_A16 &&
-                tr_a.mode == tr_y.mode && opnd_equal(&tr_a.opnd, &tr_y.opnd) &&
-                ((tr_y.nz_valid) ||
-                 (next && (next->uses & MR_NZ) == 0u &&
-                  ((next->defs & MR_NZ) != 0u ||
-                   (next->op == M65_STA && next->next &&
-                    (next->next->uses & MR_NZ) == 0u &&
-                    (next->next->defs & MR_NZ) != 0u))))) {
-                mir_block_remove(b, inst);
-                changed = 1;
-                inst = next;
-                continue;
+                if (redundant_index_transfer(&tr_a, index, next)) {
+                    mir_block_remove(b, inst);
+                    changed = 1;
+                    inst = next;
+                    continue;
+                }
             }
 
             carry = carry_on_fallthrough(inst, carry);
@@ -8266,6 +8268,50 @@ static int step_two_scratch_indices(MirFunc *mf, MirBlock *latch, MirBlock *head
     return 1;
 }
 
+// In a split header only the fallthrough path enters the loop body
+static void rewrite_counter_loads(MirFunc *mf, MirBlock *block, MirInst *header_branch, uint8_t slot)
+{
+    MirInst *first = header_branch ? header_branch->next : block->first;
+    MirInst *restore = NULL;
+
+    for (MirInst *inst = first; inst; inst = inst->next) {
+        if ((inst->defs | inst->clobbers) & MR_X) {
+            MirInst *save = mir_inst_create(mf, M65_PHX, AM_IMP, MW_ANY, mop_none());
+
+            restore = mir_inst_create(mf, M65_PLX, AM_IMP, MW_ANY, mop_none());
+            mir_block_insert_before(block, first, save);
+            break;
+        }
+    }
+
+    // If the body needs X for something else, the counter lives at 1,S
+    for (MirInst *inst = first; inst; inst = inst->next) {
+        if (inst->op != M65_LDA || inst->mode != AM_DP ||
+            inst->src.kind != MOP_DP_SLOT || inst->src.dp_addr != slot) {
+            continue;
+        }
+
+        if (restore) {
+            inst->mode = AM_STACK;
+            inst->src = mop_imm(1);
+        } else {
+            inst->op = M65_TXA;
+            inst->mode = AM_IMP;
+            inst->src = mop_none();
+        }
+
+        mir_inst_compute_effects(inst);
+    }
+
+    if (!restore)
+        return;
+
+    if (!header_branch && mir_op_is_branch(block->last->op))
+        mir_block_insert_before(block, block->last, restore);
+    else
+        mir_block_append(block, restore);
+}
+
 
 static int promote_dp_loop_counter_to_x(MirFunc *mf, int retain_cursors)
 {
@@ -8566,89 +8612,11 @@ static int promote_dp_loop_counter_to_x(MirFunc *mf, int retain_cursors)
 
         mir_block_remove(hdr, hdr_ldx);
 
-        if (hdr_split_br) {
-            MirInst *mi;
-            int clobbers_x = 0;
-
-            for (mi = hdr_split_br->next; mi; mi = mi->next) {
-                if ((mi->defs | mi->clobbers) & MR_X) {
-                    clobbers_x = 1;
-                    break;
-                }
-            }
-
-            if (clobbers_x) {
-                MirInst *phx = mir_inst_create(mf, M65_PHX, AM_IMP, MW_ANY, mop_none());
-                MirInst *plx = mir_inst_create(mf, M65_PLX, AM_IMP, MW_ANY, mop_none());
-
-                mir_block_insert_after(hdr, hdr_split_br, phx);
-
-                for (mi = phx->next; mi; mi = mi->next) {
-                    if (mi->op == M65_LDA && mi->mode == AM_DP &&
-                        mi->src.kind == MOP_DP_SLOT && mi->src.dp_addr == dp_addr) {
-                        mi->mode = AM_STACK;
-                        mi->src = mop_imm(1);
-                        mir_inst_compute_effects(mi);
-                    }
-                }
-
-                mir_block_append(hdr, plx);
-            } else {
-                for (mi = hdr_split_br->next; mi; mi = mi->next) {
-                    if (mi->op == M65_LDA && mi->mode == AM_DP &&
-                        mi->src.kind == MOP_DP_SLOT && mi->src.dp_addr == dp_addr) {
-                        mi->op = M65_TXA;
-                        mi->mode = AM_IMP;
-                        mi->src = mop_none();
-                        mir_inst_compute_effects(mi);
-                    }
-                }
-            }
-        }
+        if (hdr_split_br)
+            rewrite_counter_loads(mf, hdr, hdr_split_br, dp_addr);
 
         for (bi = hdr_id + 1u; bi < li_bid; ++bi) {
-            MirBlock *b = mf->blocks[bi];
-            MirInst *mi;
-            int clobbers_x = 0;
-
-            for (mi = b->first; mi; mi = mi->next) {
-                if ((mi->defs | mi->clobbers) & MR_X) {
-                    clobbers_x = 1;
-                    break;
-                }
-            }
-
-            if (clobbers_x) {
-                MirInst *phx = mir_inst_create(mf, M65_PHX, AM_IMP, MW_ANY, mop_none());
-                MirInst *plx = mir_inst_create(mf, M65_PLX, AM_IMP, MW_ANY, mop_none());
-
-                mir_block_insert_before(b, b->first, phx);
-
-                for (mi = phx->next; mi; mi = mi->next) {
-                    if (mi->op == M65_LDA && mi->mode == AM_DP &&
-                        mi->src.kind == MOP_DP_SLOT && mi->src.dp_addr == dp_addr) {
-                        mi->mode = AM_STACK;
-                        mi->src = mop_imm(1);
-                        mir_inst_compute_effects(mi);
-                    }
-                }
-
-                if (b->last && mir_op_is_branch(b->last->op)) {
-                    mir_block_insert_before(b, b->last, plx);
-                } else {
-                    mir_block_append(b, plx);
-                }
-            } else {
-                for (mi = b->first; mi; mi = mi->next) {
-                    if (mi->op == M65_LDA && mi->mode == AM_DP &&
-                        mi->src.kind == MOP_DP_SLOT && mi->src.dp_addr == dp_addr) {
-                        mi->op = M65_TXA;
-                        mi->mode = AM_IMP;
-                        mi->src = mop_none();
-                        mir_inst_compute_effects(mi);
-                    }
-                }
-            }
+            rewrite_counter_loads(mf, mf->blocks[bi], NULL, dp_addr);
         }
 
         // Rewrite latch: inc z:D -> inx, delete lda z:D, cmp bound -> cpx bound

@@ -5011,8 +5011,8 @@ typedef struct {
     uint32_t saved_mem_count;
 } GvnDomFrame;
 
-// Copy the loads this block was entered with before it first clears or drops any of them,
-// since until then it only appends and leaving just has to put the old count back
+// Appending loads is easy to undo by restoring the count. Save a copy
+// before the first removal so sibling blocks still see the original loads
 static void keep_entry_loads(GvnCtx *gc, GvnDomFrame *frame)
 {
     if (frame->saved_mem || frame->saved_mem_count == 0) {
@@ -5029,104 +5029,71 @@ static void keep_entry_loads(GvnCtx *gc, GvnDomFrame *frame)
     memcpy(frame->saved_mem, gc->mem_loads, frame->saved_mem_count * sizeof *frame->saved_mem);
 }
 
-// Keep dominating loads that no path between the immediate dominator and join can overwrite
+typedef struct {
+    IrBlockId blocks[64];
+    uint32_t count;
+    int is_loop_header;
+} JoinPaths;
+
+// Stop at the immediate dominator. A path back to the join itself is a loop
+static int add_join_predecessors(JoinPaths *paths, const IrBlock *join, const IrBlock *block)
+{
+    for (uint32_t i = 0; i < block->pred_count; ++i) {
+        IrBlockId pred = block->preds[i];
+        uint32_t j;
+
+        if (pred == join->idom)
+            continue;
+
+        for (j = 0; j < paths->count; ++j) {
+            if (paths->blocks[j] == pred)
+                break;
+        }
+
+        if (j < paths->count)
+            continue;
+
+        if (paths->count == sizeof paths->blocks / sizeof paths->blocks[0])
+            return 0;
+
+        paths->blocks[paths->count++] = pred;
+
+        if (pred == join->id)
+            paths->is_loop_header = 1;
+    }
+
+    return 1;
+}
+
+// A load survives the join only if every incoming path leaves its bytes alone
 static void invalidate_loads_before_join(GvnCtx *gc, const IrBlock *join, GvnDomFrame *frame)
 {
     const IrFunc *f = gc->f;
-    IrBlockId visited[64];
-    uint32_t count = 0;
-    uint32_t head = 0;
+    JoinPaths paths = {0};
     uint32_t i;
 
-    if (join->idom == IR_BLOCK_NONE || !join->pred_count) {
-        keep_entry_loads(gc, frame);
-        gc->mem_count = 0;
-        return;
+    if (join->idom == IR_BLOCK_NONE || !join->pred_count ||
+        !add_join_predecessors(&paths, join, join)) {
+        goto discard_loads;
     }
 
-    for (i = 0; i < join->pred_count; ++i) {
-        IrBlockId pred = join->preds[i];
-        uint32_t k;
-        int seen = 0;
+    for (i = 0; i < paths.count; ++i) {
+        const IrBlock *block = f->blocks[paths.blocks[i]];
 
-        if (pred == join->idom) {
-            continue;
-        }
-
-        for (k = 0; k < count; ++k) {
-            if (visited[k] == pred) {
-                seen = 1;
-                break;
-            }
-        }
-
-        if (!seen) {
-            if (count >= 64u) {
-                keep_entry_loads(gc, frame);
-                gc->mem_count = 0;
-                return;
-            }
-
-            visited[count++] = pred;
+        if (!ir_block_dominates(f, join->idom, block->id) ||
+            !add_join_predecessors(&paths, join, block)) {
+            goto discard_loads;
         }
     }
 
-    while (head < count) {
-        const IrBlock *blk = f->blocks[visited[head++]];
-
-        if (!ir_block_dominates(f, join->idom, blk->id)) {
-            keep_entry_loads(gc, frame);
-            gc->mem_count = 0;
-            return;
-        }
-
-        for (i = 0; i < blk->pred_count; ++i) {
-            IrBlockId pred = blk->preds[i];
-            uint32_t k;
-            int seen = 0;
-
-            if (pred == join->idom) {
-                continue;
-            }
-
-            for (k = 0; k < count; ++k) {
-                if (visited[k] == pred) {
-                    seen = 1;
-                    break;
-                }
-            }
-
-            if (!seen) {
-                if (count >= 64u) {
-                    keep_entry_loads(gc, frame);
-                    gc->mem_count = 0;
-                    return;
-                }
-
-                visited[count++] = pred;
-            }
-        }
-    }
-
-    int is_loop_header = 0;
-
-    for (i = 0; i < count; ++i) {
-        if (visited[i] == join->id) {
-            is_loop_header = 1;
-            break;
-        }
-    }
-
-    for (i = 0; i < count && gc->mem_count > 0; ++i) {
-        const IrBlock *blk = f->blocks[visited[i]];
+    for (i = 0; i < paths.count && gc->mem_count > 0; ++i) {
+        const IrBlock *blk = f->blocks[paths.blocks[i]];
         const IrInst *inst;
 
         for (inst = blk->first; inst && gc->mem_count > 0; inst = inst->next) {
             if (inst->op == IR_LOAD) {
                 if (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) {
-                    keep_entry_loads(gc, frame);
-                    gc->mem_count = 0;
-                    return;
+                    goto discard_loads;
                 }
 
                 continue;
@@ -5137,20 +5104,16 @@ static void invalidate_loads_before_join(GvnCtx *gc, const IrBlock *join, GvnDom
                 IrValId store_ptr;
 
                 if (inst->u.mem.flags & (IR_MEM_VOLATILE | IR_MEM_MMIO)) {
-                    keep_entry_loads(gc, frame);
-                    gc->mem_count = 0;
-                    return;
+                    goto discard_loads;
                 }
 
                 store_ptr = gvn_remap_resolve(gc, inst->ops[0]);
 
-                if (is_loop_header && !ir_resolve_sym_root(f, store_ptr)) {
+                if (paths.is_loop_header && !ir_resolve_sym_root(f, store_ptr)) {
                     const IrValue *pv = &f->values[store_ptr];
 
                     if (pv->is_param || !pv->def_inst || pv->def_inst->op != IR_SLOT_ADDR) {
-                        keep_entry_loads(gc, frame);
-                        gc->mem_count = 0;
-                        return;
+                        goto discard_loads;
                     }
                 }
 
@@ -5167,11 +5130,15 @@ static void invalidate_loads_before_join(GvnCtx *gc, const IrBlock *join, GvnDom
                 continue;
             }
 
-            keep_entry_loads(gc, frame);
-            gc->mem_count = 0;
-            return;
+            goto discard_loads;
         }
     }
+
+    return;
+
+discard_loads:
+    keep_entry_loads(gc, frame);
+    gc->mem_count = 0;
 }
 
 // Value-number one block and remember what to undo before its siblings run

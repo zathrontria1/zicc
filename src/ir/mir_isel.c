@@ -10713,8 +10713,8 @@ static void mark_folded_insts(IselCtx *ic)
                 (inst->op == IR_ADD || inst->op == IR_SUB || inst->op == IR_AND ||
                  inst->op == IR_OR || inst->op == IR_XOR) &&
                 ir_type_bytes(inst->type) == 2u) {
-                AddrTile tile;
-                int comm = (inst->op != IR_SUB);
+                AddrTile left, right;
+                int commutative = (inst->op != IR_SUB);
                 uint16_t c1 = 0;
                 int small_inc = (inst->op == IR_ADD && get_const_word(ic, inst->ops[1], 0, &c1) &&
                                  (c1 == 1u || c1 == 2u || c1 == 0xFFFFu || c1 == 0xFFFEu));
@@ -10723,15 +10723,16 @@ static void mark_folded_insts(IselCtx *ic)
                 const IrInst *old = ic->ir->values[inst->ops[0]].def_inst;
 
                 // Keep the destination index set up for the store after a read-modify-write
-                if (comm && !small_inc && store && store->op == IR_STORE && store->ops[1] == inst->result &&
+                if (commutative && !small_inc && store && store->op == IR_STORE && store->ops[1] == inst->result &&
                     old && old->op == IR_LOAD && store->ops[0] == old->ops[0] &&
-                    is_foldable_alu_load(ic, inst->ops[0], inst, &tile) && tile.kind == ADDR_TILE_SYM_IDX &&
-                    tile.scale == 1u && !tile.is_far && is_foldable_alu_load(ic, inst->ops[1], inst, &tile) &&
-                    tile.kind == ADDR_TILE_SYM_IDX && tile.is_far) {
+                    is_foldable_alu_load(ic, inst->ops[0], inst, &left) &&
+                    left.kind == ADDR_TILE_SYM_IDX && left.scale == 1u && !left.is_far &&
+                    is_foldable_alu_load(ic, inst->ops[1], inst, &right) &&
+                    right.kind == ADDR_TILE_SYM_IDX && right.is_far) {
                     ic->folded[inst->ops[0]] = 1;
-                } else if (is_foldable_alu_load(ic, inst->ops[1], inst, &tile)) {
+                } else if (is_foldable_alu_load(ic, inst->ops[1], inst, &right)) {
                     ic->folded[unwrap_bitcast(ic, inst->ops[1])] = 1;
-                } else if (comm && !small_inc && is_foldable_alu_load(ic, inst->ops[0], inst, &tile)) {
+                } else if (commutative && !small_inc && is_foldable_alu_load(ic, inst->ops[0], inst, &left)) {
                     ic->folded[unwrap_bitcast(ic, inst->ops[0])] = 1;
                 }
             }
@@ -12506,6 +12507,178 @@ static void emit_byte_sum(IselCtx *ic, const IrInst *inst)
     emit_byte_sum_result(ic, inst->result);
 }
 
+static void emit_indexed_far_address(IselCtx *ic, const IrInst *inst, uint32_t low_word, uint32_t high_word)
+{
+    uint32_t scale = inst->u.ptr_add.scale;
+    unsigned factor = 1u;
+    IrValId narrow_idx = inst->ops[1];
+    const IrValue *base = &ic->ir->values[inst->ops[0]];
+    int bounded_array = (!base->is_param && base->def_inst &&
+                       base->def_inst->op == IR_SYM_ADDR &&
+                       base->def_inst->u.sym.offset == 0 &&
+                       sym_is_u16_bounded_array(ic, base->def_inst, inst->ops[1],
+                                                &narrow_idx));
+    int scale_inline = (scale == 1u || ((scale & (scale - 1u)) == 0u && scale <= 256u) ||
+                        is_const_mul16_inlineable(ic, (uint16_t)scale));
+
+    if (!ic->parser || !ic->parser->no_strength_reduction) {
+        if (scale == 3u || scale == 6u || scale == 12u || scale == 24u) {
+            factor = 3u;
+        } else if (scale == 20u) {
+            factor = 5u;
+        }
+    }
+
+    // A scaled index that fits in a word only adds carry to the bank
+    if (scale <= 65535u &&
+        ((scale_inline && idx_fits_u16_scaled(ic, inst->ops[1], scale, &narrow_idx)) ||
+         bounded_array)) {
+        emit_load_word_a(ic, narrow_idx, 0);
+
+        if (scale > 1u) {
+            if (scale_inline) {
+                emit_mul16_a_by_const(ic, (uint16_t)scale, IR_VAL_NONE);
+            } else {
+                mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x02));
+                mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,
+                         mop_imm((int32_t)scale));
+                mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
+                emit_helper_call(ic, (!ic->mf->is_interrupt && scale <= 255u)
+                                         ? "__mul16x8"
+                                         : "__mul16");
+            }
+        }
+
+        mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
+        emit_alu_word(ic, M65_ADC, inst->ops[0], 0);
+        emit_store_a_word(ic, inst->result, 0);
+        emit_load_word_a(ic, inst->ops[0], 1);
+        mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(0));
+        mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
+        emit_store_a_word(ic, inst->result, 1);
+        return;
+    }
+
+    if (scale == 1u) {
+        emit_load_word_a(ic, inst->ops[1], 0);
+        emit_store_a_vreg(ic, low_word);
+        emit_load_word_a(ic, inst->ops[1], 1);
+        emit_store_a_vreg(ic, high_word);
+    } else if (((scale & (scale - 1u)) == 0u && scale <= 16u) || factor > 1u) {
+        uint32_t remaining_scale = scale / factor;
+        uint16_t high_constant = 0;
+        int zero_high = get_const_word(ic, inst->ops[1], 1, &high_constant) && high_constant == 0u;
+
+        if (ic->cb && ic->cb->need_arithmetic) {
+            ic->cb->need_arithmetic(ic->cb_ctx);
+        }
+
+        if (zero_high) {
+            mir_emit(ic->mf, ic->cur, M65_STZ, AM_DP, MW_A16, mop_dp(0x06));
+        } else {
+            emit_load_word_a(ic, inst->ops[1], 1);
+            mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
+        }
+
+        emit_load_word_a(ic, inst->ops[1], 0);
+
+        if (factor > 1u) {
+            // Form 2x + x or 4x + x, carrying every shifted bit into the bank word
+            for (unsigned n = factor - 1u; n > 1u; n >>= 1) {
+                mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
+                mir_emit(ic->mf, ic->cur, M65_ROL, AM_DP, MW_A16, mop_dp(0x06));
+            }
+
+            mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
+            emit_alu_word(ic, M65_ADC, inst->ops[1], 0);
+
+            if (zero_high) {
+                MirBlock *done = mir_func_add_block(ic->mf, "scale_carry");
+
+                // Only the carry can change the high word. Keep the low product in A
+                done->loop_depth = ic->cur->loop_depth;
+                mir_emit(ic->mf, ic->cur, M65_BCC, AM_REL, MW_ANY, mop_label(done->id));
+                mir_emit(ic->mf, ic->cur, M65_INC, AM_DP, MW_A16, mop_dp(0x06));
+                mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
+                ic->cur = done;
+            } else {
+                emit_store_a_vreg(ic, low_word);
+                mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_dp(0x06));
+                emit_alu_word(ic, M65_ADC, inst->ops[1], 1);
+                mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
+                mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_vreg(low_word));
+            }
+        }
+
+        while (remaining_scale > 1u) {
+            mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
+            mir_emit(ic->mf, ic->cur, M65_ROL, AM_DP, MW_A16, mop_dp(0x06));
+            remaining_scale >>= 1;
+        }
+
+        mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
+        emit_alu_word(ic, M65_ADC, inst->ops[0], 0);
+        emit_store_a_word(ic, inst->result, 0);
+        emit_load_word_a(ic, inst->ops[0], 1);
+        mir_emit(ic->mf, ic->cur, M65_ADC, AM_DP, MW_A16, mop_dp(0x06));
+        mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
+        emit_store_a_word(ic, inst->result, 1);
+        return;
+    } else {
+        emit_load_dp_wide(ic, inst->ops[1], 0x02);
+        mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,
+                 mop_imm((int32_t)(scale & 0xFFFFu)));
+        mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
+        mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,
+                 mop_imm((int32_t)((scale >> 16) & 0xFFFFu)));
+        mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x08));
+        emit_helper_call(ic, "__mul32");
+        emit_store_a_vreg(ic, low_word);
+        mir_emit(ic->mf, ic->cur, M65_TXA, AM_IMP, MW_A16, mop_none());
+        emit_store_a_vreg(ic, high_word);
+    }
+
+    mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
+    emit_load_word_a(ic, inst->ops[0], 0);
+    mir_emit(ic->mf, ic->cur, M65_ADC, AM_DP, MW_A16, mop_vreg(low_word));
+    emit_store_a_word(ic, inst->result, 0);
+    emit_load_word_a(ic, inst->ops[0], 1);
+    mir_emit(ic->mf, ic->cur, M65_ADC, AM_DP, MW_A16, mop_vreg(high_word));
+    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
+    emit_store_a_word(ic, inst->result, 1);
+}
+
+// Add the byte offset after scaling the index. Carry from the low word
+// goes into the bank byte, and the address wraps at 24 bits
+static void emit_far_pointer_add(IselCtx *ic, const IrInst *inst)
+{
+    uint32_t low_word = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
+    uint32_t high_word = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
+    IrValId base = inst->ops[0];
+    int32_t offset = inst->u.ptr_add.imm_offset;
+
+    if (inst->op_count != 1) {
+        emit_indexed_far_address(ic, inst, low_word, high_word);
+
+        if (!offset)
+            return;
+
+        base = inst->result;
+    }
+
+    mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
+    emit_load_word_a(ic, base, 0);
+
+    if (inst->op_count != 1 || (offset & 0xFFFF))
+        mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(offset & 0xFFFF));
+
+    emit_store_a_word(ic, inst->result, 0);
+    emit_load_word_a(ic, base, 1);
+    mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm((offset >> 16) & 0xFFFF));
+    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
+    emit_store_a_word(ic, inst->result, 1);
+}
+
 static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
 {
     if (inst->result != IR_VAL_NONE && ic->folded && ic->folded[inst->result]) {
@@ -12729,8 +12902,6 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
         emit_byte_sum(ic, inst);
         break;
     case IR_PTR_ADD: {
-        int is_far = (inst->type == IR_PTR24);
-
         if (ic->far_cursors[inst->result]) {
             if (ic->far_cursors[inst->result] == FAR_CURSOR) {
                 emit_far_cursor_step(ic, inst);
@@ -12739,211 +12910,8 @@ static void isel_inst(IselCtx *ic, const IrInst *inst, const IrInst *next_inst)
             break;
         }
 
-        if (is_far) {
-            uint32_t scale = inst->u.ptr_add.scale;
-            unsigned factor = 1u;
-            uint32_t d_lo = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
-            uint32_t d_hi = mir_func_add_vreg(ic->mf, RC_ANY, 2, 0);
-
-            if (!ic->parser || !ic->parser->no_strength_reduction) {
-                if (scale == 3u || scale == 6u || scale == 12u || scale == 24u) {
-                    factor = 3u;
-                } else if (scale == 20u) {
-                    factor = 5u;
-                }
-            }
-
-            if (inst->op_count == 1) {
-                int32_t off = inst->u.ptr_add.imm_offset;
-
-                mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                emit_load_word_a(ic, inst->ops[0], 0);
-
-                if (off & 0xFFFF) {
-                    mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(off & 0xFFFF));
-                }
-
-                emit_store_a_word(ic, inst->result, 0);
-                emit_load_word_a(ic, inst->ops[0], 1);
-                mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16,
-                         mop_imm((off >> 16) & 0xFFFF));
-                mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                emit_store_a_word(ic, inst->result, 1);
-            } else {
-                IrValId narrow_idx = inst->ops[1];
-                const IrValue *base_v = &ic->ir->values[inst->ops[0]];
-                int bounded_arr = (!base_v->is_param && base_v->def_inst &&
-                                   base_v->def_inst->op == IR_SYM_ADDR &&
-                                   base_v->def_inst->u.sym.offset == 0 &&
-                                   sym_is_u16_bounded_array(ic, base_v->def_inst, inst->ops[1],
-                                                            &narrow_idx));
-                int scale_inline = (scale == 1u || ((scale & (scale - 1u)) == 0u && scale <= 256u) ||
-                                    is_const_mul16_inlineable(ic, (uint16_t)scale));
-
-                // Fast 16-bit non-negative offset path (eliminates __mul32 on far arrays!)
-                if (scale <= 65535u &&
-                    ((scale_inline && idx_fits_u16_scaled(ic, inst->ops[1], scale, &narrow_idx)) ||
-                     bounded_arr)) {
-                    emit_load_word_a(ic, narrow_idx, 0);
-
-                    if (scale > 1u) {
-                        if (scale_inline) {
-                            emit_mul16_a_by_const(ic, (uint16_t)scale, IR_VAL_NONE);
-                        } else {
-                            mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x02));
-                            mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,
-                                     mop_imm((int32_t)scale));
-                            mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
-                            emit_helper_call(ic, (!ic->mf->is_interrupt && scale <= 255u)
-                                                     ? "__mul16x8"
-                                                     : "__mul16");
-                        }
-                    }
-
-                    mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                    emit_alu_word(ic, M65_ADC, inst->ops[0], 0);
-                    emit_store_a_word(ic, inst->result, 0);
-                    emit_load_word_a(ic, inst->ops[0], 1);
-                    mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(0));
-                    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                    emit_store_a_word(ic, inst->result, 1);
-
-                    if (inst->u.ptr_add.imm_offset != 0) {
-                        int32_t off = inst->u.ptr_add.imm_offset;
-
-                        mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                        emit_load_word_a(ic, inst->result, 0);
-                        mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(off & 0xFFFF));
-                        emit_store_a_word(ic, inst->result, 0);
-                        emit_load_word_a(ic, inst->result, 1);
-                        mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16,
-                                 mop_imm((off >> 16) & 0xFFFF));
-                        mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                        emit_store_a_word(ic, inst->result, 1);
-                    }
-
-                    break;
-                }
-
-                // Compute 32-bit scaled offset: idx * scale
-                if (scale == 1u) {
-                    emit_load_word_a(ic, inst->ops[1], 0);
-                    emit_store_a_vreg(ic, d_lo);
-                    emit_load_word_a(ic, inst->ops[1], 1);
-                    emit_store_a_vreg(ic, d_hi);
-                } else if (((scale & (scale - 1u)) == 0u && scale <= 16u) || factor > 1u) {
-                    uint32_t s = scale / factor;
-                    uint16_t hi_c = 0;
-                    int zero_high = get_const_word(ic, inst->ops[1], 1, &hi_c) && hi_c == 0u;
-
-                    if (ic->cb && ic->cb->need_arithmetic) {
-                        ic->cb->need_arithmetic(ic->cb_ctx);
-                    }
-
-                    if (zero_high) {
-                        mir_emit(ic->mf, ic->cur, M65_STZ, AM_DP, MW_A16, mop_dp(0x06));
-                    } else {
-                        emit_load_word_a(ic, inst->ops[1], 1);
-                        mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
-                    }
-
-                    emit_load_word_a(ic, inst->ops[1], 0);
-
-                    if (factor > 1u) {
-                        // Form 2x + x or 4x + x, carrying every shifted bit into the bank word
-                        for (unsigned n = factor - 1u; n > 1u; n >>= 1) {
-                            mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
-                            mir_emit(ic->mf, ic->cur, M65_ROL, AM_DP, MW_A16, mop_dp(0x06));
-                        }
-
-                        mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                        emit_alu_word(ic, M65_ADC, inst->ops[1], 0);
-
-                        if (zero_high) {
-                            MirBlock *done = mir_func_add_block(ic->mf, "scale_carry");
-
-                            // Only the carry can change the high word. Keep the low product in A
-                            done->loop_depth = ic->cur->loop_depth;
-                            mir_emit(ic->mf, ic->cur, M65_BCC, AM_REL, MW_ANY, mop_label(done->id));
-                            mir_emit(ic->mf, ic->cur, M65_INC, AM_DP, MW_A16, mop_dp(0x06));
-                            mir_emit(ic->mf, ic->cur, M65_BRA, AM_REL, MW_ANY, mop_label(done->id));
-                            ic->cur = done;
-                        } else {
-                            emit_store_a_vreg(ic, d_lo);
-                            mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_dp(0x06));
-                            emit_alu_word(ic, M65_ADC, inst->ops[1], 1);
-                            mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
-                            mir_emit(ic->mf, ic->cur, M65_LDA, AM_DP, MW_A16, mop_vreg(d_lo));
-                        }
-                    }
-
-                    while (s > 1u) {
-                        mir_emit(ic->mf, ic->cur, M65_ASL, AM_ACC, MW_A16, mop_none());
-                        mir_emit(ic->mf, ic->cur, M65_ROL, AM_DP, MW_A16, mop_dp(0x06));
-                        s >>= 1;
-                    }
-
-                    mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                    emit_alu_word(ic, M65_ADC, inst->ops[0], 0);
-                    emit_store_a_word(ic, inst->result, 0);
-                    emit_load_word_a(ic, inst->ops[0], 1);
-                    mir_emit(ic->mf, ic->cur, M65_ADC, AM_DP, MW_A16, mop_dp(0x06));
-                    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                    emit_store_a_word(ic, inst->result, 1);
-
-                    if (inst->u.ptr_add.imm_offset != 0) {
-                        int32_t off = inst->u.ptr_add.imm_offset;
-
-                        mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                        emit_load_word_a(ic, inst->result, 0);
-                        mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(off & 0xFFFF));
-                        emit_store_a_word(ic, inst->result, 0);
-                        emit_load_word_a(ic, inst->result, 1);
-                        mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16,
-                                 mop_imm((off >> 16) & 0xFFFF));
-                        mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                        emit_store_a_word(ic, inst->result, 1);
-                    }
-
-                    break;
-                } else {
-                    emit_load_dp_wide(ic, inst->ops[1], 0x02);
-                    mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,
-                             mop_imm((int32_t)(scale & 0xFFFFu)));
-                    mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x06));
-                    mir_emit(ic->mf, ic->cur, M65_LDA, AM_IMM, MW_A16,
-                             mop_imm((int32_t)((scale >> 16) & 0xFFFFu)));
-                    mir_emit(ic->mf, ic->cur, M65_STA, AM_DP, MW_A16, mop_dp(0x08));
-                    emit_helper_call(ic, "__mul32");
-                    emit_store_a_vreg(ic, d_lo);
-                    mir_emit(ic->mf, ic->cur, M65_TXA, AM_IMP, MW_A16, mop_none());
-                    emit_store_a_vreg(ic, d_hi);
-                }
-
-                mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                emit_load_word_a(ic, inst->ops[0], 0);
-                mir_emit(ic->mf, ic->cur, M65_ADC, AM_DP, MW_A16, mop_vreg(d_lo));
-                emit_store_a_word(ic, inst->result, 0);
-                emit_load_word_a(ic, inst->ops[0], 1);
-                mir_emit(ic->mf, ic->cur, M65_ADC, AM_DP, MW_A16, mop_vreg(d_hi));
-                mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                emit_store_a_word(ic, inst->result, 1);
-
-                if (inst->u.ptr_add.imm_offset != 0) {
-                    int32_t off = inst->u.ptr_add.imm_offset;
-
-                    mir_emit(ic->mf, ic->cur, M65_CLC, AM_IMP, MW_ANY, mop_none());
-                    emit_load_word_a(ic, inst->result, 0);
-                    mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16, mop_imm(off & 0xFFFF));
-                    emit_store_a_word(ic, inst->result, 0);
-                    emit_load_word_a(ic, inst->result, 1);
-                    mir_emit(ic->mf, ic->cur, M65_ADC, AM_IMM, MW_A16,
-                             mop_imm((off >> 16) & 0xFFFF));
-                    mir_emit(ic->mf, ic->cur, M65_AND, AM_IMM, MW_A16, mop_imm(0x00FF));
-                    emit_store_a_word(ic, inst->result, 1);
-                }
-            }
-
+        if (inst->type == IR_PTR24) {
+            emit_far_pointer_add(ic, inst);
             break;
         }
 
